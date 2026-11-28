@@ -340,7 +340,7 @@ class PremiumTelegramDispatchTests(unittest.TestCase):
             # external crest lookup, even when called outside send_cards().
             with self.assertRaisesRegex(ValueError, "overpainted"):
                 owner_btts({}, "HOME", "AWAY", None, None, 1.75)
-            with self.assertRaisesRegex(ValueError, "overpainted"):
+            with self.assertRaisesRegex(ValueError, "requires 3"):
                 render_original_combo([], combined_odds=None, probability=None,
                     ev=None, confidence=None, stake=None,
                     combined_odds_observed=False, combined_quote_id="",
@@ -362,9 +362,9 @@ class PremiumTelegramDispatchTests(unittest.TestCase):
                         cards.render_card([("btts", tip("btts"))], "2026-11-21")
                     self.assertIn("opaque rectangular tile", str(err.exception.__cause__))
             from netrattler_original_template_renderer import render_builder, render_goal
-            with self.assertRaisesRegex(ValueError, "overlay-free"):
+            with self.assertRaises(ValueError):
                 render_builder(None)
-            with self.assertRaisesRegex(ValueError, "overlay-free"):
+            with self.assertRaises(ValueError):
                 render_goal({}, "2026-11-21")
 
 

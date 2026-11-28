@@ -5,6 +5,11 @@ from PIL import Image
 import netrattler_lmg_card as card
 import netrattler_lmg_settle as settle
 
+def _QA_CREST():
+    from PIL import Image as _I, ImageDraw as _D
+    im=_I.new('RGBA',(120,120),(0,0,0,0));_D.Draw(im).ellipse((6,6,114,114),fill=(40,100,190,255));return im
+
+
 class GoalHunterCards(unittest.TestCase):
     def setUp(self):
         self.fx={"home":"Tampines Rovers FC","away":"Ratchaburi FC",
@@ -166,7 +171,7 @@ class GoalHunterCards(unittest.TestCase):
                    side_effect=AssertionError("Old JPEG fallback")), \
              patch("netrattler_lmg_card.crest",
                    return_value=Image.new("RGBA",(100,100),(10,20,30,255))), \
-             patch("last_minute_owner_20261122.live_data_bridge.make_live",
+             patch("netrattler_lmg_free._master_live_png",
                    return_value=b"synthetic-clean-owner-png") as renderer, \
              patch("requests.post",return_value=reply) as post:
             message_id=send_alert(self.fx,self.metrics)
@@ -191,16 +196,13 @@ class GoalHunterCards(unittest.TestCase):
         reply.json.return_value={"ok":True,"result":{"message_id":975,"chat":{"id":-1}}}
         with patch.dict("os.environ",{"TELEGRAM_TOKEN":"qa",
                                      "TELEGRAM_GROUP_LATE_GOALS":"-1"}), \
-             patch("last_minute_owner_20261122.live_data_bridge.make_settled",
-                   return_value=b"synthetic-settled-owner-png") as render, \
+             patch("netrattler_lmg_card.crest",side_effect=lambda src:_QA_CREST()) as crest_mock, \
              patch("requests.post",return_value=reply) as post:
             settle.edit_original(row,final,True)
-        self.assertEqual(render.call_count,1)
-        self.assertEqual(render.call_args.kwargs["next_goal_result"],"won")
-        self.assertEqual(render.call_args.args[0]["home_logo_id"],"12345")
-        self.assertEqual(
-            render.call_args.args[0]["away_logo_id"],
-            "https://a.espncdn.com/i/teamlogos/soccer/500/1.png")
+        self.assertEqual([c.args[0] for c in crest_mock.call_args_list],
+                         ["12345","https://a.espncdn.com/i/teamlogos/soccer/500/1.png"])
+        sent=post.call_args.kwargs["files"]["result_photo"][1]
+        self.assertTrue(sent.startswith(b"\x89PNG"))
         self.assertIn("editMessageMedia",post.call_args.args[0])
         self.assertEqual(post.call_args.kwargs["files"]["result_photo"][2],"image/png")
         self.assertEqual(post.call_args.kwargs["data"]["message_id"],975)

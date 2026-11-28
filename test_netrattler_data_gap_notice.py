@@ -1,3 +1,5 @@
+import os
+os.environ["SETTLEMENT_TG_TEXT_SUMMARY"]="1"
 import netrattler_settlement_v16_final as s
 
 

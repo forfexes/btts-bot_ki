@@ -76,8 +76,42 @@ def _looks_like_grey_placeholder(im, box):
     return grey / len(pixels) > 0.96 and len(luminances) <= 12
 
 
+def _review_master_background(im, kind):
+    """Cards drawn on the owner's master background (netrattler_master_cards)."""
+    import netrattler_master_cards as M
+    problems, checks = [], 0
+    def check(ok, label):
+        nonlocal checks
+        checks += 1
+        if not ok:
+            problems.append(label)
+    check(im.size == (1122, 1402), "master_dimensions")
+    if im.size != (1122, 1402):
+        return Review(kind, False, problems, checks)
+    from PIL import ImageChops
+    master = M._master().convert("RGB")
+    check(ImageChops.difference(im.convert("RGB").crop((0, 0, 1122, 225)),
+                                master.crop((0, 0, 1122, 225))).getbbox() is None,
+          "master_header_was_redrawn")
+    rgb = im.convert("RGB")
+    check(_texture(rgb, (45, 880, 1077, 1180)) > 12, "tip_and_quote_area_empty")
+    check(_texture(rgb, (45, 360, 1077, 600)) > 12, "match_or_player_area_empty")
+    gold = sum(1 for p in rgb.crop((45, 880, 1077, 1180)).resize((258, 75)).getdata() if _gold(p))
+    check(gold > 150, "gold_tip_pill_missing")
+    return Review(kind, not problems, problems, checks)
+
+
 def _review_user_master(im, kind, legs):
     """Check original user artwork and all freshly rendered dynamic regions."""
+    from PIL import ImageChops
+    try:
+        import netrattler_master_cards as _M
+        _m = _M._master().convert("RGB")
+        if im.size == _m.size and ImageChops.difference(
+                im.convert("RGB").crop((0, 0, 1122, 150)), _m.crop((0, 0, 1122, 150))).getbbox() is None:
+            return _review_master_background(im, kind)
+    except (OSError, ValueError):
+        pass
     from PIL import ImageChops
     from netrattler_original_template_renderer import _base, BUILDER_IMAGE, GOAL_IMAGE
     problems=[]

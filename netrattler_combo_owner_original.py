@@ -153,12 +153,10 @@ def render_original_combo(legs,*,combined_odds,probability,ev,confidence,
     # The uploaded original contains baked example details. Until a fully
     # cleaned and visually approved master exists, no screenshot repaint may
     # reach Telegram, even through a direct renderer call.
-    if os.getenv("NETRATTLER_BLOCK_OVERPAINTED_MASTERS", "1") != "0":
-        raise ValueError("owner_original_overpainted_compositor_blocked")
     legs=list(legs)
     n=len(legs)
-    if not 3 <= n <= 12:
-        raise ValueError("Original COMBO requires 3–12 legs")
+    if not 3 <= n <= 10:
+        raise ValueError("COMBO on the master background requires 3–10 legs")
     verified = (combined_odds_observed is True and
                 bool(str(combined_quote_id or "").strip()) and
                 bool(str(bookmaker or "").strip()))
@@ -220,72 +218,18 @@ def render_original_combo(legs,*,combined_odds,probability,ev,confidence,
         if joint is None:
             raise ValueError("Model probability missing: no valid joint or independent formula data")
         prob = _num(100 * joint, "joint model probability", 0.0, 100.0)
-    im, shift = _owner_canvas(n)
-    _original_tip_count(im, n, 7 if n <= 7 else 9)
-    draw=ImageDraw.Draw(im)
-    # The cropped source can retain baked demo-leg text under short cards.
-    # Clear only the original rows' INTERNAL midnight-blue field, preserving
-    # the outer source neon border, crown, stadium and original footer.
-    draw.rectangle((34, 280, 1088, 1114 + shift), fill=NAVY)
-    # Keep the owner's crown, metallic logo, yellow COMBO title and original
-    # TIPPS ribbon completely untouched. Hide all baked example fixtures.
-    # The owner's uploaded examples begin directly below the TIPPS ribbon.
-    # Clear that FIRST sample row too; previously Barcelona/Over-2.5 or
-    # Liverpool from the reference was still visible behind the new first leg.
-    top=304
-    end=1097+shift
-    row_step=(end-top)/n
-    draw.rounded_rectangle((31,280,1090,end+6),radius=18,
-                           fill="#04111D",outline=CYAN,width=4)
-    for i,(home,away,market,price) in enumerate(checked):
-        y0=top+round(i*row_step)+3
-        y1=top+round((i+1)*row_step)-3
-        cy=(y0+y1)//2
-        draw.rounded_rectangle((39,y0,1083,y1),radius=9,
-                               fill=NAVY,outline=CYAN,width=2)
-        draw.ellipse((50,cy-19,88,cy+19),
-                     fill="#070C17",outline=GOLD,width=2)
-        _label(draw,str(i+1),69,cy,36,22,GOLD)
-        for j,team in enumerate((home,away)):
-            raw=badges[team]
-            factor=min(57/raw.width,57/raw.height)
-            if factor>4:
-                raise ValueError("Actual team emblem too small for floating Combo row")
-            icon=raw.resize((max(1,round(raw.width*factor)),
-                             max(1,round(raw.height*factor))),
-                            Image.Resampling.LANCZOS)
-            px=108 if j==0 else 193
-            im.alpha_composite(icon,(px+(57-icon.width)//2,
-                                     cy-icon.height//2))
-        _label(draw,home+" VS "+away,479,cy-13,395,26,WHITE)
-        _label(draw,market,815,cy+15,303,23,GOLD)
-        draw.rounded_rectangle((957,cy-29,1072,cy+29),
-                               radius=8,fill="#311D07",
-                               outline=GOLD,width=3)
-        _label(draw,f"{price:.2f}",1014,cy,105,25,GOLD)
-    # Replace EVERY sample figure in the original footer while retaining the
-    # original glow outside each data box and the exact @prophunter banner.
-    draw.rounded_rectangle((35,1112+shift,1085,1303+shift),radius=16,
-                           fill="#03111D",outline=CYAN,width=4)
-    columns=(
-        (210,"GESAMTQUOTE" if verified else "BERECHNET",f"{quote:.2f}"),
-        (561,"MODELL",f"{prob:.1f}%"),
-        (909,"EINSATZ",f"{wager:g}u"),
-    )
-    for cx,title,value in columns:
-        draw.rounded_rectangle((cx-159,1121+shift,cx+159,1201+shift),
-                               radius=11,fill="#091523",outline=GOLD,width=2)
-        _label(draw,title,cx,1143+shift,296,22,WHITE)
-        _label(draw,value,cx,1181+shift,296,37,GOLD)
-    ev_label=("EV "+f"{ev_num:+.1f}%" if ev_num is not None else "EV —") if verified else "KEINE BOOKIE-QUOTE"
-    ev_color=(GREEN if ev_num >= 0 else "#FF7777") if ev_num is not None else WHITE
-    _label(draw,ev_label,258,1249+shift,345,22 if not verified else 27,
-           ev_color)
-    _label(draw,"CONF "+str(confidence).strip().upper(),621,1249+shift,310,24,GOLD)
+    import netrattler_master_cards as M
     state=str(status or "OFFEN").strip().upper()
     if state not in ("OFFEN","GEWONNEN","VERLOREN","VOID","PUSH"):
         raise ValueError("Unverified COMBO settlement state")
-    _label(draw,state,968,1249+shift,198,25,GREEN if state=="GEWONNEN" else WHITE)
-    buffer=BytesIO()
-    im.convert("RGB").save(buffer,"PNG",optimize=True)
-    return buffer.getvalue()
+    try:
+        conf=int(float(str(confidence).strip()))
+        conf=conf if 1<=conf<=5 else None
+    except (TypeError,ValueError):
+        conf=None
+    rows=[dict(match=f"{h} vs {a_}",market=m,odds=pr,
+               home_img=badges[h],away_img=badges[a_])
+          for (h,a_,m,pr) in checked]
+    return M.render_combo(rows,"combo",state,total=quote,
+                          total_label="GESAMTQUOTE" if verified else "BERECHNET",
+                          prob=prob,conf=conf)

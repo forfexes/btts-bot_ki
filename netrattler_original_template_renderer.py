@@ -193,7 +193,7 @@ def _builder_canvas(legs):
     return canvas, shift
 
 
-def render_builder(pick):
+def _render_builder_legacy(pick):
     if os.getenv("NETRATTLER_BLOCK_OVERPAINTED_MASTERS", "1") != "0":
         raise ValueError("Original Builder has no approved overlay-free clean source")
     import netrattler_stats_match_cards as cards
@@ -302,6 +302,69 @@ def _goal_arena(im):
     im.paste(arena,(0,top))
 
 
+def render_builder(pick):
+    """Prop Builder on the master background. Real data only; fails closed."""
+    import netrattler_stats_match_cards as cards
+    import netrattler_neon_design as nd
+    import netrattler_master_cards as M
+    from netrattler_builder_cards import builder_leg_label
+    from netrattler_neon_design import _stat_series, _number
+    legs = list(getattr(pick, "legs", None) or [])
+    if not 2 <= len(legs) <= 6:
+        raise ValueError("Builder requires 2-6 verified legs")
+    if len({str(l.match) for l in legs}) != 1:
+        raise ValueError("Builder card needs exactly one fixture")
+    home, away = cards._teams(legs[0].match)
+    if not home or not away:
+        raise ValueError("Two verified club names required")
+    rows = []
+    for leg in legs:
+        series = _stat_series(leg, __import__("netrattler_builder_engine"), getattr(pick, "match_date", ""))
+        if len(series) < 15:
+            raise ValueError("Real L15 history missing for " + str(leg.player))
+        need = math.ceil(_number(leg.line))
+        hits = [(f"L{n}", sum(x >= need for x in series[:n]), n) for n in (5, 10, 15)]
+        rows.append(dict(player=leg.player, market=builder_leg_label(leg), odds=leg.odds,
+                         photo=cards._player_photo(leg.player, leg.team),
+                         crest=cards._badge_bytes(leg.team), hits=hits))
+    prob = nd._percent(getattr(pick, "joint_probability", None))
+    if prob is not None:
+        rows[0]["combined_prob"] = prob
+    from netrattler_corner_cards import kickoff_label
+    day, clock = kickoff_label({"_kickoff": legs[0].kickoff}, getattr(pick, "match_date", ""))
+    status, _col = nd._result_text(getattr(pick, "status", None))
+    return M.render_builder(rows, home, away, cards._badge_bytes(home), cards._badge_bytes(away),
+                            kickoff=f"{day} · {clock}", league=getattr(legs[0], "league", None),
+                            result=status if status in ("GEWONNEN", "VERLOREN", "VOID") else None)
+
+
+def render_goal(tip,target_date,result=None):
+    """Goal Hunter on the master background; real photo, crest, quote only."""
+    import netrattler_stats_match_cards as cards
+    import netrattler_neon_design as nd
+    import netrattler_master_cards as M
+    home,away=cards._teams(tip.get("match"))
+    player=str(tip.get("player") or "").strip()
+    club=str(tip.get("team") or "").strip()
+    if not all((home,away,player,club)):
+        raise ValueError("Goal Hunter hat nicht verifizierte Spieler-/Spieldaten")
+    odds=cards._price(tip)
+    probability=cards._pct(tip.get("probability"))
+    gpg=nd._number(tip.get("goals_per_game"))
+    if odds is None or probability is None or gpg is None:
+        raise ValueError("Goal Hunter: erforderliche Statistik/Quote fehlt")
+    status=(result.get("marks") or {}).get("0") if isinstance(result,dict) else None
+    label,_c=nd._result_text(status)
+    kv=tip.get("_kickoff") or tip.get("kickoff")
+    if not kv:
+        raise ValueError("Goal Hunter: bestätigte Anstoßzeit fehlt")
+    match=f"{home} vs {away}" + (" · "+_kickoff(kv).replace(" / "," · ") if kv else "")
+    spec=dict(title="GOAL HUNTER",subtitle="Anytime Goalscorer",match=match,
+              stats=[("TORE / SPIEL",f"{gpg:.2f}")],tip="TREFFER JEDERZEIT",
+              odds=odds,prob=probability,result=label)
+    return M.render_player(spec,player,cards._badge_bytes(club),cards._player_photo(player,club))
+
+
 def _floating_goal_photo(im, cards, player, team, rect):
     pic = _picture(cards._player_photo(player,team))
     alpha = pic.getchannel("A")
@@ -322,7 +385,7 @@ def _floating_goal_photo(im, cards, player, team, rect):
     im.paste(pic,((x0+x1-pic.width)//2,y1-pic.height),pic.getchannel("A"))
 
 
-def render_goal(tip,target_date,result=None):
+def _render_goal_legacy(tip,target_date,result=None):
     if os.getenv("NETRATTLER_BLOCK_OVERPAINTED_MASTERS", "1") != "0":
         raise ValueError("Original Goal Hunter has no approved overlay-free clean source")
     import netrattler_stats_match_cards as cards

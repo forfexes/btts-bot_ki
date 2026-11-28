@@ -134,6 +134,59 @@ def _market_guard(category: str, record: Mapping[str, Any]) -> bool:
     return live
 
 
+_MASTER_TITLES = {
+    "over": "OVER / UNDER", "btts_halftime": "BTTS 1. HALBZEIT", "over_halftime": "OVER 1. HALBZEIT",
+    "match_result": "SPIELAUSGANG", "player_props": "PLAYER PROPS", "fouls_cards": "FOULS & CARDS",
+    "var": "VAR", "late_goals": "LATE GOALS", "live_halftime": "LIVE HALBZEIT",
+}
+
+
+def _master_production(category, record, now, settlement):
+    """Production render of the ten candidate families on the master background."""
+    import netrattler_master_cards as M
+    from netrattler_candidate_settlement import footer
+    if category not in _MASTER_TITLES:
+        raise ValueError("No master layout for this category")
+    price = float(record.get("bookmaker_odds"))
+    live = _market_guard(category, record)
+    now = _stamp(now or datetime.now(timezone.utc))
+    kickoff, observed = _stamp(record.get("kickoff")), _stamp(record.get("quote_observed_at"))
+    if live:
+        fresh = kickoff <= now <= kickoff + timedelta(hours=3) and timedelta(0) <= now-observed <= timedelta(seconds=90)
+    else:
+        fresh = observed <= now < kickoff and timedelta(0) <= now-observed <= timedelta(minutes=15)
+    if not fresh:
+        raise ValueError("Outdated, future, or wrongly timed bookmaker quote")
+    stats = record.get("stats") or {}
+    if not isinstance(stats, Mapping):
+        raise ValueError("Only source-verified statistics mappings accepted")
+    cells = []
+    for j, label in enumerate(LABELS[category], 1):
+        item = stats.get("stat_" + str(j))
+        if item is None:
+            continue
+        if (not isinstance(item, Mapping) or not item.get("source") or not item.get("event_id")
+                or not item.get("observed_at") or str(item.get("value") or "").strip() == ""):
+            raise ValueError("Statistics need independent provider/event/time evidence")
+        stamp = _stamp(item["observed_at"])
+        if stamp > now or (not live and stamp > kickoff):
+            raise ValueError("Look-ahead statistic or mismatched timing")
+        if str(item["event_id"]) != str(record["fixture_id"]):
+            raise ValueError("Statistics belong to a different fixture")
+        cells.append((label, str(item["value"])))
+    state = footer(record, settlement, production=True).split(":", 1)[-1].strip().upper() or "OFFEN"
+    when = kickoff.strftime("%d.%m. %H:%M UTC")
+    spec = dict(title=_MASTER_TITLES[category], tip=str(record["selection"]), odds=price, prob=None,
+                optional_prob=True, kickoff=when, stats=cells, result=state,
+                subtitle=(f'{record["match_minute"]}′ · {record["current_score"]}' if live else None))
+    home, away = str(record["home"]), str(record["away"])
+    if category == "player_props" or (category == "fouls_cards" and record.get("player_name")):
+        spec.update(match=f"{home} vs {away} · {when}", stats=cells or [("QUOTE", f"{price:.2f}")])
+        club = record["home_crest"] if str(record.get("player_team_id")) == str(record.get("home_id")) else record["away_crest"]
+        return M.render_player(spec, str(record["player_name"]), club, record["player_photo"])
+    return M.render_match(spec, home, away, record["home_crest"], record["away_crest"])
+
+
 def render_qa_card(plate_png: bytes, metadata: Mapping[str, Any],
                    record: Mapping[str, Any], *, now: datetime | None = None, settlement=None, production=False) -> bytes:
     """Render one strictly labeled SANDBOX PNG; never produce a publishable tip.
@@ -149,9 +202,7 @@ def render_qa_card(plate_png: bytes, metadata: Mapping[str, Any],
         from netrattler_candidate_production import validate_release_and_data
         from netrattler_clean_master_builder import render_clean_master
         validate_release_and_data(category,record,now=now,settlement=settlement)
-        actual,actual_meta=render_clean_master(category)
-        if plate_png!=actual or metadata!=actual_meta:
-            raise ValueError("Production plate does not match the pinned source-derived master")
+        return _master_production(category, record, now, settlement)
     # CROSS/MIX has multiple independently verified fixtures. Never publish
     # the former single-row preview that hides its individual selections.
     if category == "cross_mix":
@@ -277,7 +328,15 @@ def render_cross_mix_qa(record: Mapping[str, Any], *, now: datetime | None = Non
         raise ValueError("Verified Cross/Mix ticket mapping required")
     if production:
         from netrattler_candidate_production import validate_release_and_data
+        from netrattler_candidate_settlement import footer
+        import netrattler_master_cards as M
         validate_release_and_data("cross_mix",record,now=now,settlement=settlement)
+        legs = record["legs"]
+        rows = [dict(match=f'{l["home"]} vs {l["away"]}', market=str(l["selection"]),
+                     odds=float(l["bookmaker_odds"]), home_img=l["home_crest"], away_img=l["away_crest"])
+                for l in legs]
+        state = footer(record, settlement, production=True).split(":", 1)[-1].strip().upper() or "OFFEN"
+        return M.render_combo(rows, "cross_mix", state, total_label="BERECHNET")
     plate, metadata = render_clean_master("cross_mix")
     if (metadata.get("production_approved") is not False
             or metadata.get("classification") != "owner-derived_clean_QA_NOT_user_original"):

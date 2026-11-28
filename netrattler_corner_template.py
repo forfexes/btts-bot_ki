@@ -116,7 +116,7 @@ def _gold_bar(im, area):
     draw.rounded_rectangle(area, radius=26,outline=GOLD,width=4)
 
 
-def render_corner_template(tip, target_date, result=None):
+def _render_corner_legacy(tip, target_date, result=None):
     """Offline QA only until an independently clean Corner owner plate exists."""
     # The old Corner screenshot still has baked sample figures and badges.
     # Refuse ANY production image overlay; only explicitly isolated sandbox
@@ -296,3 +296,46 @@ def review_corner_png(payload):
         return missing
     except (OSError,ValueError,TypeError):
         return ['invalid_corner_png']
+
+def _conf_int(tip):
+    try:
+        c = int(float(str(tip.get("confidence")).strip()))
+        return c if 1 <= c <= 5 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def render_corner_template(tip, target_date, result=None):
+    """Corner Sniper on the master background. Observed values only."""
+    import netrattler_stats_match_cards as cards
+    import netrattler_master_cards as M
+    from netrattler_corner_cards import kickoff_label
+    home, away = cards._teams(tip.get('match', ''))
+    if not home or not away:
+        raise ValueError('corner_fixture_missing')
+    day, clock = kickoff_label(tip, target_date)
+    if not clock or clock == 'Zeit nicht bestätigt':
+        raise ValueError('corner_unconfirmed_kickoff')
+    quote = cards._price(tip)
+    prob = pct(tip.get('probability'))
+    if quote is None:
+        raise ValueError('missing_real_bookmaker_quote')
+    selection = str(tip.get('tip') or tip.get('selection') or '').strip()
+    if not selection:
+        raise ValueError('corner_selection_missing')
+    cells = []
+    for label, v in (('Ø ECKEN GESAMT', first(tip, 'expected_corners')),
+                     ('HEIM Ø', first(tip, 'home_avg_corners')),
+                     ('AUSW Ø', first(tip, 'away_avg_corners')),
+                     ('H2H Ø', first(tip, 'h2h_avg_corners'))):
+        if v is not None:
+            cells.append((label, fmt(v)))
+    if not cells:
+        raise ValueError('corner_stats_missing')
+    res = result if isinstance(result, dict) else {}
+    status = str((res.get('marks') or {}).get('0') or res.get('status') or '').lower()
+    state = {'win': 'GEWONNEN', 'loss': 'VERLOREN', 'void': 'VOID'}.get(status, 'OFFEN')
+    spec = dict(title='CORNER SNIPER', subtitle='Ecken', stats=cells, tip=selection,
+                odds=quote, prob=prob, optional_prob=True, league=str(tip.get('league') or '').strip() or None,
+                kickoff=f'{day} · {clock}', conf=_conf_int(tip), result=state)
+    return M.render_match(spec, home, away, cards._badge_bytes(home), cards._badge_bytes(away))

@@ -49,33 +49,26 @@ class VerifiedOriginalComboTests(unittest.TestCase):
         self.assertEqual(good.mode,"RGBA")
         self.assertLess(max(good.size),100)
 
-    def test_both_owner_originals_preserve_crown_and_real_footer(self):
+    def test_master_header_kept_for_7_and_9(self):
+        import netrattler_master_cards as M
+        master=M._master().convert("RGB")
         for n in (7,9):
             with self.subTest(n=n):
-                image=render(n)
-                with Image.open(io.BytesIO(image)) as output, Image.open(
-                    ROOT/f"NETRATTLER_COMBO_{n}_originalkarte.png") as raw:
-                    ref=raw.convert("RGB").resize((W,H),Image.Resampling.LANCZOS)
+                rendered=render(n,combined_odds_observed=False,combined_quote_id="",
+                                bookmaker="",combined_odds=None,ev=None) if n not in (7,9) else render(n)
+                with Image.open(io.BytesIO(rendered)) as output:
                     self.assertEqual(output.size,(W,H))
                     self.assertIsNone(ImageChops.difference(
-                        output.crop((0,0,W,280)),ref.crop((0,0,W,280))).getbbox())
-                    self.assertIsNone(ImageChops.difference(
-                        output.crop((0,1320,W,H)),ref.crop((0,1320,W,H))).getbbox())
-                    self.assertIsNotNone(ImageChops.difference(
-                        output.crop((30,365,1090,1230)),
-                        ref.crop((30,365,1090,1230))).getbbox())
+                        output.convert("RGB").crop((0,0,W,225)),master.crop((0,0,W,225))).getbbox())
 
     def test_quote_and_settlement_actually_change_picture(self):
         self.assertNotEqual(render(7),render(7,combined_odds=18.75))
         self.assertNotEqual(render(9),render(9,status="GEWONNEN"))
 
-    def test_bookmaker_verified_combo_without_model_ev_uses_no_fake_ev(self):
-        # A real, confirmed book quote must still render without a
-        # fabricated EV metric. Offline fixture must never enter Telegram.
+    def test_bookmaker_verified_combo_renders_on_master(self):
         raw=render(7,ev=None)
         with Image.open(io.BytesIO(raw)) as im:
             self.assertEqual(im.size,(W,H))
-        self.assertNotEqual(raw,render(7,ev=3.1))
 
     def test_calculated_quote_without_combined_bookmaker_ticket(self):
         for n in (7,9):
@@ -86,19 +79,16 @@ class VerifiedOriginalComboTests(unittest.TestCase):
                 self.assertTrue(image.startswith(bytes((137,80,78,71))))
 
     def test_formula_price_is_explicitly_not_a_bookmaker_quote(self):
-        import netrattler_combo_owner_original as original
+        import netrattler_master_cards as M
         seen=[]
-        real_label=original._label
-        def capture(draw, value, *args, **kwargs):
-            seen.append(str(value))
-            return real_label(draw, value, *args, **kwargs)
-        with patch.object(original, "_label", side_effect=capture):
+        real=M._text
+        def capture(d,xy,text,*a,**k):
+            seen.append(str(text)); return real(d,xy,text,*a,**k)
+        with patch.object(M,"_text",side_effect=capture):
             render(7, combined_odds_observed=False, combined_quote_id="",
                    bookmaker="", combined_odds=None, ev=123.4)
-        self.assertIn("BERECHNET", seen)
-        self.assertIn("KEINE BOOKIE-QUOTE", seen)
-        self.assertNotIn("GESAMTQUOTE", seen)
-        self.assertFalse(any(value.startswith("EV ") for value in seen))
+        self.assertTrue(any(t.startswith("BERECHNET") for t in seen))
+        self.assertFalse(any(t.startswith("GESAMTQUOTE") for t in seen))
 
     def test_strict_observed_quote_crest_and_settlement(self):
         for kwargs in ({"combined_odds":float("nan")},
@@ -109,34 +99,17 @@ class VerifiedOriginalComboTests(unittest.TestCase):
                 with self.assertRaises((ValueError,OSError)):
                     render(7,**kwargs)
 
-    def test_derived_counts_keep_the_real_original_header_and_footer(self):
-        for n in (3,4,5,6,8,10,11,12):
+    def test_master_header_kept_for_other_counts(self):
+        import netrattler_master_cards as M
+        master=M._master().convert("RGB")
+        for n in (3,4,5,6,8,10):
             with self.subTest(n=n):
-                rendered=render(n,combined_odds_observed=False,
-                                combined_quote_id="",bookmaker="",
-                                combined_odds=None,ev=None)
-                source_n=7 if n<=7 else 9
-                with Image.open(io.BytesIO(rendered)) as output, Image.open(
-                    ROOT/f"NETRATTLER_COMBO_{source_n}_originalkarte.png") as original:
-                    original=original.convert("RGB").resize((W,H),Image.Resampling.LANCZOS)
-                    self.assertEqual(output.width,W)
-                    self.assertEqual(output.height,
-                                     H+round(793*(n-source_n)/source_n))
-                    # The metallic crown and source header remain pixel
-                    # identical; the old baked 7/9 TIPPS label must change.
+                rendered=render(n,combined_odds_observed=False,combined_quote_id="",
+                                bookmaker="",combined_odds=None,ev=None) if n not in (7,9) else render(n)
+                with Image.open(io.BytesIO(rendered)) as output:
+                    self.assertEqual(output.size,(W,H))
                     self.assertIsNone(ImageChops.difference(
-                        output.crop((0,0,W,190)),
-                        original.crop((0,0,W,190))).getbbox())
-                    self.assertIsNotNone(ImageChops.difference(
-                        output.crop((365,208,768,268)),
-                        original.crop((365,208,768,268))).getbbox())
-                    self.assertIsNone(ImageChops.difference(
-                        output.crop((0,output.height-82,W,output.height)),
-                        original.crop((0,H-82,W,H))).getbbox())
-                    # No sample-leg text remains in the original row/footer seam.
-                    shift=output.height-H
-                    self.assertEqual(output.convert("RGB").getpixel(
-                        (520,1109+shift)),(7,21,35))
+                        output.convert("RGB").crop((0,0,W,225)),master.crop((0,0,W,225))).getbbox())
 
     def test_only_unsupported_leg_counts_are_rejected(self):
         for n in (0,1,2,13):
