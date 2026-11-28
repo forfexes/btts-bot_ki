@@ -129,7 +129,7 @@ class NextGoalTests(unittest.TestCase):
         reply.json.return_value={"ok":True,"result":{"message_id":912}}
         with patch.dict("os.environ",{"TELEGRAM_TOKEN":"test",
                                      "TELEGRAM_GROUP_LATE_GOALS":"-1"}),\
-             patch("last_minute_owner_20261122.live_data_bridge.make_live",
+             patch.object(common,"_master_live_png",
                    return_value=b"QA_PNG") as render,\
              patch("requests.post",return_value=reply) as post:
             self.assertEqual(common.send_alert(self.fx,self.metrics),912)
