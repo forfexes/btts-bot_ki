@@ -22035,6 +22035,18 @@ class AdvancedPropsManager:
         self._cache = {}
 
     def scrape_fbref_advanced_stats(self, league_name: str) -> dict:
+        """Negativ-Cache: ein Fehlschlag (leeres Ergebnis) wird pro Liga und Run
+        nur EINMAL versucht, sonst loest jeder der ~60k Props erneut einen
+        15s-Request aus und der Run laeuft in den Hard-Watchdog."""
+        failed = self.__dict__.setdefault("_fail_cache", set())
+        if league_name in failed:
+            return {}
+        result = self._scrape_fbref_advanced_stats_once(league_name)
+        if not result:
+            failed.add(league_name)
+        return result
+
+    def _scrape_fbref_advanced_stats_once(self, league_name: str) -> dict:
         """
         Scrapt FBref für fortgeschrittene Player Props.
         Returns: {player_name: {team, shots_per90, sot_per90, fouls_committed, fouls_drawn, offsides, aerials_won}}

@@ -264,18 +264,35 @@ class SupabaseRest:
         if not self.enabled:
             return 0, len(clean_rows)
         ok = fail = 0
-        for index in range(0, len(clean_rows), chunk_size):
-            chunk = list(clean_rows[index:index + chunk_size])
-            response = requests.post(
-                f"{self.url}/rest/v1/{table}",
-                headers=self.headers("resolution=merge-duplicates,return=minimal"),
-                params={"on_conflict": conflict}, json=chunk, timeout=HTTP_TIMEOUT,
-            )
-            if response.ok:
+        index = 0
+        size = max(10, int(chunk_size))
+        while index < len(clean_rows):
+            chunk = list(clean_rows[index:index + size])
+            response = None
+            for attempt in range(4):
+                try:
+                    response = requests.post(
+                        f"{self.url}/rest/v1/{table}",
+                        headers=self.headers("resolution=merge-duplicates,return=minimal"),
+                        params={"on_conflict": conflict}, json=chunk, timeout=HTTP_TIMEOUT,
+                    )
+                    if response.status_code < 500 and response.status_code != 429:
+                        break
+                except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as exc:
+                    log(f"Supabase UPSERT {table} idx={index} attempt={attempt + 1}: {type(exc).__name__}", "WARN")
+                    response = None
+                # Timeout/5xx: smaller chunk, short backoff (upserts are idempotent via on_conflict).
+                if len(chunk) > 10:
+                    chunk = chunk[: max(10, len(chunk) // 2)]
+                time.sleep(min(2 * (attempt + 1), 6))
+            if response is not None and response.ok:
                 ok += len(chunk)
             else:
                 fail += len(chunk)
-                log(f"Supabase UPSERT {table} {response.status_code}: {response.text[:260]}", "WARN")
+                status = response.status_code if response is not None else "timeout"
+                text = response.text[:260] if response is not None else ""
+                log(f"Supabase UPSERT {table} {status}: {text}", "WARN")
+            index += len(chunk)
         return ok, fail
 
     def patch(self, table: str, filters: Mapping[str, str], payload: Mapping[str, Any]) -> bool:

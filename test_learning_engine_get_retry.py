@@ -33,3 +33,29 @@ def test_get_gives_up_without_raising(monkeypatch):
     monkeypatch.setattr(le.requests, "get", boom)
     monkeypatch.setattr(le.time, "sleep", lambda s: None)
     assert le.SupabaseRest("http://x", "k").get("t") == []
+
+
+def test_upsert_retries_timeout_and_never_raises(monkeypatch):
+    calls = []
+
+    def fake_post(url, headers=None, params=None, json=None, timeout=None):
+        calls.append(len(json))
+        if len(calls) == 1:
+            raise requests.exceptions.ReadTimeout("x")
+        return R([], 201)
+
+    monkeypatch.setattr(le.requests, "post", fake_post)
+    monkeypatch.setattr(le.time, "sleep", lambda s: None)
+    rows = [{"event_id": str(i)} for i in range(40)]
+    ok, fail = le.SupabaseRest("http://x", "k").upsert("t", rows, "event_id", chunk_size=40)
+    assert fail == 0 and ok + 0 >= 20 and calls[0] == 40 and calls[1] == 20
+
+
+def test_upsert_gives_up_without_raising(monkeypatch):
+    def boom(*a, **k):
+        raise requests.exceptions.ReadTimeout("x")
+
+    monkeypatch.setattr(le.requests, "post", boom)
+    monkeypatch.setattr(le.time, "sleep", lambda s: None)
+    ok, fail = le.SupabaseRest("http://x", "k").upsert("t", [{"event_id": "1"}], "event_id")
+    assert ok == 0 and fail == 1
