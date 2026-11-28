@@ -633,6 +633,11 @@ def telegram_edit(chat_id: str, message_id: Any, text: str) -> bool:
     return False
 
 
+def _text_summary_enabled() -> bool:
+    """Result lives IN the card image; no summary text under the tip (owner rule)."""
+    return os.getenv("SETTLEMENT_TG_TEXT_SUMMARY", "0") == "1"
+
+
 def _strip_old_direct_summary(original: str) -> str:
     if not original:
         return ""
@@ -763,7 +768,7 @@ def send_result_cards(newly_closed: Sequence[Dict[str, Any]]) -> int:
             original = str(anyv(data, ["message_text", "text", "tip_text", "message", "caption"], "") or "")
             if original:
                 prefix = _strip_old_direct_summary(original)
-                if _original_update_allowed(row):
+                if _text_summary_enabled() and _original_update_allowed(row):
                     original = prefix + "\n\n" + format_direct_summary(row)
                 else:
                     original = prefix
@@ -883,7 +888,10 @@ def edit_original_tip(settlement: Dict[str, Any]) -> bool:
             else:
                 _LAST_EDIT_ERROR["last"]="candidate original image update deferred"
             return candidate
-    edited = (_strip_old_direct_summary(original) + "\n\n" + format_direct_summary(settlement)).strip()
+    if _text_summary_enabled():
+        edited = (_strip_old_direct_summary(original) + "\n\n" + format_direct_summary(settlement)).strip()
+    else:
+        edited = _strip_old_direct_summary(original).strip()
 
     if message_id and original:
         tried = set()

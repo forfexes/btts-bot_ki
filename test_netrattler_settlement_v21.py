@@ -2,6 +2,7 @@ import importlib.util
 import pathlib
 import unittest
 import os
+os.environ["SETTLEMENT_TG_TEXT_SUMMARY"]="1"
 from unittest.mock import patch
 
 MODULE_PATH = pathlib.Path(__file__).resolve().parent / "netrattler_settlement_v16_final.py"
@@ -767,3 +768,14 @@ class SettlementV21Tests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NoTextUnderTipTests(unittest.TestCase):
+    def test_default_adds_no_summary_text(self):
+        import netrattler_settlement_v16_final as S
+        old = os.environ.pop("SETTLEMENT_TG_TEXT_SUMMARY", None)
+        try:
+            self.assertFalse(S._text_summary_enabled())
+        finally:
+            if old is not None:
+                os.environ["SETTLEMENT_TG_TEXT_SUMMARY"] = old
