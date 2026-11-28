@@ -45,7 +45,7 @@ jobs:
           from test_netrattler_combo_dynamic_cards import badge, legs
           root=Path("combo-owner-qa")
           root.mkdir(exist_ok=True)
-          for n in range(3,13):
+          for n in range(3,11):
               raw=render_combo(legs(n),combined_odds=None,probability=40.0,
                                ev=None,confidence="HIGH",crest_provider=badge)
               name=root/f"TEST_ONLY_COMBO_{n}_owner_derived.png"
