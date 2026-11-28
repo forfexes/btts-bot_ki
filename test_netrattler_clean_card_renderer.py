@@ -249,3 +249,36 @@ def test_statistics_must_belong_to_the_same_fixture():
         }}
     with pytest.raises(ValueError,match="different fixture"):
         render_qa_card(_plate(),_metadata(),good,now=NOW)
+
+
+def _mp_crest(color):
+    from PIL import Image as I, ImageDraw as D
+    im = I.new("RGBA", (200, 200), (0, 0, 0, 0))
+    D.Draw(im).ellipse((10, 10, 190, 190), fill=color)
+    return im
+
+
+@pytest.mark.parametrize("cat,sel,extra", [
+    ("over", "OVER 2.5", {}),
+    ("match_result", "HOME", {}),
+    ("late_goals", "NEXT GOAL JA", {"match_minute": 78, "current_score": "1:1", "live_event_id": "9", "live_source": "api"}),
+    ("player_props", "PLAYER SHOTS 1+", {"player_name": "Max Muster", "player_team_id": "1", "player_photo": _mp_crest((200, 150, 120, 255))}),
+])
+def test_candidate_families_render_on_master_background(cat, sel, extra):
+    import io
+    from datetime import datetime, timedelta, timezone
+    from PIL import Image as I
+    import netrattler_clean_card_renderer as R
+    now = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
+    live = cat == "late_goals"
+    rec = {"home": "FC Alpha", "away": "Beta United", "home_id": "1", "away_id": "2", "fixture_id": "9",
+           "selection": sel, "bookmaker_odds": 1.9, "quote_observed_at": now - timedelta(seconds=30 if live else 60),
+           "kickoff": now - timedelta(minutes=70) if live else now + timedelta(hours=3),
+           "home_crest": _mp_crest((40, 100, 190, 255)), "away_crest": _mp_crest((190, 40, 60, 255)),
+           "stats": {"stat_1": {"source": "api", "event_id": "9", "observed_at": now - timedelta(minutes=5), "value": "2.1"}},
+           "confirmed_starter": True, "player_id": "5", "player_photo_source": "api", **extra}
+    png = R._master_production(cat, rec, now, None)
+    assert I.open(io.BytesIO(png)).size == (1122, 1402)
+    bad = dict(rec, quote_observed_at=now - timedelta(hours=2))
+    with pytest.raises(ValueError):
+        R._master_production(cat, bad, now, None)

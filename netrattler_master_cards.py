@@ -329,7 +329,7 @@ def render_player(spec, player, club_img, photo):
         _text(d, (561, 812), spec["match"], 700, 26)
     _cells(im, 836, spec["stats"], 112)
     _tip(im, 966, spec["tip"], 92)
-    _trio(im, 1072, spec["odds"], spec["prob"], 104)
+    _trio(im, 1072, spec["odds"], spec.get("prob"), 104, optional_prob=bool(spec.get("optional_prob")))
     _foot(im, 1196, spec.get("conf"), spec.get("result", "OFFEN"))
     return _png(im)
 
