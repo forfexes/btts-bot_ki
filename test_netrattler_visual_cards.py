@@ -85,7 +85,7 @@ def test_builder_keeps_verified_player_identity_and_receipt():
     p=pick()
     import pytest
     # A single leg is not a complete Builder and must not masquerade as one.
-    with pytest.raises(ValueError, match="2–7 Legs"):
+    with pytest.raises(ValueError, match="2-6 verified legs"):
         builder_cards.render_builder_card(p)
     payload=b"PNG_TEST_ONLY"
     with patch.object(builder_cards,'render_builder_card',return_value=payload), \
@@ -143,7 +143,7 @@ def test_model_card_preserves_no_quote_and_original_receipt():
         tier_shift=False)
     import pytest
     # An underfilled premium card is still never a shippable original.
-    with pytest.raises(ValueError, match="2–7 Legs"):
+    with pytest.raises(ValueError, match="2-6 verified legs"):
         builder_cards.render_builder_card(adapted)
 
 
@@ -156,13 +156,13 @@ def test_model_cross_ladder_renders_all_stages():
         tiers=[(2,.5),(3,.2),(4,.05)],tier_shift=False)
     import pytest
     # The exact template has a two-team header and must not mislabel cross-match legs.
-    with pytest.raises(ValueError, match="eindeutiges Spiel"):
+    with pytest.raises(ValueError, match="exactly one fixture"):
         builder_cards.render_builder_card(pick)
 
 
 def test_new_goal_hunter_has_reference_proportions_and_no_made_up_data():
     tip={'match':'Team A vs Team B','player':'Player X','team':'Team A',
-         'league':'Test','odds':2.0,'probability':50,'goals_per_game':0.5}
+         'league':'Test','odds':2.0,'probability':50,'goals_per_game':0.5,'_kickoff':'2026-11-18T18:30:00Z'}
     with patch.object(cards,'_badge_bytes',return_value=_fake_reference_photo()), patch.object(cards,'_paste_badge'), patch.object(cards,'_player_photo',return_value=_fake_reference_photo()):
         raw=cards.render_scorer_card(tip,'2026-11-18')
         assert Image.open(io.BytesIO(raw)).size==(1122,1402)
