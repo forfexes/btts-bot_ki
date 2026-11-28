@@ -404,7 +404,7 @@ def render_builder(legs, home, away, home_img, away_img, kickoff=None, league=No
     return _png(im)
 
 
-def render_combo(legs, category="combo", result=None):
+def render_combo(legs, category="combo", result=None, total=None, total_label="GESAMTQUOTE", prob=None, conf=None):
     """combo 3-10 / cross_mix 2-6: one row per tip, both crests, real quotes."""
     lo, hi = (3, 10) if category == "combo" else (2, 6)
     if not lo <= len(legs) <= hi:
@@ -414,11 +414,11 @@ def render_combo(legs, category="combo", result=None):
     d = ImageDraw.Draw(im)
     top = 392
     rh = min(112, 700 // len(legs))
-    total = 1.0
+    product = 1.0
     for i, leg in enumerate(legs):
         y = top + i * rh
         odds = _odds(leg["odds"], "single quote")
-        total *= odds
+        product *= odds
         mid = y + (rh - 8) // 2
         _glow(im, (45, y, 1077, y + rh - 8), CYAN, 20, width=3)
         cs = min(64, rh - 22)
@@ -436,6 +436,11 @@ def render_combo(legs, category="combo", result=None):
         _text(d, (996, mid), f"{odds:.2f}", 110, 28 if rh > 60 else 24, (14, 10, 0))
     yb = top + len(legs) * rh + 6
     _glow(im, (45, yb, 1077, yb + 84), GOLD, 26)
-    _text(d, (561, yb + 42), f"GESAMTQUOTE  {total:.2f}", 800, 40, GOLD)
-    _foot(im, 1200, None, result or "OFFEN")
+    shown = product if total is None else _odds(total, "combined quote")
+    if prob is None:
+        _text(d, (561, yb + 42), f"{total_label}  {shown:.2f}", 800, 40, GOLD)
+    else:
+        _text(d, (330, yb + 42), f"{total_label}  {shown:.2f}", 520, 36, GOLD)
+        _text(d, (860, yb + 42), f"MODELL  {_pct(prob):.0f}%", 380, 36, GREEN)
+    _foot(im, 1200, conf, result or "OFFEN")
     return _png(im)
