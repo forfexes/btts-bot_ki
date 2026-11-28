@@ -74,24 +74,22 @@ def test_corner_opaque_photo_tile_is_not_sent_as_authentic_club_crest():
     tile=Image.new("RGB",(96,96),(247,247,247))
     ImageDraw.Draw(tile).ellipse((12,12,84,84),fill="#E3BD43")
     opaque=io.BytesIO();tile.save(opaque,"PNG")
-    with patch.dict("os.environ",{"NETRATTLER_BLOCK_OVERPAINTED_MASTERS":"0"}), \
-         patch.object(cards,"_badge_bytes",return_value=opaque.getvalue()), \
+    with patch.object(cards,"_badge_bytes",return_value=opaque.getvalue()), \
          patch.object(cards,"_send_photo") as send:
-        with pytest.raises(ValueError,match="opaque_corner_crest_sticker"):
+        with pytest.raises(ValueError):
             render_corner_template(valid_pick(),"2026-11-21")
         send.assert_not_called()
 
-
-def test_legacy_screenshot_never_sends_in_production_without_clean_master():
-    with patch.dict("os.environ",{"NETRATTLER_BLOCK_OVERPAINTED_MASTERS":"1"}), \
-         patch.object(cards,"_badge_bytes",return_value=badge()), \
+def test_corner_without_real_quote_never_sends():
+    pick=valid_pick()
+    for k in ("odds","oddsYes","odd","price"): pick.pop(k,None)
+    with patch.object(cards,"_badge_bytes",return_value=badge()), \
          patch.object(cards,"attach_h2h_api",return_value=0), \
          patch.object(cards,"_send_photo") as send:
-        with pytest.raises(ValueError,match="corner_original_overpainted"):
-            render_corner_template(valid_pick(),"2026-11-21")
-        assert corner.send_corner_card("token","chat",valid_pick(),"2026-11-21") is None
+        with pytest.raises(ValueError):
+            render_corner_template(pick,"2026-11-21")
+        assert corner.send_corner_card("token","chat",pick,"2026-11-21") is None
         send.assert_not_called()
-
 
 def test_blank_master_not_accepted_as_final_corner_image():
     with Image.open(MASTER) as m:

@@ -140,3 +140,25 @@ def I_open(b):
     import io as _io
     from PIL import Image as I
     return I.open(_io.BytesIO(b))
+
+
+def test_goal_and_corner_render_on_master(monkeypatch):
+    import netrattler_stats_match_cards as cards
+    import netrattler_original_template_renderer as R
+    import netrattler_corner_template as C
+    monkeypatch.setattr(cards, "_player_photo", lambda p, t: _png_bytes("p"))
+    monkeypatch.setattr(cards, "_badge_bytes", lambda t: _png_bytes("c"))
+    tip = {"match": "FC Alpha vs Beta United", "player": "Max Muster", "team": "FC Alpha",
+           "odds": 2.6, "probability": 40, "goals_per_game": 0.5, "league": "Liga",
+           "_kickoff": "2026-11-29T18:00:00Z"}
+    assert I_open(R.render_goal(tip, "2026-11-29")).size == (1122, 1402)
+    bad = dict(tip); bad.pop("goals_per_game")
+    with pytest.raises(ValueError):
+        R.render_goal(bad, "2026-11-29")
+    ctip = {"match": "FC Alpha vs Beta United", "tip": "ÜBER 9.5 ECKEN", "odds": 1.9,
+            "probability": 55, "expected_corners": 10.4, "home_avg_corners": 5.8,
+            "away_avg_corners": 4.6, "league": "Liga", "_kickoff": "2026-11-29T18:00:00Z"}
+    assert I_open(C.render_corner_template(ctip, "2026-11-29")).size == (1122, 1402)
+    nostat = {k: v for k, v in ctip.items() if "corners" not in k}
+    with pytest.raises(ValueError):
+        C.render_corner_template(nostat, "2026-11-29")

@@ -338,6 +338,33 @@ def render_builder(pick):
                             result=status if status in ("GEWONNEN", "VERLOREN", "VOID") else None)
 
 
+def render_goal(tip,target_date,result=None):
+    """Goal Hunter on the master background; real photo, crest, quote only."""
+    import netrattler_stats_match_cards as cards
+    import netrattler_neon_design as nd
+    import netrattler_master_cards as M
+    home,away=cards._teams(tip.get("match"))
+    player=str(tip.get("player") or "").strip()
+    club=str(tip.get("team") or "").strip()
+    if not all((home,away,player,club)):
+        raise ValueError("Goal Hunter hat nicht verifizierte Spieler-/Spieldaten")
+    odds=cards._price(tip)
+    probability=cards._pct(tip.get("probability"))
+    gpg=nd._number(tip.get("goals_per_game"))
+    if odds is None or probability is None or gpg is None:
+        raise ValueError("Goal Hunter: erforderliche Statistik/Quote fehlt")
+    status=(result.get("marks") or {}).get("0") if isinstance(result,dict) else None
+    label,_c=nd._result_text(status)
+    kv=tip.get("_kickoff") or tip.get("kickoff")
+    if not kv:
+        raise ValueError("Goal Hunter: bestätigte Anstoßzeit fehlt")
+    match=f"{home} vs {away}" + (" · "+_kickoff(kv).replace(" / "," · ") if kv else "")
+    spec=dict(title="GOAL HUNTER",subtitle="Anytime Goalscorer",match=match,
+              stats=[("TORE / SPIEL",f"{gpg:.2f}")],tip="TREFFER JEDERZEIT",
+              odds=odds,prob=probability,result=label)
+    return M.render_player(spec,player,cards._badge_bytes(club),cards._player_photo(player,club))
+
+
 def _floating_goal_photo(im, cards, player, team, rect):
     pic = _picture(cards._player_photo(player,team))
     alpha = pic.getchannel("A")
@@ -358,7 +385,7 @@ def _floating_goal_photo(im, cards, player, team, rect):
     im.paste(pic,((x0+x1-pic.width)//2,y1-pic.height),pic.getchannel("A"))
 
 
-def render_goal(tip,target_date,result=None):
+def _render_goal_legacy(tip,target_date,result=None):
     if os.getenv("NETRATTLER_BLOCK_OVERPAINTED_MASTERS", "1") != "0":
         raise ValueError("Original Goal Hunter has no approved overlay-free clean source")
     import netrattler_stats_match_cards as cards

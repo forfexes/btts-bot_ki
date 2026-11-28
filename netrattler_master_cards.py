@@ -136,6 +136,11 @@ def _image(value, name):
 
 def _crest(im, img, center, size):
     crest = _image(img, "team crest")
+    if crest.getchannel("A").getextrema()[0] >= 250:
+        w, h = crest.size
+        c = [crest.getpixel(p)[:3] for p in ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1))]
+        if max(max(abs(a - b) for a, b in zip(c[0], x)) for x in c) <= 12:
+            raise ValueError("opaque rectangular crest tile is not a genuine crest")
     box = crest.getchannel("A").point(lambda a: 255 if a >= 24 else 0).getbbox()
     if box is None:
         raise ValueError("Team crest contains no visible artwork")

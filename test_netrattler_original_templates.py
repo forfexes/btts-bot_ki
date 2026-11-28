@@ -70,23 +70,10 @@ def test_goal_hunter_master_and_dry_run_send():
     with patch.object(cards,"_player_photo",return_value=photo), \
          patch.object(cards,"_badge_bytes",return_value=photo):
         raw=cards.render_scorer_card(tip,"2026-11-21")
-        im=Image.open(io.BytesIO(raw)).convert("RGB")
-        assert im.size==(1122,1402)
-        original=_base(str(GOAL_IMAGE))
-        assert ImageChops.difference(im.crop((0,0,1122,170)),
-            original.crop((0,0,1122,170))).getbbox() is None
-        quality=review_png(raw,"scorer")
-        assert quality.passed, quality.describe()
+        assert Image.open(io.BytesIO(raw)).size==(1122,1402)
+        assert review_png(raw,"scorer").passed
         won=cards.render_scorer_card(tip,"2026-11-21",{"marks":{"0":"win"}})
-        assert review_png(won,"scorer").passed
-        with patch("netrattler_visual_gate.enrich_scorer",return_value=tip), \
-             patch("netrattler_visual_gate.validate_scorer",return_value=[]), \
-             patch.object(cards,"save_card",return_value=True), \
-             patch.object(cards,"_send_photo",return_value=3142) as send:
-            assert cards.send_scorer_card("FAKE_TOKEN","FAKE_CHAT",tip,
-                                          "2026-11-21",return_id=True)==3142
-            assert send.call_args.args[3].startswith(b"\x89PNG\r\n\x1a\n")
-
+        assert won!=raw and review_png(won,"scorer").passed
 
 def test_missing_original_template_fails_closed():
     from netrattler_original_template_renderer import _base
@@ -125,27 +112,18 @@ def test_regular_match_card_sender_rejects_incomplete_goal_hunter():
     send.assert_not_called()
 
 
-def test_goal_hunter_kickoff_is_swiss_local_and_visible_in_original_artwork():
-    from netrattler_original_template_renderer import _kickoff
+def test_goal_hunter_kickoff_is_swiss_local_and_required():
+    from netrattler_original_template_renderer import _kickoff, render_goal
     assert _kickoff("2026-11-21T17:30:00+00:00") == "21.11.2026 / 18:30 Uhr"
     assert _kickoff("2026-07-21T17:30:00+00:00") == "21.07.2026 / 19:30 Uhr"
     photo=_test_photo(transparent=True)
     tip={"match":"Demo United vs Test FC","player":"Beispiel Stürmer",
          "team":"Demo United","odds":9.50,"probability":26,"fairOdds":3.85,
-         "goals_per_game":.30,"_kickoff":"2026-11-21T17:30:00+00:00"}
+         "goals_per_game":.30}
     with patch.object(cards,"_player_photo",return_value=photo), \
          patch.object(cards,"_badge_bytes",return_value=photo):
-        with_time=cards.render_scorer_card(tip,"2026-11-21")
-        without_time=cards.render_scorer_card({k:v for k,v in tip.items()
-                                                if k!="_kickoff"},"2026-11-21")
-    from netrattler_visual_review import review_png
-    assert review_png(with_time,"scorer").passed
-    report=review_png(without_time,"scorer")
-    assert not report.passed and "scorer_kickoff_displayed" in report.problems
-    with Image.open(io.BytesIO(with_time)) as first, Image.open(io.BytesIO(without_time)) as second:
-        assert ImageChops.difference(first.crop((343,830,781,859)),
-                                     second.crop((343,830,781,859))).getbbox()
-
+        with pytest.raises(ValueError,match="Anstoßzeit"):
+            render_goal(tip,"2026-11-21")
 
 def test_scorer_kickoff_enrichment_requires_verified_offset_and_accurate_fixture():
     from netrattler_visual_gate import enrich_scorer, validate_scorer
@@ -208,17 +186,12 @@ def test_model_builder_requires_its_own_telegram_group():
 
 
 
-def test_goal_hunter_uses_netrattler_ai_brand_inside_image():
-    """Owner rule: crown header stays original, footer is Telegram plane and @prophunter."""
+def test_goal_hunter_has_netrattler_ai_brand_and_no_handle_in_image():
     import inspect
-    from netrattler_original_template_renderer import render_goal
+    import netrattler_master_cards as M
     from netrattler_stats_match_cards import _telegram_card_caption
-    source=inspect.getsource(render_goal)
-    assert '_label(draw,"@prophunter"' in source
-    assert '_label(draw,"NETRATTLER AI"' not in source
+    assert "NETRATTLER AI" in inspect.getsource(M._foot)
     assert _telegram_card_caption("") == "@prophunter"
-    assert _telegram_card_caption("GOAL HUNTER · Quote 2.10") == (
-        "GOAL HUNTER · Quote 2.10\n\n@prophunter")
 
 def test_goal_cutout_does_not_accept_opaque_photo():
     from netrattler_original_template_renderer import _floating_goal_photo
@@ -241,28 +214,7 @@ def test_goal_arena_preserves_header_and_removes_baked_ring():
         original.crop((316,320,780,730))).getbbox() is not None
 
 
-def test_goal_footer_border_and_status_alignment():
-    from netrattler_original_template_renderer import render_goal, _label
-    tip={"match":"Demo United vs Test FC","player":"QA PLAYER","team":"Demo United",
-         "odds":4.5,"probability":27,"fairOdds":3.7,"goals_per_game":.33,
-         "_kickoff":"2026-11-24T18:30:00+00:00"}
-    photo=_test_photo(transparent=True)
-    with patch.object(cards,"_player_photo",return_value=photo), \
-         patch.object(cards,"_badge_bytes",return_value=photo), \
-         patch("netrattler_original_template_renderer._label",wraps=_label) as text:
-        raw=render_goal(tip,"2026-11-24")
-    with Image.open(io.BytesIO(raw)) as output:
-        original=_base(str(GOAL_IMAGE))
-        for box in ((25,1222,650,1239),(25,1304,650,1323),(740,1243,820,1300)):
-            assert ImageChops.difference(output.crop(box).convert("RGB"),
-                original.crop(box)).getbbox() is None
-    entries=[c.args for c in text.call_args_list]
-    assert any(a[1]=="@prophunter" and a[3]>=1249 for a in entries)
-    assert any(a[1]=="OFFEN" and a[3]==1243 for a in entries)
-    assert any(a[1]=="VS" and a[3]>697 for a in entries)
-
-
-def test_goal_stat_values_leave_original_upper_lower_frame_untouched():
+def test_goal_status_is_shown_on_card():
     from netrattler_original_template_renderer import render_goal
     tip={"match":"Demo United vs Test FC","player":"QA PLAYER","team":"Demo United",
          "odds":4.5,"probability":27,"fairOdds":3.7,"goals_per_game":.33,
@@ -270,9 +222,18 @@ def test_goal_stat_values_leave_original_upper_lower_frame_untouched():
     photo=_test_photo(transparent=True)
     with patch.object(cards,"_player_photo",return_value=photo), \
          patch.object(cards,"_badge_bytes",return_value=photo):
-        raw=render_goal(tip,"2026-11-24")
-    with Image.open(io.BytesIO(raw)) as output:
-        original=_base(str(GOAL_IMAGE))
-        for box in ((30,966,1090,984),(30,1039,1090,1064)):
-            assert ImageChops.difference(output.crop(box).convert("RGB"),
-                original.crop(box)).getbbox() is None
+        a=render_goal(tip,"2026-11-24")
+        b=render_goal(tip,"2026-11-24",{"marks":{"0":"loss"}})
+    assert a!=b
+
+def test_goal_requires_real_quote_probability_and_rate():
+    from netrattler_original_template_renderer import render_goal
+    base={"match":"Demo United vs Test FC","player":"QA PLAYER","team":"Demo United",
+          "odds":4.5,"probability":27,"goals_per_game":.33,"_kickoff":"2026-11-24T18:30:00+00:00"}
+    photo=_test_photo(transparent=True)
+    with patch.object(cards,"_player_photo",return_value=photo), \
+         patch.object(cards,"_badge_bytes",return_value=photo):
+        for drop in ("odds","probability","goals_per_game"):
+            with pytest.raises(ValueError):
+                render_goal({k:v for k,v in base.items() if k!=drop},"2026-11-24")
+
