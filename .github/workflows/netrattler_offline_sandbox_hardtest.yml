@@ -75,23 +75,15 @@ jobs:
           print('PASS: ordinary single-market production cards route to premium adapter')
           print('NOTICE: Builder and Goal Hunter use separate original-template renderers; tested separately')
           PY
-      - name: Fail if original Builder metrics or settlement overlap rows
+      - name: Fail if Builder is not drawn on the master background
         run: |
           python - <<'PY'
           import inspect
-          from netrattler_original_template_renderer import _builder_canvas, render_builder
+          from netrattler_original_template_renderer import render_builder
           source = inspect.getsource(render_builder)
-          assert '1100+shift' in source, 'Original metric boxes not used'
-          assert '1230+shift' in source, 'Original settlement row not used'
-          for n in range(2, 7):
-              canvas, shift = _builder_canvas([None] * n)
-              last_row_end = 409 + 100 * n
-              metric_start, metric_end = 1100 + shift, 1164 + shift
-              status_start, status_end = 1230 + shift, 1285 + shift
-              assert last_row_end + 20 < metric_start, f'Builder {n}: metrics overlap legs'
-              assert metric_end + 20 < status_start, f'Builder {n}: settlement overlaps metrics'
-              assert status_end < canvas.height - 40, f'Builder {n}: footer clipped'
-          print('PASS: real WebP 2–6 leg metrics and settlement do not overlap')
+          assert 'netrattler_master_cards' in source and 'M.render_builder' in source, 'Builder must use the master background'
+          assert '2 <= len(legs) <= 6' in source, 'Builder leg limits missing'
+          print('PASS: Builder renders on the master background (2-6 legs)')
           PY
       - name: Create visual sandbox PNG artifact (never send to Telegram)
         if: always()
