@@ -258,20 +258,22 @@ def _trio(im, y, odds, prob, h=118, optional_prob=False):
 
 def _foot(im, y, conf=None, result="OFFEN"):
     d = ImageDraw.Draw(im)
-    _glow(im, (45, y, 560, y + 76), GOLD, 22, width=3)
+    col = {"GEWONNEN": GREEN, "VERLOREN": RED}.get(result, GOLD)
     if conf is None:
-        _text(d, (302, y + 38), "KONFIDENZ  —", 420, 28)
+        # No observed confidence: never print a dash, centre the result instead.
+        _glow(im, (230, y, 892, y + 76), GOLD, 22, width=3)
+        _text(d, (561, y + 38), f"AUSWERTUNG  {result}", 600, 30, col)
     else:
         c = int(conf)
         if not 1 <= c <= 5:
             raise ValueError("confidence 1-5")
+        _glow(im, (45, y, 560, y + 76), GOLD, 22, width=3)
         _text(d, (175, y + 38), "KONFIDENZ", 200, 26)
         for i in range(5):
             x = 330 + i * 46
             d.rounded_rectangle((x, y + 24, x + 38, y + 52), radius=8, fill=GOLD if i < c else (80, 84, 92))
-    _glow(im, (580, y, 1077, y + 76), GOLD, 22, width=3)
-    col = {"GEWONNEN": GREEN, "VERLOREN": RED}.get(result, GOLD)
-    _text(d, (828, y + 38), f"AUSWERTUNG  {result}", 450, 28, col)
+        _glow(im, (580, y, 1077, y + 76), GOLD, 22, width=3)
+        _text(d, (828, y + 38), f"AUSWERTUNG  {result}", 450, 28, col)
     _text(d, (561, y + 108), "NETRATTLER AI", 400, 26, CYAN)
 
 
@@ -343,21 +345,25 @@ def render_live(spec, home, away, home_img, away_img):
     _crest(im, home_img, (215, 480), 130)
     _crest(im, away_img, (907, 480), 130)
     _glow(im, (410, 410, 712, 588), GOLD, 28)
-    _text(d, (561, 440), "LIVE", 140, 28, RED)
+    _text(d, (561, 440), "ENDSTAND" if spec.get("settled") else "LIVE", 170, 28, GOLD if spec.get("settled") else RED)
     _text(d, (561, 505), f"{int(spec['home_goals'])} : {int(spec['away_goals'])}", 260, 80, WHITE)
-    _text(d, (561, 566), f"{_need(spec['minute'], 'minute')}'", 120, 28, GOLD)
+    _text(d, (561, 566), (f"{spec['minute']}'" if str(_need(spec['minute'], 'minute')).isdigit() else str(spec['minute'])), 120, 28, GOLD)
     _text(d, (215, 562), home.upper(), 300, 26)
     _text(d, (907, 562), away.upper(), 300, 26)
-    rows = spec["live_stats"]
-    if not 1 <= len(rows) <= 5:
-        raise ValueError("1-5 live stat rows")
-    _glow(im, (45, 624, 1077, 624 + 58 * len(rows) + 20), CYAN, 24)
-    for i, (label, a, b) in enumerate(rows):
-        yy = 653 + i * 58
-        _text(d, (130, yy), str(_need(a, label)), 160, 32, GOLD)
-        _text(d, (561, yy), label, 420, 26, WHITE)
-        _text(d, (992, yy), str(_need(b, label)), 160, 32, GOLD)
-    y = 624 + 58 * len(rows) + 52
+    if spec.get("settled"):
+        _cells(im, 624, spec["settled"], 130)
+        y = 624 + 130 + 40
+    else:
+        rows = spec["live_stats"]
+        if not 1 <= len(rows) <= 5:
+            raise ValueError("1-5 live stat rows")
+        _glow(im, (45, 624, 1077, 624 + 58 * len(rows) + 20), CYAN, 24)
+        for i, (label, a, b) in enumerate(rows):
+            yy = 653 + i * 58
+            _text(d, (130, yy), str(_need(a, label)), 160, 32, GOLD)
+            _text(d, (561, yy), label, 420, 26, WHITE)
+            _text(d, (992, yy), str(_need(b, label)), 160, 32, GOLD)
+        y = 624 + 58 * len(rows) + 52
     _gold(im, (45, y, 1077, y + 92), 26, skew=44)
     _text(d, (561, y + 46), _need(spec["tip"], "tip"), 940, 40, (14, 10, 0))
     if spec.get("odds") is not None:

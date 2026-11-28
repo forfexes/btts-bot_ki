@@ -116,7 +116,7 @@ def edit_original(row,final,won):
         fixture["away_logo_id"]=row.get("away_logo_source") or fixture.get("away_logo_id")
         from io import BytesIO
         from netrattler_lmg_card import crest
-        from last_minute_owner_20261122.live_data_bridge import make_settled
+        import netrattler_master_cards as M
 
         def verified_crest_png(source):
             badge=crest(source)
@@ -128,10 +128,13 @@ def edit_original(row,final,won):
 
         # Even when a release flag changes after publication, the stored
         # per-message version guarantees the EXACT owner family is re-rendered.
-        photo=make_settled(fixture,final_score=final_text,won=won,
-                           next_goal_side=row.get("next_goal_side"),
-                           next_goal_result=row.get("next_goal_result"),
-                           crest_provider=verified_crest_png)
+        fh,fa=(int(x) for x in final_text.split(":"))
+        spec=dict(title="LAST MINUTE GOAL",subtitle="Auswertung",home_goals=fh,away_goals=fa,
+                  minute="FT",tip="OVER 0.5 RESTSPIELZEIT",odds=None,
+                  result="GEWONNEN" if won else "VERLOREN",
+                  settled=[("TIPP BEI",f"{row['minute']}' · {row['score']}"),("ENDSTAND",final_text)])
+        photo=M.render_live(spec,home,away,verified_crest_png(fixture["home_logo_id"]),
+                            verified_crest_png(fixture["away_logo_id"]))
         media=json.dumps({"type":"photo","media":"attach://result_photo"})
         resp=requests.post(
             f"https://api.telegram.org/bot{token}/editMessageMedia",
