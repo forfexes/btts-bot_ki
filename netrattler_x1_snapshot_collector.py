@@ -84,6 +84,9 @@ def db_too_full() -> bool:
 def prune() -> None:
     cut = (datetime.now(timezone.utc) - timedelta(days=KEEP_DAYS)).isoformat()
     r = requests.delete(f"{SB}/rest/v1/x1_player_snapshots", headers=H, timeout=60, params={"captured_at": f"lt.{cut}"})
+    if r.status_code == 402:
+        print("prune skipped: Supabase quota (HTTP 402)")
+        return
     r.raise_for_status()
 
 

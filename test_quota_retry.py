@@ -39,3 +39,25 @@ def test_no_retry_other_urls_and_gives_up(monkeypatch):
     calls.clear()
     assert s.send(requests.Request("GET", "https://x.supabase.co/rest/v1/tips").prepare()).status_code == 402
     assert len(calls) == 4
+
+
+def test_circuit_breaker_stops_backoff(monkeypatch):
+    calls = []
+
+    def fake_send(self, request, **kw):
+        r = requests.Response()
+        r.status_code = 402
+        calls.append(1)
+        return r
+
+    monkeypatch.setattr(requests.sessions.Session, "send", fake_send)
+    monkeypatch.setattr(q.time, "sleep", lambda s: None)
+    monkeypatch.setattr(q, "_INSTALLED", False)
+    monkeypatch.setattr(q, "_FAILED_ROUNDS", 0)
+    q.install()
+    s = requests.Session()
+    req = lambda: requests.Request("GET", "https://x.supabase.co/rest/v1/tips").prepare()
+    s.send(req()); s.send(req())
+    calls.clear()
+    assert s.send(req()).status_code == 402
+    assert len(calls) == 1

@@ -10,6 +10,8 @@ import time
 
 _INSTALLED = False
 RETRY_STATUS = (402,)
+_FAILED_ROUNDS = 0
+MAX_FAILED_ROUNDS = 2  # Circuit-Breaker: danach kein Backoff mehr in diesem Prozess (sonst Hard-Watchdog-Timeout)
 
 
 def _delays():
@@ -31,12 +33,17 @@ def install() -> bool:
     def send(self, request, **kwargs):
         resp = orig(self, request, **kwargs)
         url = str(getattr(request, "url", "") or "")
-        if resp.status_code in RETRY_STATUS and "/rest/v1/" in url:
+        global _FAILED_ROUNDS
+        if (resp.status_code in RETRY_STATUS and "/rest/v1/" in url
+                and _FAILED_ROUNDS < MAX_FAILED_ROUNDS):
             for d in _delays():
                 time.sleep(d)
                 resp = orig(self, request, **kwargs)
                 if resp.status_code not in RETRY_STATUS:
+                    _FAILED_ROUNDS = 0
                     break
+            else:
+                _FAILED_ROUNDS += 1
         return resp
 
     requests.sessions.Session.send = send
