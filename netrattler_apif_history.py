@@ -77,6 +77,9 @@ class Importer:
 
     def capacity(self):
         r = requests.post(self.sb + '/rest/v1/rpc/db_size_mb', headers=self.h, json={}, timeout=30)
+        if r.status_code == 402:
+            # Supabase-Quota gedrosselt: nichts schreiben, Import pausieren (kein Umgehen)
+            raise RuntimeError('History import paused: Supabase quota (HTTP 402), capacity reserve')
         r.raise_for_status(); value = r.json()
         mb = float(value['mb'])
         if not 0 < mb < self.ceiling:
