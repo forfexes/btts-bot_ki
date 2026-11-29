@@ -74,7 +74,12 @@ def run() -> Dict[str, Any]:
     tips = requests.get(f"{SB}/rest/v1/tips", headers=H, timeout=40, params={
         "select": "tip_id,market,tip,odds,date,message_text,created_at,odds_closing",
         "created_at": f"gte.{since}", "odds_closing": "is.null", "builder_id": "is.null",
-        "market": "in.(over25,btts,1x2)", "limit": "2000"}).json()
+        "market": "in.(over25,btts,1x2)", "limit": "2000"})
+    if not tips.ok:
+        # z.B. HTTP 402 (Quota) / 5xx: kein Fehler-JSON als Tipp-Liste behandeln
+        print({"probe": "clv", "skipped": True, "http": tips.status_code})
+        return {"probe": "clv", "skipped": True, "http": tips.status_code}
+    tips = [t for t in (tips.json() if tips.content else []) if isinstance(t, dict)]
     stats = {"probe": "clv", "tips": len(tips), "written": 0, "no_close": 0, "avg_clv": None}
     vals = []
     days = sorted({str(t.get("date") or "") for t in tips if t.get("date")})

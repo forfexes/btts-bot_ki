@@ -27,3 +27,27 @@ def test_selection_map():
 def test_implausible_gap_not_written():
     assert c.clv_value(3.0, 1.556) is None
     assert c.clv_value(2.0, 1.9) is not None
+
+
+def test_run_survives_http_402(monkeypatch):
+    class R:
+        ok = False
+        status_code = 402
+        content = b'{"message":"Payment Required"}'
+        def json(self):
+            return {"message": "Payment Required"}
+    monkeypatch.setattr(c.requests, "get", lambda *a, **k: R())
+    out = c.run()
+    assert out["skipped"] is True and out["http"] == 402
+
+
+def test_run_ignores_non_dict_rows(monkeypatch):
+    class R:
+        ok = True
+        status_code = 200
+        content = b"x"
+        def json(self):
+            return ["error-string"]
+    monkeypatch.setattr(c.requests, "get", lambda *a, **k: R())
+    monkeypatch.setattr(c, "SB", "")
+    assert c.run()["tips"] == 0
