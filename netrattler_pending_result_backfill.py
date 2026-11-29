@@ -104,22 +104,37 @@ def tip_day(row: Dict[str, Any]) -> Optional[str]:
     return c[:10] if len(c) >= 10 else None
 
 
+class QuotaThrottled(RuntimeError):
+    """Supabase antwortet dauerhaft mit 402/429 (Quota-Drosselung) - kein Code-Fehler."""
+
+
+def _get_retry(url: str, params: Dict[str, str], tries: int = 3) -> Any:
+    """GET mit Backoff bei 402/429/5xx. Gibt das Response-Objekt zurueck oder wirft QuotaThrottled."""
+    last = None
+    for i in range(tries):
+        r = requests.get(url, headers=H, timeout=40, params=params)
+        if r.status_code not in (402, 429, 500, 502, 503, 504):
+            r.raise_for_status()
+            return r
+        last = r.status_code
+        time.sleep(2 * (i + 1))
+    raise QuotaThrottled(f"HTTP {last} nach {tries} Versuchen: {url.rsplit('/', 1)[-1]}")
+
+
 def pending_tips() -> List[Dict[str, Any]]:
     since = (datetime.now(timezone.utc) - timedelta(days=MAX_DAYS)).isoformat()
     until = (datetime.now(timezone.utc) - timedelta(hours=6)).isoformat()
-    r = requests.get(f"{SB}/rest/v1/tips", headers=H, timeout=40, params={
+    r = _get_retry(f"{SB}/rest/v1/tips", {
         "select": "tip_id,market,match,date,builder_legs,message_text,created_at", "status": "eq.pending",
         "created_at": f"gte.{since}", "and": f"(created_at.lte.{until})", "limit": "5000"})
-    r.raise_for_status()
     tips = r.json()
     if not isinstance(tips, list):
         raise RuntimeError("Invalid pending-tip response")
     # Builders are stored separately; include all published legs and their own dates.
-    r = requests.get(f"{SB}/rest/v1/netrattler_builder_picks", headers=H, timeout=40, params={
+    r = _get_retry(f"{SB}/rest/v1/netrattler_builder_picks", {
         "select": "tip_id,match_date,legs,created_at", "status": "eq.pending",
         "telegram_msg_id": "not.is.null", "created_at": f"gte.{since}",
         "and": f"(created_at.lte.{until})", "limit": "5000"})
-    r.raise_for_status()
     builders = r.json()
     if not isinstance(builders, list) or len(tips) >= 5000 or len(builders) >= 5000:
         raise RuntimeError("Incomplete pending backfill read")
@@ -200,7 +215,12 @@ def run() -> Dict[str, int]:
     if not SB or not SK:
         return stats
     today = datetime.now(timezone.utc).date().isoformat()
-    by_day = plan(pending_tips())
+    try:
+        by_day = plan(pending_tips())
+    except QuotaThrottled as exc:
+        print(f"WARN pending backfill uebersprungen (Supabase-Quota): {exc}")
+        stats["quota_throttled"] = str(exc)
+        return stats
     ht_budget = MAX_HT
     apif_budget = APIF_MAX_DAYS
     rapid_budget = RAPID_MAX_DAYS

@@ -9,3 +9,8 @@ try:
     _ntr_budget.install()
 except Exception:
     pass
+try:
+    import netrattler_quota_retry as _ntr_quota
+    _ntr_quota.install()
+except Exception:
+    pass

@@ -43,7 +43,12 @@ def alert(text: str) -> None:
 def run() -> dict:
     if not SB or not KEY:
         raise RuntimeError("Storage guard configuration missing")
-    r = requests.post(f"{SB}/rest/v1/rpc/db_size_mb", headers=H, json={}, timeout=30)
+    import time
+    for i in range(3):
+        r = requests.post(f"{SB}/rest/v1/rpc/db_size_mb", headers=H, json={}, timeout=30)
+        if r.status_code not in (402, 429, 500, 502, 503, 504):
+            break
+        time.sleep(3 * (i + 1))
     info = {"probe": "storage_guard"}
     if not r.ok:
         raise RuntimeError(f"Storage measurement failed: HTTP {r.status_code}")

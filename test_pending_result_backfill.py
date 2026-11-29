@@ -62,3 +62,21 @@ class T(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class QuotaTests(unittest.TestCase):
+    def test_402_retries_then_throttled(self):
+        class R:
+            status_code = 402
+            def raise_for_status(self):
+                raise AssertionError("must not raise")
+        calls = []
+        orig_get, orig_sleep = m.requests.get, m.time.sleep
+        m.requests.get = lambda *a, **k: calls.append(1) or R()
+        m.time.sleep = lambda s: None
+        try:
+            with self.assertRaises(m.QuotaThrottled):
+                m._get_retry("https://x/rest/v1/tips", {})
+        finally:
+            m.requests.get, m.time.sleep = orig_get, orig_sleep
+        self.assertEqual(len(calls), 3)
