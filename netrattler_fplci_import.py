@@ -115,6 +115,10 @@ def prefer_header():
     return f"resolution={res},return=minimal"
 
 
+class QuotaPaused(Exception):
+    pass
+
+
 def upsert(rows):
     if not rows or not (SB and SK):
         return 0
@@ -124,6 +128,9 @@ def upsert(rows):
     for i in range(0, len(rows), 400):
         r = requests.post(f"{SB}/rest/v1/fplci_player_match?on_conflict=match_id,player_id", headers=h,
                           json=rows[i:i + 400], timeout=60)
+        if r.status_code == 402:
+            print("PAUSIERT: Supabase-Quota (402) - Import abgebrochen, kein Code-Fehler")
+            raise QuotaPaused()
         if r.status_code >= 300:
             print("upsert fehler", r.status_code, r.text[:200])
             continue
@@ -139,7 +146,11 @@ def main():
             rows = rows_for(season, gw)
             total += len(rows)
             if rows and not dry:
-                written += upsert(rows)
+                try:
+                    written += upsert(rows)
+                except QuotaPaused:
+                    print({"probe": "fplci_import", "rows": total, "written": written, "quota_paused": True})
+                    return 0
     print({"probe": "fplci_import", "rows": total, "written": written})
     if SB and SK and not dry:
         try:

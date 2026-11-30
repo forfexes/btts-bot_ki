@@ -34,3 +34,12 @@ def test_missing_size_is_not_zero(monkeypatch):
     monkeypatch.setattr(g.requests, "post", lambda *a, **k: r)
     with pytest.raises(RuntimeError, match="missing mb"):
         g.run()
+
+
+def test_quota_402_pauses_without_error(monkeypatch):
+    from unittest.mock import Mock
+    monkeypatch.setattr(g, "SB", "https://example.invalid")
+    monkeypatch.setattr(g, "KEY", "fake")
+    monkeypatch.setattr("time.sleep", lambda *_: None)
+    monkeypatch.setattr(g.requests, "post", lambda *a, **k: Mock(ok=False, status_code=402))
+    assert g.run()["quota_paused"] is True

@@ -158,11 +158,22 @@ def trim_rows(rows, max_games=25, active_days=60, today=None):
     return out
 
 
+class QuotaPaused(RuntimeError):
+    pass
+
+
 def fetch_all():
+    """Liest nur das aktive Fenster (Egress-Schutz: frueher komplette 347k-Zeilen-Tabelle 2x/Tag)."""
+    from datetime import timedelta
+    days = int(os.getenv("GAME_LOG_FETCH_DAYS", "540"))
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).date().isoformat()
     rows, off = [], 0
     while True:
         r = requests.get(f"{SB}/rest/v1/fplci_player_match", headers=H, timeout=60, params={
-            "select": SELECT, "order": "match_id.asc,player_id.asc", "limit": "1000", "offset": str(off)})
+            "select": SELECT, "order": "match_id.asc,player_id.asc", "limit": "1000", "offset": str(off),
+            "match_date": f"gte.{since}"})
+        if r.status_code == 402:
+            raise QuotaPaused("Supabase-Quota (402)")
         if not r.ok:
             raise RuntimeError(f"lesen fehlgeschlagen {r.status_code}")
         part = r.json()
@@ -175,7 +186,10 @@ def fetch_all():
 def main():
     if not SB or not SK:
         print("SUPABASE fehlt"); return 1
-    rows = fetch_all()
+    try:
+        rows = fetch_all()
+    except QuotaPaused as e:
+        print(f"PAUSIERT: {e} - kein Code-Fehler, naechster Lauf versucht es erneut"); return 0
     out = trim_rows(build_canonical(rows), int(os.getenv('GAME_LOG_MAX_GAMES', '25')), int(os.getenv('GAME_LOG_ACTIVE_DAYS', '60')))
     run_start = datetime.now(timezone.utc).isoformat()
     for o in out:

@@ -50,6 +50,12 @@ def run() -> dict:
             break
         time.sleep(3 * (i + 1))
     info = {"probe": "storage_guard"}
+    if r.status_code == 402:
+        # Supabase-Quota (z.B. exceed_egress_quota): Dienst ist serverseitig gesperrt.
+        # Kein Code-Fehler -> sauber pausieren statt Workflow-/Post-Run-Alarm.
+        info.update(quota_paused=True, http=402)
+        print(json.dumps(info))
+        return info
     if not r.ok:
         raise RuntimeError(f"Storage measurement failed: HTTP {r.status_code}")
     else:
