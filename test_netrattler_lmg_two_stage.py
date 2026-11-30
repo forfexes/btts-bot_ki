@@ -104,5 +104,16 @@ class GoalHunterTwoStageTests(unittest.TestCase):
                           fetch=lambda *a,**k:detail())
 
 
+class FotmobUnavailableTest(unittest.TestCase):
+    def test_http_error_does_not_crash(self):
+        import requests
+        from unittest import mock
+        import netrattler_lmg_two_stage as ts
+        with mock.patch.object(ts.fotmob,"fetch_fotmob",side_effect=requests.HTTPError("401")):
+            r=ts.run()
+        self.assertEqual(r["reason"],"fotmob_feed_unavailable")
+        self.assertEqual(r["sent"],0)
+
+
 if __name__=="__main__":
     unittest.main()

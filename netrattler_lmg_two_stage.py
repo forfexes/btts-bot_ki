@@ -152,7 +152,14 @@ def run(*, feed=None, cycles=None, sleep=time.sleep, fetch=fotmob.common._get) -
                   if x.strip())
     if feed is None:
         day=dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d")
-        feed=fotmob.fetch_fotmob(day)
+        try:
+            feed=fotmob.fetch_fotmob(day)
+        except fotmob.requests.RequestException as exc:
+            # Oeffentlicher Feed gesperrt (401/403/429): nicht umgehen, sauber beenden.
+            report={"discovered":0,"poll_cycles":0,"sent":0,
+                    "reason":"fotmob_feed_unavailable","error":str(exc)[:140]}
+            print("LMG_TWO_STAGE_SUMMARY",json.dumps(report),flush=True)
+            return report
     candidates=discover(feed,league_filter=leagues)
     # SportScore is an additional independent discovery cross-check only.
     # Never promote score-only matches into a Goal Hunter tip: the API may not
