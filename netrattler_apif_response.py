@@ -1,4 +1,8 @@
 """Validate API-Football envelopes without logging credentials or response bodies."""
+class PlanLimitError(RuntimeError):
+    """Provider rejected only the plan window (e.g. date outside the plan); other calls may still work."""
+
+
 def checked_response(response):
     if not response.ok:
         raise RuntimeError(f"API-Football HTTP {response.status_code}")
@@ -10,6 +14,8 @@ def checked_response(response):
         errs = body["errors"]
         keys = ",".join(sorted(str(k) for k in errs))[:60] if isinstance(errs, dict) else "list"
         suspended = isinstance(errs, dict) and "suspended" in str(errs.get("access", "")).lower()
+        if isinstance(errs, dict) and set(map(str, errs)) == {"plan"}:
+            raise PlanLimitError("API-Football plan limit (request outside plan window)")
         hint = "account suspended" if suspended else "account, quota or request"
         raise RuntimeError(f"API-Football provider error ({hint}; fields: {keys}); check provider dashboard")
     rows = body.get("response")

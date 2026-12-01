@@ -3,7 +3,7 @@ import os
 import json
 from datetime import datetime, timezone, timedelta
 import requests
-from netrattler_apif_response import checked_response, number
+from netrattler_apif_response import PlanLimitError, checked_response, number
 from netrattler_apifootball_players import PRIORITY
 
 BASE = 'https://v3.football.api-sports.io'
@@ -120,7 +120,11 @@ class Importer:
         today = datetime.now(timezone.utc).date()
         fixtures = []
         for d in range(3):
-            fixtures.extend(self.api('/fixtures', {'date': (today + timedelta(days=d)).isoformat()}))
+            try:
+                fixtures.extend(self.api('/fixtures', {'date': (today + timedelta(days=d)).isoformat()}))
+            except PlanLimitError as exc:
+                # A date outside the plan window must not abort the whole import run.
+                print('plan limit, skipping date +%d: %s' % (d, exc))
         fixtures = [f for f in fixtures if (f.get('league') or {}).get('id') in PRIORITY
                     and (f.get('fixture') or {}).get('status', {}).get('short') in ('NS', 'TBD')]
         fixtures.sort(key=lambda f: (PRIORITY.index(f['league']['id']), f['fixture']['date']))

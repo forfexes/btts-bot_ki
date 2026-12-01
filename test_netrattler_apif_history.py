@@ -108,3 +108,15 @@ def test_corner_store_does_not_modify_elo_or_ml_csv_loader():
         assert get.call_count==2
         store.install(bot)
         assert bot._fd_co_uk_load_csv is original
+
+
+def test_plan_limit_on_one_date_does_not_abort_run():
+    from netrattler_apif_response import PlanLimitError, checked_response
+    resp = Mock(ok=True)
+    resp.json.return_value = {"errors": {"plan": "Free plans do not have access to this date"}, "response": []}
+    with pytest.raises(PlanLimitError):
+        checked_response(resp)
+    resp.json.return_value = {"errors": {"token": "bad"}, "response": []}
+    with pytest.raises(RuntimeError) as e:
+        checked_response(resp)
+    assert not isinstance(e.value, PlanLimitError)
