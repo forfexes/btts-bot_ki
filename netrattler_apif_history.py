@@ -183,8 +183,8 @@ if __name__ == '__main__':
     try:
         Importer().run()
     except RuntimeError as e:
-        # Geplante Pause wegen DB-Reserve ist kein Fehler (Lauf sauber beenden).
-        if 'capacity reserve' in str(e):
+        # Geplante Pause (DB-Reserve oder Provider-Plan/Quota) ist kein Workflow-Fehler.
+        if 'capacity reserve' in str(e) or 'provider error' in str(e):
             print('PAUSED:', e)
         else:
             raise
