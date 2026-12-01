@@ -192,7 +192,7 @@ def parse_openfootball_json(payload: Any, day: str, *, source: str, league: str 
         if day and mday != day:
             continue
         score = m.get("score") or m.get("goals") or {}
-        ft = score.get("ft") or score.get("fulltime") or score.get("fullTime") or [] if isinstance(score, dict) else []
+        ft = (score.get("ft") or score.get("fulltime") or score.get("fullTime") or []) if isinstance(score, dict) else score if isinstance(score, (list, tuple)) else []
         ht = score.get("ht") or score.get("halftime") or score.get("halfTime") or [] if isinstance(score, dict) else []
         if isinstance(ft, dict):
             ft = [ft.get("home"), ft.get("away")]

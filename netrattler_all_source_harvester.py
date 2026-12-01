@@ -1065,4 +1065,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "--free-archive":
+        from netrattler_free_archive import main as archive_main
+        raise SystemExit(archive_main(sys.argv[2:]))
     raise SystemExit(main())
