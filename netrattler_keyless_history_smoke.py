@@ -21,14 +21,18 @@ def parse(name, data):
             raise ValueError("unexpected shape")
         keys={}
         for r in data["matches"]:
-            if not isinstance(r,dict) or not score((r.get("score") or {}).get("ft")):
+            if not isinstance(r,dict):
+                continue
+            value=r.get("score")
+            final=value.get("ft") if isinstance(value,dict) else value
+            if not score(final):
                 continue
             d=date.fromisoformat(r["date"])
             a,b=r["team1"],r["team2"]
             if d>date.today() or not all(isinstance(x,str) and x.strip() for x in (a,b)) or a==b:
                 continue
             k=(d,a,b)
-            v=tuple(r["score"]["ft"])
+            v=tuple(final)
             if k in keys and keys[k]!=v:
                 raise ValueError("conflicting result")
             keys[k]=v

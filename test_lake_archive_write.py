@@ -26,13 +26,13 @@ class T(unittest.TestCase):
         pg.extras = ex
         sys.modules["psycopg2"] = pg; sys.modules["psycopg2.extras"] = ex
 
-    def test_archive_insert_and_retention(self):
+    def test_archive_insert_and_no_unverified_retention(self):
         rows = [h.data_lake_row("S", "t", "e", {"a": 1}, entity_name="x")]
         ok, fail = h.lake_insert_pg("postgresql://x", rows, 5)
         self.assertEqual((ok, fail), (1, 0))
         kinds = [x[0] for x in self.log]
         self.assertIn("values", kinds); self.assertIn("commit", kinds)
-        self.assertTrue(any(x[0] == "exec" and "delete from netrattler_data_lake_raw" in x[1] and x[2] == (5,) for x in self.log))
+        self.assertFalse(any(x[0] == "exec" and "delete from netrattler_data_lake_raw" in x[1] for x in self.log))
         self.assertTrue(any("on conflict (data_hash) do nothing" in x[1] for x in self.log if x[0] == "values"))
 
     def test_no_main_fallback_by_default(self):

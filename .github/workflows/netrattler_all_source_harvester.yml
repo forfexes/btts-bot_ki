@@ -49,11 +49,11 @@ jobs:
           MAX_OPENFOOTBALL_FILES: "80"
           MAX_FILES_PER_GITHUB_REPO: "15"
           MAX_FOOTBALL_DATA_ROWS_PER_CSV: "1000"
-          SEASONS: "2526,2425,2324"
+          SEASONS: "2627,2526"  # keep current and previous seasons in active pipeline
           HARVEST_PARALLEL_WORKERS: "4"
           ALL_SOURCE_INCLUDE_ODDS: "false"
           DATA_LAKE_DSN: ${{ secrets.V3_DATABASE_URL }}
-          DATA_LAKE_KEEP_DAYS: "5"
+          DATA_LAKE_KEEP_DAYS: "0"  # no deletion before verified archive
         run: python netrattler_all_source_harvester.py
       - uses: actions/upload-artifact@v4
         if: always()

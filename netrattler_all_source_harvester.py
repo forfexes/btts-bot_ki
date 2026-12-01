@@ -208,8 +208,10 @@ def lake_insert_pg(dsn: str, rows: List[Dict[str, Any]], keep_days: int) -> Tupl
                                "on conflict (data_hash) do nothing",
                                vals, template="(gen_random_uuid()," + ",".join(["%s"] * len(_LAKE_COLS)) + ")")
                 ok += len(part)
+            # Historical deletion belongs to a separately verified archive process.
+            # Do not delete unarchived rows during ingestion, even with legacy env values.
             if keep_days > 0:
-                cur.execute("delete from netrattler_data_lake_raw where collected_at < now() - make_interval(days => %s)", (keep_days,))
+                log("Raw retention deferred: verified archive required", "WARN")
         conn.commit()
     return ok, len(rows) - ok
 
@@ -218,7 +220,7 @@ def push_lake(rows: List[Dict[str, Any]]) -> None:
     dsn = os.getenv("DATA_LAKE_DSN", "")
     if dsn.startswith("postgres"):
         try:
-            ok, fail = lake_insert_pg(dsn, rows, int(os.getenv("DATA_LAKE_KEEP_DAYS", "5")))
+            ok, fail = lake_insert_pg(dsn, rows, int(os.getenv("DATA_LAKE_KEEP_DAYS", "0")))
             log(f"data_lake (archive): {ok} ok / {fail} fail")
             return
         except Exception as e:
