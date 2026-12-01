@@ -1,0 +1,113 @@
+name: V4 historical SQLite to private archive
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/netrattler_private_sqlite_transfer.yml']
+  workflow_dispatch:
+    inputs:
+      month:
+        description: Match month YYYY-MM before July 2025
+        type: string
+        required: true
+        default: '2023-07'
+      dry_run:
+        description: Count only; no export
+        type: boolean
+        default: true
+permissions:
+  contents: read
+concurrency:
+  group: private-sqlite-transfer
+  cancel-in-progress: false
+jobs:
+  transfer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      V4_DATABASE_URL: ${{ secrets.V4_DATABASE_URL }}
+      MONTH: ${{ inputs.month || '2023-07' }}
+      DRY_RUN: ${{ github.event_name == 'push' || inputs.dry_run }}
+      DEST: forfexes/btts-bot
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install --disable-pip-version-check psycopg2-binary==2.9.10
+      - name: Check private destination before exporting
+        if: env.DRY_RUN == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_ARCHIVE_TOKEN }}
+        run: |
+          set -eu
+          test -n "$GH_TOKEN" || { echo "PRIVATE_ARCHIVE_TOKEN missing"; exit 1; }
+          test "$(gh api "repos/$DEST" --jq .private)" = true
+      - name: Read historical month with read-only snapshot
+        run: |
+          python - <<'PY'
+          import os, re, json, datetime, sqlite3, hashlib
+          from pathlib import Path
+          from urllib.parse import urlsplit, unquote
+          import psycopg2
+          month=os.environ["MONTH"]
+          if not re.fullmatch(r"20[0-9]{2}-(0[1-9]|1[0-2])",month) or not ("2023-07" <= month < "2025-07"):
+              raise SystemExit("Month outside historical archive")
+          start=datetime.date.fromisoformat(month+"-01")
+          end=datetime.date(start.year+(start.month==12),start.month%12+1,1)
+          dry=os.environ["DRY_RUN"]!="false"
+          try:
+              dsn=urlsplit(os.environ["V4_DATABASE_URL"])
+              if dsn.scheme not in ("postgres","postgresql") or not dsn.hostname or not dsn.username or not dsn.password:
+                  raise ValueError("Missing database connection")
+              with psycopg2.connect(host=dsn.hostname, port=dsn.port or 5432, dbname=unquote(dsn.path.lstrip("/") or "postgres"),user=unquote(dsn.username),password=unquote(dsn.password),sslmode="require",connect_timeout=15) as conn:
+                  conn.set_session(readonly=True,isolation_level="REPEATABLE READ")
+                  with conn.cursor() as c:
+                      c.execute("SELECT count(*) FROM public.odds_history_archive WHERE match_date >= %s AND match_date < %s",(start,end))
+                      n=c.fetchone()[0]
+                      print("Verified source count:",n)
+                      if n<1 or n>100000:
+                          raise ValueError("Unsafe or empty export")
+                      if dry:
+                          raise SystemExit(0)
+                      c.execute("SELECT row_to_json(t)::text FROM public.odds_history_archive t WHERE match_date >= %s AND match_date < %s ORDER BY source,match_id,market,bookmaker,captured_date,selection",(start,end))
+                      lines=[r[0] for r in c]
+              if len(lines)!=n:
+                  raise ValueError("Count mismatch")
+              out=Path("private-export")
+              out.mkdir()
+              dbpath=out/("odds-"+month+".sqlite")
+              with sqlite3.connect(dbpath) as db:
+                  db.execute("CREATE TABLE odds_archive(row_number INTEGER PRIMARY KEY, match_date TEXT NOT NULL, match_id TEXT, market TEXT, bookmaker TEXT, selection TEXT, payload TEXT NOT NULL)")
+                  rows=[]
+                  for i,line in enumerate(lines,1):
+                      r=json.loads(line)
+                      if not str(r.get("match_date","")).startswith(month+"-"):
+                          raise ValueError("Date mismatch")
+                      rows.append((i,r["match_date"],r.get("match_id"),r.get("market"),r.get("bookmaker"),r.get("selection"),line))
+                  db.executemany("INSERT INTO odds_archive VALUES(?,?,?,?,?,?,?)",rows)
+                  db.execute("CREATE INDEX by_match ON odds_archive(match_id,market,bookmaker)")
+                  db.execute("CREATE INDEX by_date ON odds_archive(match_date)")
+              with sqlite3.connect(dbpath) as db:
+                  if db.execute("PRAGMA integrity_check").fetchone()!=("ok",) or [x[0] for x in db.execute("SELECT payload FROM odds_archive ORDER BY row_number")]!=lines:
+                      raise ValueError("SQLite verification failed")
+              (out/("odds-"+month+".manifest.json")).write_text(json.dumps({"source":"NETRATTLER V4 public.odds_history_archive","month":month,"cutoff":"2025-07-01","rows":n,"sqlite_sha256":hashlib.sha256(dbpath.read_bytes()).hexdigest(),"source_sha256":hashlib.sha256(("\n".join(lines)+"\n").encode()).hexdigest(),"verified":True},indent=2)+"\n")
+          except Exception as exc:
+              raise SystemExit("Archive stopped safely: "+type(exc).__name__) from None
+          PY
+      - name: Transfer and verify private release only
+        if: env.DRY_RUN == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_ARCHIVE_TOKEN }}
+        run: |
+          set -eu
+          test "$(gh api "repos/$DEST" --jq .private)" = true
+          tag="v4-odds-sqlite-$MONTH"
+          if gh release view "$tag" --repo "$DEST" >/dev/null 2>&1; then
+            echo "Archive already exists; refusing overwrite"
+            exit 1
+          fi
+          gh release create "$tag" private-export/* --repo "$DEST" --target main --title "Verified V4 SQLite $MONTH" --notes "Read-only export; no source rows deleted."
+          gh release download "$tag" --repo "$DEST" --dir private-verify
+          for file in private-export/*; do cmp "$file" "private-verify/$(basename "$file")"; done
+      - name: Remove local export
+        if: always()
+        run: rm -rf private-export private-verify
