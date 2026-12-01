@@ -7,6 +7,11 @@ on:
       - 'test_netrattler_historical_source_probe.py'
       - '.github/workflows/netrattler_historical_source_hardtest.yml'
   workflow_dispatch:
+    inputs:
+      enable_quota_probe:
+        description: Explicitly allow up to two OddsPapi API calls
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -24,6 +29,7 @@ jobs:
       - run: python -m py_compile netrattler_historical_source_probe.py test_netrattler_historical_source_probe.py
       - run: python -m unittest -v test_netrattler_historical_source_probe
   provider-read-only:
+    if: github.event_name == 'workflow_dispatch' && inputs.enable_quota_probe == true
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
