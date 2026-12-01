@@ -1,0 +1,75 @@
+name: Historical SQLite archive V2 V3 V4 (private only)
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/netrattler_historical_sqlite_export.yml'
+      - 'netrattler_historical_sqlite_export.py'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Count only; no transfer
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: netrattler-historical-sqlite-export
+  cancel-in-progress: false
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      DEST: forfexes/btts-bot
+      TAG: historical-sqlite-before-2025-07-01-v1
+      DRY_RUN: ${{ inputs.dry_run == true && 'true' || 'false' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Offline compile and test
+        run: |
+          python -m py_compile netrattler_historical_sqlite_export.py
+          python netrattler_historical_sqlite_export.py --self-test
+      - run: python -m pip install --disable-pip-version-check psycopg2-binary==2.9.10
+      - name: Verify private repository and transfer access
+        if: env.DRY_RUN == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_ARCHIVE_TOKEN }}
+        run: |
+          set -eu
+          test -n "$GH_TOKEN" || { echo "PRIVATE_ARCHIVE_TOKEN missing; no export attempted"; exit 1; }
+          test "$(gh api "repos/$DEST" --jq .private)" = true
+          test "$(gh api "repos/$DEST" --jq .permissions.push)" = true
+          if gh release view "$TAG" --repo "$DEST" >/dev/null 2>&1; then
+            echo "Archive tag exists; refusing overwrite"
+            exit 1
+          fi
+      - name: Read-only repeatable snapshots and deduplication
+        env:
+          V2_DATABASE_URL: ${{ secrets.V2_DATABASE_URL }}
+          V3_DATABASE_URL: ${{ secrets.V3_DATABASE_URL }}
+          V4_DATABASE_URL: ${{ secrets.V4_DATABASE_URL }}
+        run: |
+          if [ "$DRY_RUN" = true ]; then
+            python netrattler_historical_sqlite_export.py --dry-run
+          else
+            python netrattler_historical_sqlite_export.py
+          fi
+      - name: Upload only to private draft release, verify download, then publish
+        if: env.DRY_RUN == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_ARCHIVE_TOKEN }}
+        run: |
+          set -eu
+          test "$(gh api "repos/$DEST" --jq .private)" = true
+          gh release create "$TAG" private-historical-export/historical.sqlite private-historical-export/manifest.json --repo "$DEST" --draft --target main --title "Historical SQLite before July 2025" --notes "Read-only V2/V3/V4 export. Original source keys and metadata preserved; no source rows deleted."
+          gh release download "$TAG" --repo "$DEST" --dir private-historical-verify
+          cmp private-historical-export/historical.sqlite private-historical-verify/historical.sqlite
+          cmp private-historical-export/manifest.json private-historical-verify/manifest.json
+          gh release edit "$TAG" --repo "$DEST" --draft=false
+      - name: Clean ephemeral runner data
+        if: always()
+        run: rm -rf private-historical-export private-historical-verify
