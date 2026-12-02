@@ -45,11 +45,14 @@ def test_actual_rendered_card_missing_text_is_rejected(tmp_path):
     files = _samples(tmp_path)
     raw=files["TEST_ONLY_builder_2leg.png"]
     im=Image.open(BytesIO(raw)).convert("RGB")
-    ImageDraw.Draw(im).rectangle((369,411,744,448),fill="#07131B")
+    ImageDraw.Draw(im).rectangle((45,360,1077,600),fill="#07131B")
     buf=BytesIO()
     im.save(buf, "PNG")
     report=review_png(buf.getvalue(), "builder", legs=2)
-    assert "player_name_1" in report.problems
+    assert not report.passed
+    # Master-background renderer: blanked player/match area must be rejected.
+    assert ("match_or_player_area_empty" in report.problems
+            or "player_name_1" in report.problems)
 
 
 def test_footer_crop_is_rejected(tmp_path):
