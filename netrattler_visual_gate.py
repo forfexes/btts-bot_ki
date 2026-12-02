@@ -66,6 +66,22 @@ def club_for_player(name, match, day):
     home, away = _match_teams(match)
     if not (name and home and away and day):
         return ""
+    found = _club_from_log(name, home, away, day)
+    if found:
+        return found
+    # Fall back to the current squads, requiring both rosters and a unique match.
+    try:
+        from netrattler_player_club import club_from_squads
+        rows = []
+        base = dt.date.fromisoformat(day[:10])
+        for off in range(4):
+            rows.extend(_day_fixtures((base + dt.timedelta(days=off)).isoformat()))
+        return club_from_squads(name, home, away, rows, club_same)
+    except (ValueError, TypeError, requests.RequestException):
+        return ""
+
+
+def _club_from_log(name, home, away, day):
     url, key = _credentials()
     if not (url.startswith("https://") and key):
         return ""
