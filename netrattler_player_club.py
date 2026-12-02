@@ -37,6 +37,8 @@ def names_match(player, squad_name):
             and all(t in p_full for t in s_full)):
         rest = list(p_full)
         for t in s_full:
+            if t not in rest:
+                return False
             rest.remove(t)
         if all(any(r.startswith(i) for r in rest) for i in initials):
             return True
@@ -85,7 +87,10 @@ def club_from_squads(player, home, away, fixtures, same):
         return ""
     hits = []
     for side, tid in ids.items():
-        for entry in squad_names(int(tid)):
+        entries = squad_names(int(tid))
+        if not entries:
+            return ""  # Uniqueness cannot be established without both squads.
+        for entry in entries:
             if names_match(player, entry):
                 hits.append(side)
     return hits[0] if len(hits) == 1 else ""
