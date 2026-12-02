@@ -20,6 +20,9 @@ on:
       - 'netrattler_strict_delivery.py'
       - 'netrattler_premium_live_bridge.py'
       - 'test_netrattler_strict_delivery.py'
+      - 'netrattler_premium_telegram_adapter.py'
+      - 'netrattler_master_cards.py'
+      - 'requirements.txt'
 permissions:
   contents: read
 jobs:
