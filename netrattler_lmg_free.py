@@ -215,7 +215,8 @@ def _master_live_png(fixture, metrics, crest_png):
                 home_goals=fixture["hg"], away_goals=fixture["ag"], minute=fixture["minute"],
                 live_stats=rows, tip="OVER 0.5 RESTSPIELZEIT", odds=None)
     return M.render_live(spec, fixture["home"], fixture["away"],
-                         crest_png(fixture["home"]), crest_png(fixture["away"]))
+                         crest_png(fixture.get("home_logo_url") or fixture.get("home_logo_id")),
+                          crest_png(fixture.get("away_logo_url") or fixture.get("away_logo_id")))
 
 
 def send_alert(fixture, metrics):
