@@ -48,5 +48,14 @@ def test_gate_falls_back_to_squads_when_log_empty(monkeypatch):
     g.club_for_player.cache_clear()
     monkeypatch.setattr(g, "_club_from_log", lambda *a: "")
     monkeypatch.setattr(g, "_day_fixtures", lambda d: tuple(FX) if d == "2026-11-28" else ())
-    _squads(monkeypatch, {1: ["Cuiabano"], 2: []})
+    _squads(monkeypatch, {1: ["Cuiabano"], 2: ["Alan Patrick"]})
     assert g.club_for_player("Luis Eduardo Soares 'Cuiabano' da Silva", "Vasco DA Gama vs Internacional", "2026-11-27") == "Vasco DA Gama"
+
+
+def test_missing_opponent_squad_blocks_verification(monkeypatch):
+    _squads(monkeypatch, {1: ["Cuiabano"], 2: []})
+    assert pc.club_from_squads("Cuiabano", "Vasco DA Gama", "Internacional", FX, club_same) == ""
+
+
+def test_repeated_squad_token_does_not_raise():
+    assert not pc.names_match("Pedro Lima", "Pedro Pedro Lima")
