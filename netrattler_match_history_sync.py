@@ -82,7 +82,33 @@ def football_data_rows():
     return out
 
 
+def season_cutoff(today=None):
+    """Keep the current and preceding July-based football seasons."""
+    import datetime as dt
+    today = today or dt.date.today()
+    start = today.year if today.month >= 7 else today.year - 1
+    return dt.date(start - 1, 7, 1).isoformat()
+
+
+def operational_rows(rows, today=None):
+    cutoff = season_cutoff(today)
+    return [row for row in rows if (_iso(row.get("match_date")) or "") >= cutoff]
+
+
+def retention_self_test():
+    import datetime as dt
+    rows = [{"match_date": d} for d in ("2000-07-28", "2025-06-30", "2025-07-01", "2026-12-02", None)]
+    assert season_cutoff(dt.date(2026, 12, 2)) == "2025-07-01"
+    assert season_cutoff(dt.date(2027, 6, 30)) == "2025-07-01"
+    assert season_cutoff(dt.date(2027, 7, 1)) == "2026-07-01"
+    assert [r["match_date"] for r in operational_rows(rows, dt.date(2026, 12, 2))] == ["2025-07-01", "2026-12-02"]
+    print("Two-season retention boundary test passed")
+    return 0
+
+
 def main():
+    if "--retention-self-test" in sys.argv:
+        return retention_self_test()
     if not SB or not KEY:
         print("SUPABASE_URL/KEY fehlen")
         return 1
@@ -109,7 +135,9 @@ def main():
         if key not in seen:
             seen.add(key)
             rows.append(x)
-    print(f"{len(rows)} Spiele gelesen")
+    total = len(rows)
+    rows = operational_rows(rows)
+    print(f"{total} Spiele gelesen; {total-len(rows)} historische/undatierte Zeilen nicht nach Supabase geschrieben; Stichtag {season_cutoff()}")
     hdr = {"apikey": KEY, "Authorization": f"Bearer {KEY}", "Content-Type": "application/json",
            "Prefer": "resolution=merge-duplicates,return=minimal"}
     ok = 0
