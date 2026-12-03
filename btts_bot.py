@@ -10844,6 +10844,48 @@ _ML_H2H_HISTORY = {}   # {(team1,team2) sorted: [list]} für H2H-Features
 
 
 
+def _ml_get_json(params, timeout=90, attempts=3, http=None):
+    """GET ml_models und JSON-Parse in EINER Retry-Schleife: ein abgeschnittener Body
+    (HTTP 200, aber 'Unterminated string') wird wiederholt statt den Lauf ohne ML zu lassen."""
+    http = http or requests
+    for _attempt in range(attempts):
+        try:
+            r = http.get(
+                f"{SUPABASE_URL}/rest/v1/ml_models",
+                headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}"},
+                params=params, timeout=timeout,
+            )
+            if not r.ok:
+                log(f"   🤖 ML-Models Versuch {_attempt + 1}/{attempts}: Supabase {r.status_code}", "WARN")
+                continue
+            data = r.json()
+            if isinstance(data, list):
+                return data
+        except Exception as _e:
+            log(f"   🤖 ML-Models Versuch {_attempt + 1}/{attempts} fehlgeschlagen: {str(_e)[:60]}", "WARN")
+    return None
+
+
+def _ml_fetch_model_rows(http=None):
+    """Match-Modelle einzeln laden (je ca. 1 MB) statt als ein ~15-MB-Block.
+    Ein einzelnes defektes/abgeschnittenes Modell kostet nur dieses Modell, nicht alle.
+    None = gar nichts erreichbar."""
+    names = _ml_get_json({"select": "model_name", "model_name": "not.like.player_*"}, timeout=30, http=http)
+    if names is None:
+        return None
+    rows = []
+    for item in names:
+        name = str((item or {}).get("model_name") or "")
+        if not name or name.startswith("player_"):
+            continue
+        got = _ml_get_json({"select": "model_name,model_data,meta", "model_name": f"eq.{name}"}, http=http)
+        if got:
+            rows.extend(got)
+        else:
+            log(f"   🤖 ML: {name} nicht ladbar — nur dieses Modell faellt auf Elo/Poisson zurueck", "WARN")
+    return rows
+
+
 def _ml_load_models():
     """Load compatible match models once per run using their registered feature signature."""
     global _ML_MODELS, _ML_MODELS_LOADED, _ML_MODEL_FEATURES
@@ -10854,27 +10896,12 @@ def _ml_load_models():
         return
     try:
         import pickle, base64, io
-        r = None
-        for _attempt in range(3):  # ml_models ist gross (ca. 25 MB): langer Timeout + Wiederholung statt stillem Ausfall
-            try:
-                r = requests.get(
-                    f"{SUPABASE_URL}/rest/v1/ml_models",
-                    headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}"},
-                    params={"select": "model_name,model_data,meta", "model_name": "not.like.player_*"}, timeout=90,
-                )
-                if r.ok:
-                    break
-            except Exception as _e:
-                log(f"   🤖 ML-Models Versuch {_attempt + 1}/3 fehlgeschlagen: {str(_e)[:60]}", "WARN")
-                r = None
-        if r is None:
+        rows = _ml_fetch_model_rows()
+        if rows is None:
             log("   🤖 ML-Models: nicht erreichbar — Fallback auf Elo/Poisson", "WARN")
             return
-        if not r.ok:
-            log(f"   🤖 ML-Models: Supabase {r.status_code} — Fallback auf Elo/Poisson", "WARN")
-            return
         supported = set(_ML_FEATURE_COLS)
-        for row in r.json() or []:
+        for row in rows:
             name, data = row.get("model_name", ""), row.get("model_data", "")
             if not name or not data or str(name).startswith("player_"):
                 continue
