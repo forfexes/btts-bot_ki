@@ -29,3 +29,13 @@ def test_sends_once_and_remembers(monkeypatch):
     monkeypatch.setattr(st, "_sent_builder_results", lambda: {"t1", "t2"})
     sent.clear()
     assert st.send_builder_results([], [_row("t1"), _row("t2")]) == 0 and not sent
+
+
+def test_duplicate_legs_shown_and_counted_once():
+    row = _row("t-dup", "loss")
+    row["legs_payload"] = row["legs_payload"] + [dict(row["legs_payload"][0])]
+    text = st.format_builder_result(row)
+    assert text.count("X 2+ Schüsse") == 1
+    assert "1/2 Beine" in text
+    summary = st.format_settlement({**row, "result_label": "❌", "reason": "r", "profit": None})
+    assert summary.count("X 2+ Schüsse") == 1

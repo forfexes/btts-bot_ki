@@ -106,6 +106,12 @@ def is_rate_limited(e):
     return "rateLimit" in m or "HTTP 429" in m
 
 
+def is_quota_exhausted(e):
+    """Tageskontingent des Plans aufgebraucht (Provider-Fehlerfeld 'requests'): kein Code-Fehler,
+    der naechste Lauf nach Kontingent-Reset holt den Rest nach. Kein Umgehen per Key-Wechsel."""
+    return "fields: requests" in str(e)
+
+
 def fetch_players(H, fixture_id, wait=65):
     """Spielerdaten holen; bei rateLimit (Minutenkontingent) einmal warten und wiederholen."""
     import time
@@ -141,7 +147,13 @@ def run():
         return 0
     H = {"x-apisports-key": KEYS[0]}
     d = (dt.date.today() - dt.timedelta(days=1)).isoformat()
-    resp = checked_response(requests.get(B + "/fixtures", headers=H, params={"date": d}, timeout=30))
+    try:
+        resp = checked_response(requests.get(B + "/fixtures", headers=H, params={"date": d}, timeout=30))
+    except RuntimeError as e:
+        if is_quota_exhausted(e):
+            print("QUOTA: API-Football-Tageskontingent erschoepft, Spieler-Import ausgesetzt (rows=0)")
+            return 0
+        raise
     ids = [str(x["fixture"]["id"]) for x in resp]
     k = get_with_retry(f"{SB}/rest/v1/apif_player_match?select=fixture_id&fixture_id=in.({','.join(ids)})",
                        _sb()) if ids else None
@@ -156,6 +168,9 @@ def run():
             if is_rate_limited(e):
                 # Minutenlimit trotz Wartezeit: bereits gespeicherte Spiele bleiben, Rest folgt im naechsten Lauf.
                 print(f"rate limit, stop early with rows={saved}: {e}")
+                break
+            if is_quota_exhausted(e):
+                print(f"QUOTA: API-Football-Tageskontingent erschoepft, stop early with rows={saved}")
                 break
             raise
         if rows:

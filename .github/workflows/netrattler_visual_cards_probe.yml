@@ -114,7 +114,7 @@ jobs:
               logos[team]=ok
           print(json.dumps({'probe':'visual_cards_sources','h2h_matches':tip.get('h2h_matches',0),
                             'h2h_avg_goals':tip.get('h2h_avg_goals'), 'downloaded_crests':logos,
-                            'team_ids':cards._AF_TEAM_ID, 'api_calls':cards.STATS.get('h2h_api_calls',0)}))
+                            'team_ids':cards._AF_TEAM_ID, 'api_calls':cards.STATS.get('h2h_api_calls',0), 'provider_error':cards.STATS.get('h2h_api_err')}))
           assert tip.get('h2h_matches',0)>0, 'Expected covered historical head-to-head fixtures missing'
           assert all(logos.values()), 'Expected club crests unavailable'
           PY

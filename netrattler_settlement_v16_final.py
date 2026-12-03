@@ -2753,6 +2753,25 @@ def report_market_text(payload: Dict[str, Any]) -> str:
     return " + ".join(parts) or text
 
 
+def unique_leg_payloads(legs_payload: Any) -> List[Dict[str, Any]]:
+    """Builder-Auswertung: ein identisches Bein (Spieler/Markt/Linie/Spiel) nur einmal zeigen und zaehlen.
+    Aeltere Settlements enthalten dasselbe Bein teils doppelt (frueherer Merge-Fehler)."""
+    out, seen = [], set()
+    for lp in legs_payload or []:
+        if not isinstance(lp, dict):
+            continue
+        leg = lp.get("leg") or {}
+        key = (str(leg.get("player") or "").strip().lower(),
+               str(leg.get("market") or leg.get("category") or "").strip().lower(),
+               str(leg.get("line") if leg.get("line") is not None else ""),
+               str(leg.get("match") or "").strip().lower())
+        if key in seen and any(key[:3]):
+            continue
+        seen.add(key)
+        out.append(lp)
+    return out
+
+
 def format_settlement(settlement: Dict[str, Any]) -> str:
     payload = settlement.get("tip_payload") or {}
     profit = settlement.get("profit")
@@ -2760,7 +2779,7 @@ def format_settlement(settlement: Dict[str, Any]) -> str:
         f"Profit: {as_float(profit):+.2f}U" if profit is not None
         else "Profit: n/a (keine echte Gesamtquote, nicht im ROI)"
     )
-    legs_payload = settlement.get("legs_payload") or []
+    legs_payload = unique_leg_payloads(settlement.get("legs_payload"))
     if settlement.get("market_group") == "builder" and legs_payload:
         icon = {"win": "✅", "loss": "❌", "void": "➖", "pending": "⏳"}
         rows = []
@@ -2889,7 +2908,7 @@ def format_builder_result(row: Dict[str, Any]) -> str:
         style = public_style(data.get("style") or "")
     except Exception:
         style = ""
-    legs = row.get("legs_payload") or []
+    legs = unique_leg_payloads(row.get("legs_payload"))
     leg_icon = {"win": "✅", "loss": "❌", "void": "➖", "pending": "⏳"}
     won = sum(1 for lp in legs if lp.get("status") == "win")
     counted = sum(1 for lp in legs if lp.get("status") in ("win", "loss"))
@@ -3014,6 +3033,34 @@ def refreshable_closed_builders(existing):
     return out
 
 
+def _cmp_value(value: Any) -> str:
+    if isinstance(value, bool) or value is None:
+        return json.dumps(value)
+    if isinstance(value, (int, float)):
+        return f"{float(value):.6f}"
+    if isinstance(value, str):
+        try:
+            return f"{float(value):.6f}" if value.strip() and value.strip().lower() not in {"nan", "inf", "-inf", "infinity"} else value
+        except ValueError:
+            return value
+    return json.dumps(value, sort_keys=True, default=str, ensure_ascii=False)
+
+
+def changed_settlements(settled: Sequence[Dict[str, Any]], existing: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Nur neue oder inhaltlich geaenderte Settlements upserten.
+    Frueher wurden bei jedem Lauf alle ~3300 offenen Zeilen samt JSON-Payload neu geschrieben
+    (tote Tupel/Bloat in netrattler_settlements). settled_at allein ist keine Aenderung."""
+    if os.getenv("SETTLEMENT_WRITE_UNCHANGED", "0") == "1":
+        return list(settled)
+    by_id = {str(r.get("settlement_id")): r for r in existing or [] if r.get("settlement_id") is not None}
+    out = []
+    for row in settled:
+        cur = by_id.get(str(row.get("settlement_id")))
+        if cur is None or any(_cmp_value(v) != _cmp_value(cur.get(k)) for k, v in row.items() if k != "settled_at"):
+            out.append(row)
+    return out
+
+
 def main() -> None:
     log("⚽ NETRATTLER Settlement FINAL V25 MULTISOURCE startet")
     log(f"Config: SofaScore={'ON' if RESULT_USE_SOFASCORE else 'OFF'} · Timeout={RESULT_HTTP_TIMEOUT}s · Limit={LIMIT}")
@@ -3075,8 +3122,9 @@ def main() -> None:
     ]
     log(f"Neu abgeschlossen: {len(newly_closed)}")
 
-    saved = sb_upsert("netrattler_settlements", settled, "settlement_id")
-    log(f"Settlements gespeichert: {saved}")
+    to_write = changed_settlements(settled, existing)
+    saved = sb_upsert("netrattler_settlements", to_write, "settlement_id") if to_write else 0
+    log(f"Settlements gespeichert: {saved} (unveraendert uebersprungen: {len(settled) - len(to_write)})")
     stale_voids = [row for row in settled if row["status"] == "void" and _writes_to_source(row)][:300]
     for row in stale_voids:  # idempotent: keeps tips.status in sync with the settlement (no Telegram edit)
         update_source_tip(row)

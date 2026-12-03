@@ -183,6 +183,41 @@ def fetch_all():
         off += 1000
 
 
+def fetch_existing_keys():
+    """{event_id: (player_key, match_date)} der vorhandenen Zeilen; None wenn nicht lesbar (dann Vollschreiben)."""
+    out, off = {}, 0
+    while True:
+        r = requests.get(f"{SB}/rest/v1/player_game_log", headers=H, timeout=60, params={
+            "select": "player_key,event_id,match_date", "order": "event_id.asc",
+            "limit": "1000", "offset": str(off)})
+        if not r.ok:
+            return None
+        part = r.json()
+        if not part:
+            return out
+        for x in part:
+            out[str(x.get("event_id"))] = (x.get("player_key"), str(x.get("match_date") or "")[:10])
+        off += 1000
+
+
+def plan_writes(out, existing, today=None, refresh_days=None):
+    """Delta statt Vollschreiben: nur neue Schluessel und juengste Spiele (Statistik-Korrekturen) upserten.
+    Ein Upsert aller ~200k Zeilen pro Lauf erzeugte ebenso viele tote Tupel (Tabellen-/Index-Bloat).
+    Rueckgabe: (zu_schreiben, veraltete_event_ids)."""
+    from datetime import date as _date, timedelta
+    if existing is None:
+        return list(out), []
+    refresh_days = int(os.getenv("GAME_LOG_REFRESH_DAYS", "7")) if refresh_days is None else refresh_days
+    today = today or datetime.now(timezone.utc).date()
+    if isinstance(today, str):
+        today = _date.fromisoformat(today)
+    cutoff = (today - timedelta(days=refresh_days)).isoformat()
+    wanted = {o["event_id"] for o in out}
+    write = [o for o in out if o["event_id"] not in existing or str(o.get("match_date") or "")[:10] >= cutoff]
+    stale = sorted(e for e in existing if e not in wanted)
+    return write, stale
+
+
 def main():
     if not SB or not SK:
         print("SUPABASE fehlt"); return 1
@@ -191,12 +226,14 @@ def main():
     except QuotaPaused as e:
         print(f"PAUSIERT: {e} - kein Code-Fehler, naechster Lauf versucht es erneut"); return 0
     out = trim_rows(build_canonical(rows), int(os.getenv('GAME_LOG_MAX_GAMES', '25')), int(os.getenv('GAME_LOG_ACTIVE_DAYS', '60')))
+    existing = fetch_existing_keys() if len(out) > 1000 else None
+    write, stale = plan_writes(out, existing)
     run_start = datetime.now(timezone.utc).isoformat()
-    for o in out:
+    for o in write:
         o["updated_at"] = run_start
     ok = 0
-    for i in range(0, len(out), 800):
-        part = out[i:i + 800]
+    for i in range(0, len(write), 800):
+        part = write[i:i + 800]
         w = requests.post(f"{SB}/rest/v1/player_game_log?on_conflict=player_key,event_id", timeout=60, json=part,
                           headers={**H, "Content-Type": "application/json",
                                    "Prefer": "resolution=merge-duplicates,return=minimal"})
@@ -204,28 +241,19 @@ def main():
             ok += len(part)
         else:
             print("schreiben fehlgeschlagen", w.status_code, w.text[:200])
-    print(f"player_game_log: {ok}/{len(out)} Zeilen geschrieben")
-    if ok == len(out) and len(out) > 1000 and os.getenv("GAME_LOG_PRUNE_OLD", "1") == "1":
-        # Veraltete Zeilen (aelter als dieser Lauf) in kleinen Paketen entfernen: abgeleitete Tabelle, neu aufbaubar.
-        stale, off = set(), 0
-        while True:
-            r = requests.get(f"{SB}/rest/v1/player_game_log", headers=H, timeout=60, params={
-                "select": "player_key", "updated_at": f"lt.{run_start}", "order": "player_key.asc",
-                "limit": "1000", "offset": str(off)})
-            if not r.ok or not r.json():
-                break
-            stale.update(x["player_key"] for x in r.json())
-            off += 1000
-        keys = sorted(stale)
+    print(f"player_game_log: {ok}/{len(write)} Zeilen geschrieben (Soll gesamt {len(out)}, "
+          f"unveraendert uebersprungen {len(out) - len(write)})")
+    if existing is not None and ok == len(write) and len(out) > 1000 and os.getenv("GAME_LOG_PRUNE_OLD", "1") == "1":
+        # Nicht mehr benoetigte Zeilen (abgeleitete Tabelle, neu aufbaubar) gezielt per event_id entfernen.
         removed_calls = bad = 0
-        for i in range(0, len(keys), 40):
-            chunk = keys[i:i + 40]
+        for i in range(0, len(stale), 60):
+            chunk = stale[i:i + 60]
             inlist = ",".join('"' + k.replace('"', "") + '"' for k in chunk)
             d = requests.delete(f"{SB}/rest/v1/player_game_log", timeout=120, headers={**H, "Prefer": "return=minimal"},
-                                params={"player_key": f"in.({inlist})", "updated_at": f"lt.{run_start}"})
+                                params={"event_id": f"in.({inlist})"})
             removed_calls += 1
             bad += 0 if d.ok else 1
-        print(f"veraltete Schluessel: {len(keys)}, Loesch-Pakete: {removed_calls}, Fehler: {bad}")
+        print(f"veraltete Zeilen: {len(stale)}, Loesch-Pakete: {removed_calls}, Fehler: {bad}")
     return 0
 
 

@@ -412,7 +412,10 @@ _1X_PLAYER_GROUPS = {}
 # group is which - no guessing. Bounded: few matches per run, capped rows.
 X1_SNAPSHOT: List[Dict[str, Any]] = []
 _X1_SNAPSHOT_MATCHES = 60
-_X1_SNAPSHOT_MAX_ROWS = 14000
+# Speicher: frueher 14000 Zeilen pro Tipp-Lauf (8-10 Laeufe/Tag), ~70 % davon Duplikate desselben
+# Sub-Games. Jetzt pro Lauf dedupliziert und enger begrenzt.
+_X1_SNAPSHOT_MAX_ROWS = int(__import__("os").getenv("X1_SNAPSHOT_MAX_ROWS", "5000"))
+_X1_SNAPSHOT_SEEN: set = set()
 
 
 def _snapshot_x1_player_markets(host: str, val: Dict[str, Any], match_name: str) -> None:
@@ -441,13 +444,18 @@ def _snapshot_x1_player_markets(host: str, val: Dict[str, Any], match_name: str)
                     odds = float(e.get("C") or 0)
                 except (TypeError, ValueError):
                     continue
-                X1_SNAPSHOT.append({
+                row = {
                     "match_name": match_name, "subgame_title": title[:60],
                     "g": int(e["G"]), "t": int(e["T"]),
                     "line": e.get("P") if isinstance(e.get("P"), (int, float)) else None,
                     "odds": odds, "player": str(name)[:80],
                     "side": pl.get("T") if isinstance(pl.get("T"), int) else None,
-                })
+                }
+                key = (row["match_name"], row["g"], row["t"], row["line"], row["player"], row["side"], row["odds"])
+                if key in _X1_SNAPSHOT_SEEN:
+                    continue
+                _X1_SNAPSHOT_SEEN.add(key)
+                X1_SNAPSHOT.append(row)
                 if len(X1_SNAPSHOT) >= _X1_SNAPSHOT_MAX_ROWS:
                     return
     except Exception:

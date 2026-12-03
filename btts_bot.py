@@ -25502,6 +25502,36 @@ _QUOTES_CACHE = {}
 _NTR_EDGE_FILTER_STATS: Dict[str, Dict[str, int]] = {}
 
 
+_NAMED_SPORTSBOOKS = {
+    "pinnacle": "Pinnacle", "bet365": "bet365", "betfair": "Betfair", "betfairexeu": "Betfair Exchange",
+    "betfairex": "Betfair Exchange", "betfairexuk": "Betfair Exchange", "unibet": "Unibet", "unibeteu": "Unibet",
+    "unibetuk": "Unibet", "williamhill": "William Hill", "bwin": "bwin", "1xbet": "1xBet", "onexbet": "1xBet",
+    "marathonbet": "Marathonbet", "betway": "Betway", "draftkings": "DraftKings", "fanduel": "FanDuel",
+    "betmgm": "BetMGM", "sbobet": "SBOBET", "888sport": "888sport", "ladbrokes": "Ladbrokes",
+    "ladbrokesuk": "Ladbrokes", "coral": "Coral", "paddypower": "Paddy Power", "skybet": "Sky Bet",
+    "betsson": "Betsson", "nordicbet": "NordicBet", "matchbook": "Matchbook", "smarkets": "Smarkets",
+    "tipico": "Tipico", "tipicode": "Tipico", "interwetten": "Interwetten", "betclic": "Betclic",
+    "winamax": "Winamax", "winamaxfr": "Winamax", "betano": "Betano", "22bet": "22Bet", "betvictor": "BetVictor",
+}
+
+
+def named_bookmaker_from_source(source: Any) -> str:
+    """Map an observed-quote source label ('pinnacle', 'bet365:odds_data') to a named sportsbook.
+
+    Aggregators/feeds ('odds_api', 'oddspapi', 'odds_history', 'observed') are NOT a bookmaker
+    and return '' so strict card delivery keeps failing closed for them."""
+    head = str(source or "").strip().lower().split(":", 1)[0]
+    return _NAMED_SPORTSBOOKS.get(re.sub(r"[^a-z0-9]+", "", head), "")
+
+
+def _apply_quote_bookmaker(tip: Dict) -> None:
+    """Carry the named sportsbook of a freshly observed quote into the explicit 'bookmaker' field
+    required by the original-card provenance guard. Never overwrites an adapter-supplied bookmaker."""
+    bm = tip.pop("_quote_bookmaker", "")
+    if bm and not str(tip.get("bookmaker") or "").strip():
+        tip["bookmaker"] = bm
+
+
 def get_bet365_quote_any_source(tip: Dict, odds_data: Optional[List] = None) -> Tuple[Optional[float], str]:
     """Return the best observed bookmaker quote for the exact requested market.
 
@@ -25650,6 +25680,7 @@ def filter_tips_by_edge(tips: List[Dict], market: str = "btts",
 
         tip_market = str(tip.get("market") or market)
         market_quote, source = get_bet365_quote_any_source({**tip, "market": tip_market}, odds_data)
+        tip["_quote_bookmaker"] = named_bookmaker_from_source(source) if market_quote else ""
         if not market_quote:
             # A tip may already carry a verified quote from the source adapter.
             if tip.get("_no_real_odds") is not True:
@@ -25788,6 +25819,7 @@ def filter_tips_by_edge(tips: List[Dict], market: str = "btts",
         tip["odds"] = round(float(market_quote), 3)
         tip["_no_real_odds"] = False
         tip["_source"] = source
+        _apply_quote_bookmaker(tip)
         tip["bet365_quote"] = round(float(market_quote), 3)
         tip["edge"] = round(edge, 4)
         tip["edge_pct"] = round(edge * 100, 1)
@@ -25814,6 +25846,7 @@ def filter_tips_by_edge(tips: List[Dict], market: str = "btts",
                 _t["oddsYes"] = _t["odds"] = _t["bet365_quote"] = round(_q, 3)
                 _t["_no_real_odds"] = False
                 _t["_source"] = _t["edge_source"] = _src
+                _apply_quote_bookmaker(_t)
                 _t["edge"] = round(_e, 4)
                 _t["edge_pct"] = round(_e * 100, 1)
                 _t["quote_rechecked_at"] = datetime.now(timezone.utc).isoformat()
@@ -25900,6 +25933,7 @@ def filter_tips_legacy_safe(tips: List[Dict], market: str = "btts",
 
         tip_market = str(tip.get("market") or market_key)
         quote, source = get_bet365_quote_any_source({**tip, "market": tip_market}, odds_data)
+        _fresh_bm = named_bookmaker_from_source(source) if quote else ""
         if not quote and tip.get("_no_real_odds") is not True:
             try:
                 carried = float(str(tip.get("oddsYes") or tip.get("odds") or 0).replace(",", "."))
@@ -25956,6 +25990,8 @@ def filter_tips_legacy_safe(tips: List[Dict], market: str = "btts",
         row["odds"] = round(quote, 3)
         row["_no_real_odds"] = False
         row["_source"] = source or row.get("_source") or "observed"
+        row["_quote_bookmaker"] = _fresh_bm
+        _apply_quote_bookmaker(row)
         row["edge"] = round(edge, 4)
         row["edge_pct"] = round(edge * 100.0, 1)
         row["edge_source"] = row["_source"]

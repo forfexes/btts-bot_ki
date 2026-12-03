@@ -45,3 +45,15 @@ def test_http_429_counts_as_rate_limit():
     assert m.is_rate_limited(RuntimeError("API-Football HTTP 429"))
     assert m.is_rate_limited(RuntimeError("provider error (fields: rateLimit)"))
     assert not m.is_rate_limited(RuntimeError("API-Football HTTP 500"))
+
+
+def test_daily_quota_is_graceful_stop_not_crash(monkeypatch):
+    import netrattler_apifootball_players as m
+    err = RuntimeError("API-Football provider error (account, quota or request; fields: requests); check provider dashboard")
+    assert m.is_quota_exhausted(err)
+    assert not m.is_quota_exhausted(RuntimeError("provider error (fields: token)"))
+    monkeypatch.setattr(m, "KEYS", ["k"]); monkeypatch.setattr(m, "SB", "https://sb"); monkeypatch.setattr(m, "SK", "x")
+    monkeypatch.setattr(m, "db_paused", lambda: False)
+    monkeypatch.setattr(m, "checked_response", lambda r: (_ for _ in ()).throw(err))
+    monkeypatch.setattr(m.requests, "get", lambda *a, **k: None)
+    assert m.run() == 0
