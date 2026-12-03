@@ -42,3 +42,30 @@ class T(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_prune_windows_are_small_ordered_and_bounded():
+    from datetime import datetime, timedelta, timezone
+    import netrattler_x1_snapshot_collector as c
+    cut = datetime(2026, 12, 3, 12, tzinfo=timezone.utc)
+    w = c.prune_windows(cut - timedelta(hours=10), cut, 3, 40)
+    assert len(w) == 4 and w[0][0] == (cut - timedelta(hours=10)).isoformat() and w[-1][1] == cut.isoformat()
+    assert all(a < b for a, b in w)
+    assert len(c.prune_windows(cut - timedelta(days=30), cut, 3, 40)) == 40
+    assert c.prune_windows(cut, cut, 3, 40) == []
+
+
+def test_prune_timeout_never_aborts_collector(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    import requests
+    import netrattler_x1_snapshot_collector as c
+    monkeypatch.setattr(c, "_oldest_captured", lambda: datetime.now(timezone.utc) - timedelta(days=3))
+    calls = []
+
+    def boom(*a, **k):
+        calls.append(k.get("params"))
+        raise requests.exceptions.ReadTimeout("slow")
+    monkeypatch.setattr(c.requests, "delete", boom)
+    info = c.prune()
+    assert info["failed"] == 1 and len(calls) == 1
+    assert "captured_at.gte." in calls[0]["and"] and "captured_at.lt." in calls[0]["and"]

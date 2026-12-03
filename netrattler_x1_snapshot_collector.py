@@ -12,7 +12,7 @@ from __future__ import annotations
 import os
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
@@ -81,13 +81,63 @@ def db_too_full() -> bool:
         return False
 
 
-def prune() -> None:
-    cut = (datetime.now(timezone.utc) - timedelta(days=KEEP_DAYS)).isoformat()
-    r = requests.delete(f"{SB}/rest/v1/x1_player_snapshots", headers=H, timeout=60, params={"captured_at": f"lt.{cut}"})
-    if r.status_code == 402:
-        print("prune skipped: Supabase quota (HTTP 402)")
-        return
-    r.raise_for_status()
+PRUNE_SLICE_HOURS = float(os.getenv("X1_SNAP_PRUNE_SLICE_HOURS", "3"))
+PRUNE_MAX_SLICES = int(os.getenv("X1_SNAP_PRUNE_MAX_SLICES", "40"))
+
+
+def _oldest_captured() -> Optional[datetime]:
+    r = requests.get(f"{SB}/rest/v1/x1_player_snapshots", headers=H, timeout=30,
+                     params={"select": "captured_at", "order": "captured_at.asc", "limit": "1"})
+    rows = r.json() if r.ok else []
+    if not isinstance(rows, list) or not rows or not rows[0].get("captured_at"):
+        return None
+    return datetime.fromisoformat(str(rows[0]["captured_at"]).replace("Z", "+00:00"))
+
+
+def prune_windows(oldest: datetime, cut: datetime, hours: float, max_slices: int) -> List[Tuple[str, str]]:
+    """Kleine [von, bis)-Zeitscheiben bis zum Cutoff: ein Delete ueber ~100k Zeilen in einem
+    Request lief in den 60s-Timeout (2026-12-03) und brach den ganzen Collector ab."""
+    out: List[Tuple[str, str]] = []
+    step = timedelta(hours=max(0.25, hours))
+    lo = oldest
+    while lo < cut and len(out) < max_slices:
+        hi = min(cut, lo + step)
+        out.append((lo.isoformat(), hi.isoformat()))
+        lo = hi
+    return out
+
+
+def prune() -> Dict[str, Any]:
+    """Regenerierbare Schattendaten aelter als KEEP_DAYS entfernen. Nie run-kritisch:
+    Timeout/Quota/5xx werden protokolliert, der Snapshot-Lauf geht weiter."""
+    info: Dict[str, Any] = {"slices": 0, "failed": 0}
+    cut = datetime.now(timezone.utc) - timedelta(days=KEEP_DAYS)
+    try:
+        oldest = _oldest_captured()
+    except requests.RequestException as exc:
+        print(f"prune skipped: {type(exc).__name__}")
+        info["skipped"] = type(exc).__name__
+        return info
+    if oldest is None or oldest >= cut:
+        return info
+    for lo, hi in prune_windows(oldest, cut, PRUNE_SLICE_HOURS, PRUNE_MAX_SLICES):
+        try:
+            r = requests.delete(f"{SB}/rest/v1/x1_player_snapshots", headers=H, timeout=60,
+                                params={"and": f"(captured_at.gte.{lo},captured_at.lt.{hi})"})
+        except requests.RequestException as exc:
+            print(f"prune slice {lo[:16]} failed: {type(exc).__name__}")
+            info["failed"] += 1
+            break
+        if r.status_code == 402:
+            print("prune skipped: Supabase quota (HTTP 402)")
+            info["skipped"] = "quota_402"
+            break
+        if not r.ok:
+            print(f"prune slice {lo[:16]} HTTP {r.status_code}")
+            info["failed"] += 1
+            break
+        info["slices"] += 1
+    return info
 
 
 def run() -> Dict[str, int]:
@@ -176,7 +226,7 @@ def run() -> Dict[str, int]:
             else:
                 stats["save_failed"] = stats.get("save_failed", 0) + 1
         time.sleep(0.4)
-    prune()
+    stats["prune"] = prune()
     print(f"x1 snapshot collector: {stats}")
     try:
         requests.post(f"{SB}/rest/v1/netrattler_card_diag", headers=H, timeout=20,
