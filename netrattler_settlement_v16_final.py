@@ -110,6 +110,21 @@ MAX_COMBO_ODDS = 2000.0
 MAX_OVER15_HT_ODDS = 4.5
 
 
+def plausible_ticket_odds(group: str, odds: Any) -> bool:
+    """Echte Dezimalquote? Altbestand enthaelt z.B. 189 statt 1.89 (US/Cent-Quote) -> nie in ROI/Profit."""
+    try:
+        value = float(str(odds).replace(",", "."))
+    except (TypeError, ValueError):
+        return False
+    if value <= 1.0 or value > MAX_COMBO_ODDS:
+        return False
+    if group not in {"combo", "combo_multi", "builder"} and value >= MAX_SINGLE_ODDS:
+        return False
+    if group == "over15_ht" and value > MAX_OVER15_HT_ODDS:
+        return False
+    return True
+
+
 def log(message: str, level: str = "INFO") -> None:
     print(f"[{datetime.now().strftime('%H:%M:%S')}] [{level}] {message}", flush=True)
 
@@ -2378,11 +2393,7 @@ def settle_tip(tip: Dict[str, Any], results: Sequence[Dict[str, Any]], player_st
                             == "calculated_combo_leg_product")
     unpriced_ticket = unpriced_builder or calculated_combo
     stake = 0.0 if unpriced_ticket else stake_of(tip)
-    if odds and status in {"win", "loss"} and (
-        (group not in {"combo", "combo_multi", "builder"} and odds >= MAX_SINGLE_ODDS)
-        or odds > MAX_COMBO_ODDS
-        or (group == "over15_ht" and odds > MAX_OVER15_HT_ODDS)
-    ):
+    if odds and odds > 1.0 and status in {"win", "loss"} and not plausible_ticket_odds(group, odds):
         # Impossible single odds (e.g. American odds read as decimal): never count in ROI.
         status, reason = "void", f"unplausible odds {odds}"
     # Missing result feeds/player statistics are DATA GAPS, not bookmaker
@@ -2666,6 +2677,7 @@ def summary(rows: Sequence[Dict[str, Any]], group: str, period: str, style: str 
     # Count all graded selections, but calculate financial ROI only for
     # tips with an observed combined quote and a real positive stake.
     financial = [x for x in selected if as_float(x.get("odds"), 0.0) > 1
+                 and plausible_ticket_odds(str(x.get("market_group") or group), x.get("odds"))
                  and as_float(x.get("stake"), 0.0) > 0 and x.get("profit") is not None]
     stake = sum(as_float(x.get("stake"), 0.0) for x in financial)
     profit = sum(as_float(x.get("profit"), 0.0) for x in financial)

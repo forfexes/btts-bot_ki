@@ -19595,7 +19595,10 @@ def _ntr_group_stats(group_key, tip_date=None):
     if not SUPABASE_URL or not SUPABASE_KEY:
         return None
     headers = {"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}"}
-    params = {"select": "status,odds,odds_taken,units,profit_units,group_key,market", "status": "in.(won,lost,void)", "limit": "1000"}
+    # Settlement V25 schreibt win/loss (won/lost nur Altbestand). Frueher wurde nur
+    # won/lost abgefragt -> Tagesbilanz je Gruppe immer 0 und Gruppen-Auswertung nie gesendet.
+    params = {"select": "status,odds,odds_taken,units,profit_units,group_key,market",
+              "status": "in.(won,lost,win,loss,void)", "limit": "1000"}
     if tip_date:
         params["date"] = f"eq.{str(tip_date)[:10]}"
     try:
@@ -19603,16 +19606,23 @@ def _ntr_group_stats(group_key, tip_date=None):
         rows = r.json() if r.ok else []
     except Exception:
         rows = []
+    if not isinstance(rows, list):
+        rows = []
     rows = [row for row in rows if _ntr_group_key(row) == group_key]
-    if not rows:
-        return {"w": 0, "l": 0, "v": 0, "profit": 0.0, "staked": 0.0, "roi": 0.0, "winrate": 0.0}
-    w = sum(1 for r in rows if r.get("status") == "won")
-    l = sum(1 for r in rows if r.get("status") == "lost")
-    v = sum(1 for r in rows if r.get("status") == "void")
-    profit = sum(float(r.get("profit_units")) if r.get("profit_units") is not None else _ntr_profit_units(r, r.get("status")) for r in rows)
-    staked = sum(float(r.get("units") or 1.0) for r in rows if r.get("status") in {"won", "lost"})
-    total = w + l
-    return {"w": w, "l": l, "v": v, "profit": round(profit, 2), "staked": round(staked, 2), "roi": round(profit / staked * 100, 1) if staked else 0.0, "winrate": round(w / total * 100, 1) if total else 0.0}
+    # Gleiche Basis wie Tag/7/30-Tage-Footer: W/L ueber alle, ROI nur mit echter Quote.
+    return _ntr_calc_stats_from_rows(rows)
+
+
+def _ntr_profit_roi_lines(st):
+    """Profit/ROI-Zeilen nur mit echter Quote; ohne Quote kein 'Profit n/a' und kein 0.0%-ROI."""
+    priced = int(st.get("priced", st.get("settled", 0)) or 0)
+    settled = int(st.get("settled", priced) or 0)
+    if priced <= 0:
+        return "<i>Nicht im ROI (keine echte Gesamtquote)</i>"
+    pe = "🟢" if st["profit"] >= 0 else "🔴"
+    ps = f"+{st['profit']:.2f}" if st["profit"] >= 0 else f"{st['profit']:.2f}"
+    basis = "" if priced == settled else f" (Basis {priced}/{settled})"
+    return f"{pe} Profit: <b>{ps} Units</b>\n📊 ROI: <b>{st['roi']:.1f}%</b>{basis}"
 
 
 def _ntr_group_summary_text(group_key, tip_date=None):
@@ -19663,7 +19673,16 @@ def _ntr_real_odds(r):
         o = float(str(r.get("odds_taken") or r.get("odds") or 0).replace(",", "."))
     except Exception:
         return 0.0
-    return o if o > 1.0 else 0.0
+    # Gleiche Plausibilitaet wie Settlement (plausible_ticket_odds): Altbestand mit
+    # 189 statt 1.89 darf nie als echte Quote in Profit/ROI einfliessen.
+    market = str(r.get("market") or r.get("group_key") or "").lower()
+    if o <= 1.0 or o > 2000.0:
+        return 0.0
+    if market not in {"combo", "combo_multi", "combos", "builder"} and o >= 100.0:
+        return 0.0
+    if market == "over15_ht" and o > 4.5:
+        return 0.0
+    return o
 
 
 def _ntr_calc_stats_from_rows(rows):
@@ -20045,8 +20064,7 @@ def run_settlement():
                     f"✅ Gewonnen: <b>{_gs['w']}</b>  ❌ Verloren: <b>{_gs['l']}</b>"
                     + (f"  ↩️ Void: <b>{_gs['v']}</b>" if _gs['v'] else "") + "\n"
                     f"🎯 Trefferquote: <b>{_gs['winrate']:.1f}%</b>\n"
-                    f"{_pe} Profit: <b>{_ps} Units</b>\n"
-                    f"📊 ROI: <b>{_gs['roi']:.1f}%</b>"
+                    + _ntr_profit_roi_lines(_gs)
                 )
                 try:
                     send_telegram(_gmsg, _cid)
