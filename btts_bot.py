@@ -6235,18 +6235,19 @@ def _ntr_get_group_perf(group):
             if isinstance(ss, list) and ss:
                 today_s = now.date().isoformat()
                 week_s = (now.date() - timedelta(days=6)).isoformat()
-                month_s = now.strftime("%Y-%m")
+                month_s = (now.date() - timedelta(days=29)).isoformat()  # rollierend wie period_start("month")
                 year_s = now.strftime("%Y")
                 def agg(period, rows2):
                     bets=len(rows2); wins=sum(str(x.get("status")).lower() in ("win","won") for x in rows2); losses=bets-wins
                     # ROI nur ueber Tipps mit echter Quote/Profit (sonst 7 Tage vs Monat inkonsistent)
-                    priced_rows=[x for x in rows2 if x.get("profit") is not None]
+                    priced_rows=[x for x in rows2 if x.get("profit") is not None
+                                 and _ntr_float(x.get("odds"), 0) > 1 and _ntr_float(x.get("stake"), 0) > 0]
                     prof=sum(_ntr_float(x.get("profit"), 0) for x in priced_rows)
-                    stake=sum(max(0.0, _ntr_float(x.get("stake"), 1.0)) for x in priced_rows)
+                    stake=sum(_ntr_float(x.get("stake"), 0) for x in priced_rows)
                     return {"period": period, "bets": bets, "priced": len(priced_rows), "wins": wins, "losses": losses, "profit": round(prof,2), "stake": round(stake,2), "roi": round(100*prof/max(0.01,stake),2)} if bets else None
                 out["today"] = agg("today", [x for x in ss if str(x.get("tip_date", ""))[:10] == today_s])
                 out["week"] = agg("week", [x for x in ss if str(x.get("tip_date", ""))[:10] >= week_s])
-                out["month"] = agg("month", [x for x in ss if str(x.get("tip_date", ""))[:7] == month_s])
+                out["month"] = agg("month", [x for x in ss if str(x.get("tip_date", ""))[:10] >= month_s])
                 out["year"] = agg("year", [x for x in ss if str(x.get("tip_date", ""))[:4] == year_s])
                 out["alltime"] = agg("alltime", ss)
         _NTR_PERF_CACHE[cache_key] = out
@@ -6260,7 +6261,7 @@ def _ntr_perf_line(row, label):
     bets=int(row.get("bets") or 0); wins=int(row.get("wins") or 0); losses=int(row.get("losses") or 0)
     roi=_ntr_float(row.get("roi"), 0); prof=_ntr_float(row.get("profit"), 0)
     priced=int(row.get("priced", bets) or 0)
-    if priced < min(bets, 5):
+    if priced < NTR_MIN_ROI_BASE:
         return f"{label}: {wins}-{losses} / {bets} · ROI n/a (nur {priced} mit echter Quote)"
     em = "🟢" if prof >= 0 else "🔴"
     basis = "" if priced == bets else f" (Basis {priced}/{bets})"
@@ -19275,6 +19276,7 @@ def _ntr_profit_units(tip, status):
         units = float(tip.get("units") or 1.0)
     except Exception:
         units = 1.0
+    status = _NTR_STATUS_NORM.get(str(status or "").lower(), str(status or "").lower())
     if status == "won":
         return round((odds - 1.0) * units, 2)
     if status == "void":
@@ -19606,7 +19608,8 @@ def _ntr_fetch_tip_rows_for_group(group_key, start_date=None, exact_date=None, l
     headers = {"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}"}
     params = {
         "select": "status,odds,odds_taken,units,profit_units,group_key,market,league,date",
-        "status": "in.(won,lost,void)",
+        # Settlement V25 schreibt seit 2026-09 win/loss; won/lost sind Altbestand.
+        "status": "in.(won,lost,win,loss,void)",
         "limit": str(limit),
         "order": "date.desc",
     }
@@ -19624,19 +19627,38 @@ def _ntr_fetch_tip_rows_for_group(group_key, start_date=None, exact_date=None, l
     return [row for row in rows if _ntr_group_key(row) == group_key]
 
 
+_NTR_STATUS_NORM = {"win": "won", "won": "won", "loss": "lost", "lost": "lost", "void": "void"}
+NTR_MIN_ROI_BASE = 10  # identisch mit netrattler_settlement_v16_final.MIN_ROI_BASE
+
+
+def _ntr_real_odds(r):
+    try:
+        o = float(str(r.get("odds_taken") or r.get("odds") or 0).replace(",", "."))
+    except Exception:
+        return 0.0
+    return o if o > 1.0 else 0.0
+
+
 def _ntr_calc_stats_from_rows(rows):
-    w = sum(1 for r in rows if str(r.get("status")).lower() == "won")
-    l = sum(1 for r in rows if str(r.get("status")).lower() == "lost")
-    v = sum(1 for r in rows if str(r.get("status")).lower() == "void")
-    profit = sum(
-        float(r.get("profit_units")) if r.get("profit_units") is not None
-        else _ntr_profit_units(r, str(r.get("status")).lower())
-        for r in rows
-    )
-    staked = sum(float(r.get("units") or 1.0) for r in rows if str(r.get("status")).lower() in {"won", "lost"})
+    """Tag/7 Tage/30 Tage einheitlich: W/L ueber alle ausgewerteten Tipps, ROI/Profit
+    nur ueber Tipps mit echter Quote (gleiche Basis wie der Settlement-Report)."""
+    norm = [(_NTR_STATUS_NORM.get(str(r.get("status") or "").lower()), r) for r in rows]
+    w = sum(1 for st, _ in norm if st == "won")
+    l = sum(1 for st, _ in norm if st == "lost")
+    v = sum(1 for st, _ in norm if st == "void")
+    priced = [(st, r) for st, r in norm if st in {"won", "lost"} and _ntr_real_odds(r) > 1.0]
+    profit = 0.0
+    staked = 0.0
+    for st, r in priced:
+        try:
+            units = max(0.0, float(r.get("units") or 1.0))
+        except Exception:
+            units = 1.0
+        profit += float(r.get("profit_units")) if r.get("profit_units") is not None else _ntr_profit_units(r, st)
+        staked += units
     settled = w + l
     return {
-        "w": w, "l": l, "v": v, "settled": settled,
+        "w": w, "l": l, "v": v, "settled": settled, "priced": len(priced),
         "profit": round(profit, 2),
         "staked": round(staked, 2),
         "roi": round(profit / staked * 100, 1) if staked else 0.0,
@@ -19669,11 +19691,16 @@ def _ntr_group_performance_footer(group_key, ref_date=None, include_title=True):
     except Exception:
         ref = datetime.now(timezone.utc).date()
 
-    month_start = ref.replace(day=1)
+    # Rollierende Fenster wie im Settlement-Report (period_start): 7 bzw. 30 Tage inkl. heute.
+    month_start = ref - timedelta(days=29)
+    week_start = (ref - timedelta(days=6)).isoformat()
     today_rows = _ntr_fetch_tip_rows_for_group(group_key, exact_date=ref.isoformat(), limit=1500)
-    month_rows = _ntr_fetch_tip_rows_for_group(group_key, start_date=month_start.isoformat(), limit=3000)
+    month_rows = [r for r in _ntr_fetch_tip_rows_for_group(group_key, start_date=month_start.isoformat(), limit=3000)
+                  if str(r.get("date") or "")[:10] <= ref.isoformat()]
+    week_rows = [r for r in month_rows if str(r.get("date") or "")[:10] >= week_start]
 
     today_stats = _ntr_calc_stats_from_rows(today_rows)
+    week_stats = _ntr_calc_stats_from_rows(week_rows)
     month_stats = _ntr_calc_stats_from_rows(month_rows)
     leagues = _ntr_league_ranking_from_rows(month_rows, min_bets=1, limit=3)
 
@@ -19681,18 +19708,23 @@ def _ntr_group_performance_footer(group_key, ref_date=None, include_title=True):
         return ""
 
     def line(label, st):
+        base = f"{label}: {st['w']}W/{st['l']}L · WR {st['winrate']:.1f}%"
+        if st.get("priced", 0) < NTR_MIN_ROI_BASE:
+            return base + f" · ROI n/a (nur {st.get('priced', 0)} mit echter Quote)"
         pe = "🟢" if st["profit"] >= 0 else "🔴"
         ps = f"+{st['profit']:.2f}" if st["profit"] >= 0 else f"{st['profit']:.2f}"
-        return f"{label}: {st['w']}W/{st['l']}L · WR {st['winrate']:.1f}% · ROI {st['roi']:.1f}% · {pe}{ps}U"
+        basis = "" if st["priced"] == st["settled"] else f" (Basis {st['priced']}/{st['settled']})"
+        return base + f" · ROI {st['roi']:.1f}% · {pe}{ps}U{basis}"
 
     nl = "\n"
     out = f"{nl}━━━━━━━━━━━━━━━━━━{nl}"
     if include_title:
         out += "📊 <b>Bewertung dieser Gruppe</b>" + nl
     out += line("📅 Tag", today_stats) + nl
-    out += line("🗓️ Monat", month_stats)
+    out += line("📆 7 Tage", week_stats) + nl
+    out += line("🗓️ 30 Tage", month_stats)
     if leagues:
-        out += nl + "🏆 Ligaranking Monat:"
+        out += nl + "🏆 Ligaranking 30 Tage:"
         medals = ["🥇", "🥈", "🥉"]
         for i, (lg, st) in enumerate(leagues):
             ps = f"+{st['profit']:.1f}" if st["profit"] >= 0 else f"{st['profit']:.1f}"
@@ -25690,6 +25722,9 @@ def filter_tips_by_edge(tips: List[Dict], market: str = "btts",
                     candidate = 0.0
                 if candidate > 1.0:
                     market_quote, source = candidate, str(tip.get("_source") or tip.get("bookie") or "tip_observed")
+                    # Adapter-observed quote (e.g. Pinnacle feed): keep its named sportsbook,
+                    # otherwise the strict card guard defers every such tip (since 2026-11-26).
+                    tip["_quote_bookmaker"] = named_bookmaker_from_source(source)
         if not market_quote or market_quote <= 1.0:
             stats["no_quote"] += 1
             continue
@@ -25942,6 +25977,7 @@ def filter_tips_legacy_safe(tips: List[Dict], market: str = "btts",
             if carried > 1.0:
                 quote = carried
                 source = str(tip.get("_source") or tip.get("bookie") or "observed")
+                _fresh_bm = named_bookmaker_from_source(source)
         try:
             quote = float(quote or 0)
         except Exception:

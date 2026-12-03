@@ -31,13 +31,25 @@ MAX_HT = int(os.getenv("BACKFILL_MAX_HT", "400"))
 APIF_MAX_DAYS = int(os.getenv("BACKFILL_APIF_MAX_DAYS", "10"))
 APIF_LOOKBACK_DAYS = max(1,min(30,int(os.getenv('BACKFILL_APIF_LOOKBACK_DAYS','1'))))
 RAPID_MAX_DAYS = int(os.getenv("BACKFILL_RAPID_MAX_DAYS", "1"))  # free plan: 100 requests/MONTH
+# Deep window: tips older than MAX_DAYS were never revisited, so their days
+# stayed PENDING forever (e.g. 2026-09-01..13 had no stored results at all).
+# Each run additionally revisits a rotating slice of older pending days.
+DEEP_DAYS = int(os.getenv("BACKFILL_DEEP_DAYS", "120"))
+DEEP_MAX_DAYS = int(os.getenv("BACKFILL_DEEP_MAX_DAYS", "8"))
+ESPN_FALLBACK = os.getenv("BACKFILL_ESPN", "1").lower() in {"1", "true", "yes", "on"}
+ESPN_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard"
 
 _STOP = {"fc", "cf", "sc", "ac", "afc", "cd", "ud", "sd", "fk", "sk", "if", "bk", "club", "de", "the"}
 _PAIR = re.compile(r"<b>\s*([^<]+?)\s+vs\.?\s+([^<]+?)\s*</b>", re.I)
 
 
+# Letters that NFKD does not decompose (Polish ł, Nordic ø, ...).
+_TRANSLIT = str.maketrans({"ł": "l", "Ł": "L", "ø": "o", "Ø": "O", "đ": "d", "Đ": "D",
+                           "ß": "ss", "æ": "ae", "Æ": "AE", "ı": "i", "œ": "oe", "Œ": "OE"})
+
+
 def norm_team(name: Any) -> str:
-    t = unicodedata.normalize("NFKD", str(name or "")).encode("ascii", "ignore").decode().lower()
+    t = unicodedata.normalize("NFKD", str(name or "").translate(_TRANSLIT)).encode("ascii", "ignore").decode().lower()
     t = re.sub(r"[^a-z0-9 ]+", " ", t)
     toks = [x for x in t.split() if x not in _STOP]
     return " ".join(toks)
@@ -121,9 +133,10 @@ def _get_retry(url: str, params: Dict[str, str], tries: int = 3) -> Any:
     raise QuotaThrottled(f"HTTP {last} nach {tries} Versuchen: {url.rsplit('/', 1)[-1]}")
 
 
-def pending_tips() -> List[Dict[str, Any]]:
-    since = (datetime.now(timezone.utc) - timedelta(days=MAX_DAYS)).isoformat()
-    until = (datetime.now(timezone.utc) - timedelta(hours=6)).isoformat()
+def pending_tips(since_days: int = None, until_days: float = None) -> List[Dict[str, Any]]:
+    now = datetime.now(timezone.utc)
+    since = (now - timedelta(days=MAX_DAYS if since_days is None else since_days)).isoformat()
+    until = (now - (timedelta(hours=6) if until_days is None else timedelta(days=until_days))).isoformat()
     r = _get_retry(f"{SB}/rest/v1/tips", {
         "select": "tip_id,market,match,date,builder_legs,message_text,created_at", "status": "eq.pending",
         "created_at": f"gte.{since}", "and": f"(created_at.lte.{until})", "limit": "5000"})
@@ -205,6 +218,53 @@ def select_rows(rows: List[Dict[str, Any]], wanted: List[Tuple[str, str, bool]])
     return out
 
 
+def rotate_days(days: List[str], limit: int, ordinal: int) -> List[str]:
+    """Deterministic rotating slice so unresolvable days cannot starve others."""
+    days = sorted(set(days))
+    if limit <= 0 or not days:
+        return []
+    if len(days) <= limit:
+        return days
+    start = (ordinal * limit) % len(days)
+    return [days[(start + i) % len(days)] for i in range(limit)]
+
+
+def parse_espn_payload(payload: Any, day: str) -> List[Dict[str, Any]]:
+    """Completed fixtures from ESPN's public scoreboard (full-time only)."""
+    out: List[Dict[str, Any]] = []
+    if not isinstance(payload, dict):
+        return out
+    for ev in payload.get("events") or []:
+        comp = (ev.get("competitions") or [{}])[0] or {}
+        if not ((comp.get("status") or {}).get("type") or {}).get("completed"):
+            continue
+        sides = {c.get("homeAway"): c for c in comp.get("competitors") or [] if isinstance(c, dict)}
+        h, a = sides.get("home") or {}, sides.get("away") or {}
+        try:
+            hs, as_ = int(h.get("score")), int(a.get("score"))
+        except (TypeError, ValueError):
+            continue
+        ev_id = str(comp.get("id") or ev.get("id") or "")
+        hn = (h.get("team") or {}).get("displayName") or ""
+        an = (a.get("team") or {}).get("displayName") or ""
+        if not ev_id or not hn or not an:
+            continue
+        out.append({"source": "espn", "event_id": ev_id, "match_date": day, "home_team": hn,
+                    "away_team": an, "home_score": hs, "away_score": as_,
+                    "league": ((ev.get("season") or {}).get("slug") or ""), "country": "",
+                    "status": "finished"})
+    return out
+
+
+def espn_day(day: str) -> List[Dict[str, Any]]:
+    try:
+        r = requests.get(ESPN_URL, params={"dates": day.replace("-", ""), "limit": "1000"},
+                         headers=fr.HEADERS, timeout=25)
+        return parse_espn_payload(r.json() if r.ok else None, day)
+    except Exception:
+        return []
+
+
 def unmatched(rows, wanted):
     """Wanted (home, away, ht) pairs for which no row matched."""
     return [w for w in wanted if not select_rows(rows, [w])]
@@ -217,10 +277,19 @@ def run() -> Dict[str, int]:
     today = datetime.now(timezone.utc).date().isoformat()
     try:
         by_day = plan(pending_tips())
+        deep_by_day = plan(pending_tips(DEEP_DAYS, MAX_DAYS)) if DEEP_MAX_DAYS > 0 and DEEP_DAYS > MAX_DAYS else {}
     except QuotaThrottled as exc:
         print(f"WARN pending backfill uebersprungen (Supabase-Quota): {exc}")
         stats["quota_throttled"] = str(exc)
         return stats
+    deep_pick = rotate_days([d for d in deep_by_day if d not in by_day], DEEP_MAX_DAYS,
+                            datetime.now(timezone.utc).date().toordinal())
+    for d in deep_pick:
+        by_day[d] = deep_by_day[d]
+    for d in set(deep_by_day) & set(by_day):
+        if d not in deep_pick:
+            by_day[d] = by_day[d] + deep_by_day[d]
+    stats["deep_days"] = deep_pick
     ht_budget = MAX_HT
     apif_budget = APIF_MAX_DAYS
     rapid_budget = RAPID_MAX_DAYS
@@ -246,6 +315,12 @@ def run() -> Dict[str, int]:
             hits = hits + extra
         found_rows = [r for r, _ in hits]
         rest = unmatched(found_rows, rest)
+        if rest and ESPN_FALLBACK:
+            extra = select_rows(espn_day(day), rest)
+            stats["espn"] = stats.get("espn", 0) + len(extra)
+            hits = hits + extra
+            rest = unmatched([r for r, _ in hits], rest)
+            time.sleep(0.5)
         stats.setdefault("unmatched", []).extend(f"{day} {h} vs {a}" for h, a, _ in rest[:6])
         if rest and rapid_budget > 0 and day >= (datetime.now(timezone.utc).date() - timedelta(days=3)).isoformat():  # rate-limit window only; older tips remain PENDING
             rapid_budget -= 1
@@ -255,9 +330,12 @@ def run() -> Dict[str, int]:
         save = []
         for row, need_ht in hits:
             row = dict(row)
-            row.pop("ht_home", None)
-            row.pop("ht_away", None)  # never overwrite a stored HT score with null
-            if need_ht and ht_budget > 0:
+            if row.get("ht_home") is None or row.get("ht_away") is None:
+                row.pop("ht_home", None)
+                row.pop("ht_away", None)  # never overwrite a stored HT score with null
+            # FotMob match details are keyed by FotMob IDs only. An ESPN /
+            # API-Football / RapidAPI event id would fetch a DIFFERENT match.
+            if need_ht and ht_budget > 0 and row.get("source") == "fotmob" and "ht_home" not in row:
                 ht_budget -= 1
                 ht = fr.fetch_halftime(row.get("event_id"))
                 if ht is not None:

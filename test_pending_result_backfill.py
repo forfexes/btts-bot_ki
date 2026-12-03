@@ -80,3 +80,72 @@ class QuotaTests(unittest.TestCase):
         finally:
             m.requests.get, m.time.sleep = orig_get, orig_sleep
         self.assertEqual(len(calls), 3)
+
+
+class DeepWindowAndEspnTests(unittest.TestCase):
+    def test_rotate_days_covers_all_without_starvation(self):
+        days = [f"2026-09-{d:02d}" for d in range(1, 14)]
+        seen = set()
+        for ordinal in range(5):
+            part = m.rotate_days(days, 4, ordinal)
+            self.assertEqual(len(part), 4)
+            seen.update(part)
+        self.assertEqual(seen, set(days))
+        self.assertEqual(m.rotate_days(days[:2], 8, 3), days[:2])
+        self.assertEqual(m.rotate_days(days, 0, 1), [])
+
+    def test_parse_espn_payload_only_completed_with_ids(self):
+        def ev(eid, done, hs="2", as_="1"):
+            return {"id": eid, "season": {"slug": "pol.1"}, "competitions": [{
+                "id": eid, "status": {"type": {"completed": done}},
+                "competitors": [
+                    {"homeAway": "home", "score": hs, "team": {"displayName": "Pogoń Szczecin"}},
+                    {"homeAway": "away", "score": as_, "team": {"displayName": "Wisła Płock"}}]}]}
+        rows = m.parse_espn_payload({"events": [ev("1", True), ev("2", False), ev("3", True, hs=None)]}, "2026-09-07")
+        self.assertEqual(len(rows), 1)
+        r = rows[0]
+        self.assertEqual((r["source"], r["event_id"], r["home_score"], r["away_score"]), ("espn", "1", 2, 1))
+        self.assertNotIn("ht_home", r)  # ESPN scoreboard has no reliable HT: never invent one
+        self.assertEqual(len(m.select_rows(rows, [("Pogon Szczecin", "Wisla Plock", False)])), 1)
+
+    def test_halftime_only_fetched_for_fotmob_ids(self):
+        """A foreign event id must never be looked up as a FotMob match id."""
+        calls = []
+        saved = []
+        apif_row = {"source": "apifootball", "event_id": "999", "match_date": "2026-09-07",
+                    "home_team": "Arsenal", "away_team": "Leeds United", "home_score": 1,
+                    "away_score": 0, "ht_home": 1, "ht_away": 0, "status": "finished"}
+        espn_row = {"source": "espn", "event_id": "777", "match_date": "2026-09-08",
+                    "home_team": "Chelsea", "away_team": "Fulham", "home_score": 2,
+                    "away_score": 2, "status": "finished"}
+        tips = [{"tip_id": "over15_ht_2026-09-07_1", "market": "over15_ht", "match": "Arsenal vs Leeds United", "date": "2026-09-07"},
+                {"tip_id": "btts_ht_2026-09-08_2", "market": "btts_ht", "match": "Chelsea vs Fulham", "date": "2026-09-08"}]
+        patches = {
+            (m, "SB"): "https://x", (m, "SK"): "k",
+            (m, "pending_tips"): lambda *a, **k: tips if not a else [],
+            (m.fr, "_fetch_json"): lambda *a, **k: None,
+            (m.fr, "fetch_halftime"): lambda eid: calls.append(eid) or (0, 0),
+            (m.fr, "persist"): lambda rows: saved.extend(rows) or len(rows),
+            (m.apif, "fetch_day"): lambda day: [apif_row] if day == "2026-09-07" else [],
+            (m, "espn_day"): lambda day: [espn_row] if day == "2026-09-08" else [],
+            (m.time, "sleep"): lambda s: None,
+            (m.requests, "post"): lambda *a, **k: None,
+            (m, "APIF_LOOKBACK_DAYS"): 10000, (m, "RAPID_MAX_DAYS"): 0,
+        }
+        orig = {k: getattr(*k) for k in patches}
+        try:
+            for (mod, name), val in patches.items():
+                setattr(mod, name, val)
+            stats = m.run()
+        finally:
+            for (mod, name), val in orig.items():
+                setattr(mod, name, val)
+        self.assertEqual(calls, [])
+        by_src = {r["source"]: r for r in saved}
+        self.assertEqual((by_src["apifootball"]["ht_home"], by_src["apifootball"]["ht_away"]), (1, 0))
+        self.assertNotIn("ht_home", by_src["espn"])
+        self.assertGreaterEqual(stats.get("espn", 0), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

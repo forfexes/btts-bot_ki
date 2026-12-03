@@ -56,3 +56,41 @@ class LegacySafeFilterE2E(unittest.TestCase):
         if out:
             self.assertEqual(out[0].get("bookmaker"), "Pinnacle")
             self.assertEqual(_book_price(out[0])[1], "Pinnacle")
+
+
+class AdapterCarriedQuote(unittest.TestCase):
+    """Regression 2026-12-03: Pinnacle-adapter tips whose fresh re-check found no quote kept
+    their real Pinnacle price but lost the bookmaker -> every card was deferred."""
+
+    def _run(self, fn, tip):
+        orig = b.get_bet365_quote_any_source
+        try:
+            b.get_bet365_quote_any_source = lambda t, odds_data=None: (None, "")
+            return fn([tip], market="btts")
+        finally:
+            b.get_bet365_quote_any_source = orig
+
+    def test_legacy_safe_filter_keeps_adapter_bookmaker(self):
+        tip = {"match": "Arsenal vs Chelsea", "market": "btts", "tip": "YES", "league": "Premier League",
+               "probability": 70.0, "oddsYes": 2.0, "_source": "pinnacle", "_no_real_odds": False}
+        out = self._run(b.filter_tips_legacy_safe, tip)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(_book_price(out[0]), (2.0, "Pinnacle"))
+
+    def test_edge_filter_keeps_adapter_bookmaker(self):
+        tip = {"match": "Arsenal vs Chelsea", "market": "btts", "tip": "YES", "league": "Premier League",
+               "probability": 70.0, "oddsYes": 2.0, "_source": "pinnacle", "_no_real_odds": False}
+        out = self._run(b.filter_tips_by_edge, tip)
+        for row in out:
+            self.assertEqual(_book_price(row), (2.0, "Pinnacle"))
+
+    def test_unnamed_or_unverified_carried_quote_still_fails_closed(self):
+        tip = {"match": "Arsenal vs Chelsea", "market": "btts", "tip": "YES", "league": "Premier League",
+               "probability": 70.0, "oddsYes": 2.0, "_source": "odds_history", "_no_real_odds": False}
+        for row in self._run(b.filter_tips_legacy_safe, tip):
+            with self.assertRaises(ValueError):
+                _book_price(row)
+        tip = dict(tip, _source="pinnacle", _no_real_odds=True)
+        for row in self._run(b.filter_tips_legacy_safe, tip):
+            with self.assertRaises(ValueError):
+                _book_price(row)

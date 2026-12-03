@@ -2780,6 +2780,9 @@ def format_settlement(settlement: Dict[str, Any]) -> str:
         else "Profit: n/a (keine echte Gesamtquote, nicht im ROI)"
     )
     legs_payload = unique_leg_payloads(settlement.get("legs_payload"))
+    if settlement.get("market_group") == "builder" and profit is None:
+        # Builder ohne echte Gesamtquote: keine "Profit: n/a"-Zeile (zaehlt nur in W/L, nicht im ROI).
+        profit_line = "<i>Nicht im ROI (keine echte Gesamtquote)</i>"
     if settlement.get("market_group") == "builder" and legs_payload:
         icon = {"win": "✅", "loss": "❌", "void": "➖", "pending": "⏳"}
         rows = []
