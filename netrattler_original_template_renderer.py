@@ -340,6 +340,8 @@ def render_builder(pick):
 
 def render_goal(tip,target_date,result=None):
     """Goal Hunter on the master background; real photo, crest, quote only."""
+    if not isinstance(tip, dict) or not tip:
+        raise ValueError("Goal Hunter: verified tip data required")
     import netrattler_stats_match_cards as cards
     import netrattler_neon_design as nd
     import netrattler_master_cards as M
