@@ -17,8 +17,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: python -m pip install --prefer-binary requests beautifulsoup4 cloudscraper
-      - run: python test_x1_snapshot_collector.py
+      - run: python -m pip install --prefer-binary requests beautifulsoup4 cloudscraper pytest
+      - run: python -m pytest -q test_x1_snapshot_collector.py
       - env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
