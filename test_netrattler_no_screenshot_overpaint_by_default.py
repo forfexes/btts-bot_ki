@@ -24,13 +24,20 @@ def disallowed_calls():
             "combined_quote_id":"TEST-NOT-A-BOOKMAKER",
             "bookmaker":"QA","crest_provider":None,
         }),
-        (original.render_builder, (None,), {}),
-        (original.render_goal, (None,None), {}),
+        (original._render_builder_legacy, (None,), {}),
+        (original._render_goal_legacy, (None,None), {}),
         (cards.render_card, ([],None), {}),
     )
 
 
 class NoScreenshotOverpaint(unittest.TestCase):
+    def test_current_master_rejects_missing_input(self):
+        with self.assertRaises(ValueError):
+            original.render_builder(None)
+        for tip in (None, {}, [], "invalid"):
+            with self.subTest(tip=tip), self.assertRaisesRegex(ValueError, "verified tip data required"):
+                original.render_goal(tip, None)
+
     def test_unset_config_blocks_every_legacy_direct_entrypoint(self):
         # Even a direct Python call must not bypass the Telegram adapter.
         with patch.dict(os.environ, {}, clear=False):
