@@ -105,13 +105,33 @@ def _place(im, value, x, y, limit, **kw):
     art=_asset(value,limit,**kw)
     im.alpha_composite(art,(round(x-art.width/2),round(y-art.height/2)))
 
+def _telegram_brand(im, y=1324):
+    """Native vector plane, not an emoji or web asset; one centered CTA."""
+    handle = "@prophunter"
+    mark_w, mark_h, gap = 38, 34, 13
+    width = ImageDraw.Draw(im).textlength(handle, font=_font(28, True, True))
+    x = round((W - (mark_w + gap + width)) / 2)
+    scale = 4
+    icon = Image.new("RGBA", (mark_w*scale, mark_h*scale))
+    draw = ImageDraw.Draw(icon)
+    vector = [(1,14),(36,2),(31,31),(21,24),(16,29),(12,20)]
+    fold = [(12,20),(29,8),(19,22),(16,29)]
+    def points(shape):
+        return [(p*scale,q*scale) for p,q in shape]
+    draw.polygon(points(vector),fill=CYAN)
+    draw.polygon(points(fold),fill="#0A3353")
+    im.alpha_composite(icon.resize((mark_w,mark_h),Image.Resampling.LANCZOS),
+                       (x,y-mark_h//2))
+    _text(im,(x+mark_w+gap,y),handle,28,WHITE,slant=True,anchor="lm")
+
+
 def _finish(im, original, result="OFFEN"):
     _box(im,(58,1212,1064,1284),BLUE,16)
     _text(im,(89,1248),"AUSWERTUNG",24,CYAN,anchor="lm",slant=True)
     result=result or "OFFEN"
     c=GREEN if result.startswith("GEWONNEN") else RED if result.startswith("VERLOREN") else WHITE
     _text(im,(1034,1248),result,29,c,anchor="rm",width=681)
-    _text(im,(561,1324),"@prophunter",28,WHITE,slant=True)
+    _telegram_brand(im)
     im.paste(original.crop((0,0,W,HEADER)),(0,0))
     return png(im)
 
