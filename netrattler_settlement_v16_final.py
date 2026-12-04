@@ -3121,17 +3121,32 @@ def changed_settlements(settled: Sequence[Dict[str, Any]], existing: Sequence[Di
     return out
 
 
-def stale_pending_final_tip_ids(existing: Sequence[Dict[str, Any]]) -> List[str]:
-    """Settlement rows still 'pending' for tips-table tips (candidates for a sync check)."""
-    out = []
+def stale_pending_final_tip_ids(existing: Sequence[Dict[str, Any]]) -> Dict[str, List[str]]:
+    """Pending settlement rows of tips-table tips: tip_id -> its pending settlement_ids.
+
+    Older rows carry a legacy settlement_id (pre-v24 hash), so a sync must update
+    exactly these rows instead of inserting a second row under stable_settlement_id()."""
+    out: Dict[str, List[str]] = {}
     for row in existing or ():
         if str(row.get("status") or "") != "pending":
             continue
         if str(row.get("source_table") or "") != "tips":
             continue
         tid = str(row.get("tip_id") or "")
-        if tid:
-            out.append(tid)
+        sid = str(row.get("settlement_id") or "")
+        if tid and sid:
+            out.setdefault(tid, []).append(sid)
+    return out
+
+
+def rows_for_pending_ids(synced: Sequence[Dict[str, Any]], pending_ids: Dict[str, List[str]]) -> List[Dict[str, Any]]:
+    """Write each synced result onto the existing pending row(s) of that tip (in place)."""
+    out: List[Dict[str, Any]] = []
+    for row in synced or ():
+        for sid in pending_ids.get(str(row.get("tip_id") or ""), []):
+            item = dict(row)
+            item["settlement_id"] = sid
+            out.append(item)
     return out
 
 
@@ -3285,13 +3300,15 @@ def main() -> None:
     if os.getenv("SETTLEMENT_SYNC_FINAL_TIPS", "1") == "1":
         try:
             open_ids = {tip_id(t) for t in tips}
-            stale_ids = [i for i in stale_pending_final_tip_ids(existing) if i not in open_ids]
+            pending_ids = {k: v for k, v in stale_pending_final_tip_ids(existing).items() if k not in open_ids}
+            stale_ids = sorted(pending_ids)
             source_rows = _load_source_tips_by_id(stale_ids) if stale_ids else []
             if source_rows:
                 loaded_days = set(dates)
                 extra_days = sorted({row_date(r) for r in source_rows} - loaded_days)
                 sync_results = list(results) + (load_results(extra_days) if extra_days else [])
                 synced_rows, sync_stats = sync_final_source_tips(source_rows, sync_results, player_stats)
+                synced_rows = rows_for_pending_ids(synced_rows, pending_ids)
                 if synced_rows:
                     sb_upsert("netrattler_settlements", synced_rows, "settlement_id")
                 log(f"Final-Tipp-Sync (tips final, Settlement pending): {len(source_rows)} geprüft · {dict(sync_stats)}")

@@ -28,10 +28,18 @@ def test_missing_evidence_keeps_row():
 
 
 def test_only_pending_tips_rows_are_candidates():
-    existing = [{"tip_id": "a", "status": "pending", "source_table": "tips"},
-                {"tip_id": "b", "status": "win", "source_table": "tips"},
-                {"tip_id": "c", "status": "pending", "source_table": "netrattler_builder_picks"}]
-    assert s.stale_pending_final_tip_ids(existing) == ["a"]
+    existing = [{"tip_id": "a", "settlement_id": "legacy-a", "status": "pending", "source_table": "tips"},
+                {"tip_id": "b", "settlement_id": "sb", "status": "win", "source_table": "tips"},
+                {"tip_id": "c", "settlement_id": "sc", "status": "pending", "source_table": "netrattler_builder_picks"}]
+    assert s.stale_pending_final_tip_ids(existing) == {"a": ["legacy-a"]}
+
+
+def test_sync_updates_the_existing_legacy_row_in_place():
+    synced, _ = s.sync_final_source_tips([_tip("win")], [RES], [])
+    assert synced[0]["settlement_id"] == s.stable_settlement_id(_tip("win"))
+    rows = s.rows_for_pending_ids(synced, {"btts_2026-09-16_61315": ["legacy-id"]})
+    assert [r["settlement_id"] for r in rows] == ["legacy-id"] and rows[0]["status"] == "win"
+    assert s.rows_for_pending_ids(synced, {}) == []
 
 
 def test_roman_division_in_league_is_not_a_reserve_fixture():
