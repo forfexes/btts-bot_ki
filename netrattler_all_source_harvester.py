@@ -36,6 +36,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from io import StringIO
 from typing import Any, Dict, Iterable, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 import requests
 
@@ -125,10 +126,11 @@ def chunks(items: List[Dict[str, Any]], n: int = 250):
 # SUPABASE
 # ─────────────────────────────────────────────────────────────
 
-def sb_headers(prefer: str = "return=minimal") -> Dict[str, str]:
+def sb_headers(prefer: str = "return=minimal", key: Optional[str] = None) -> Dict[str, str]:
+    key = SUPABASE_KEY if key is None else key
     return {
-        "apikey": SUPABASE_KEY,
-        "Authorization": f"Bearer {SUPABASE_KEY}",
+        "apikey": key,
+        "Authorization": f"Bearer {key}",
         "Content-Type": "application/json",
         "Prefer": prefer,
     }
@@ -137,9 +139,28 @@ def sb_headers(prefer: str = "return=minimal") -> Dict[str, str]:
 def sb_insert(table: str, rows: List[Dict[str, Any]], *, on_conflict: Optional[str] = None) -> Tuple[int, int]:
     if not rows:
         return 0, 0
-    if not SUPABASE_URL or not SUPABASE_KEY:
+    route_tables = {x.strip() for x in os.getenv("NETRATTLER_ROUTE_TABLES", "").split(",")}
+    target, key = SUPABASE_URL, SUPABASE_KEY
+    if table in route_tables:
+        target = os.getenv("V2_SUPABASE_URL", "").strip().rstrip("/")
+        key = os.getenv("V2_SUPABASE_SERVICE_KEY", "")
+        try:
+            parsed = urlsplit(target)
+            valid = (parsed.scheme == "https" and parsed.hostname and not parsed.username
+                     and not parsed.password and not parsed.path and not parsed.query
+                     and not parsed.fragment and target != SUPABASE_URL)
+        except ValueError:
+            valid = False
+        if not valid or not key:
+            log(f"Supabase route unavailable — {table}: no main fallback", "WARN")
+            return 0, len(rows)
+    if not target or not key:
         log(f"Supabase ENV fehlt — {table}: {len(rows)} rows nur lokal gezählt", "WARN")
         return 0, len(rows)
+    # The player-match relation has no raw column. The raw source observations
+    # have their own lake path; do not mutate the in-memory originals.
+    if table == "player_match_stats":
+        rows = [{k: v for k, v in row.items() if k != "raw"} for row in rows]
 
     ok = 0
     fail = 0
@@ -147,13 +168,14 @@ def sb_insert(table: str, rows: List[Dict[str, Any]], *, on_conflict: Optional[s
     prefer = "return=minimal"
     if on_conflict:
         params["on_conflict"] = on_conflict
-        prefer = "resolution=merge-duplicates,return=minimal"
+        resolution = "ignore-duplicates" if table == "player_match_stats" else "merge-duplicates"
+        prefer = f"resolution={resolution},return=minimal"
 
     for part in chunks(rows, 200):
         try:
             r = requests.post(
-                f"{SUPABASE_URL}/rest/v1/{table}",
-                headers=sb_headers(prefer),
+                f"{target}/rest/v1/{table}",
+                headers=sb_headers(prefer, key),
                 params=params,
                 data=json.dumps(part, ensure_ascii=False),
                 timeout=30,
@@ -162,10 +184,16 @@ def sb_insert(table: str, rows: List[Dict[str, Any]], *, on_conflict: Optional[s
                 ok += len(part)
             else:
                 fail += len(part)
-                log(f"Supabase {table} HTTP {r.status_code}: {r.text[:240]}", "WARN")
+                try:
+                    body = r.json()
+                    code = body.get("code") if isinstance(body, dict) else None
+                except (ValueError, AttributeError):
+                    code = None
+                code = code if isinstance(code, str) and re.fullmatch(r"[A-Z0-9]{5,12}", code) else "unknown"
+                log(f"Supabase {table} HTTP {r.status_code} ({code})", "WARN")
         except Exception as e:
             fail += len(part)
-            log(f"Supabase {table}: {str(e)[:160]}", "WARN")
+            log(f"Supabase {table}: {type(e).__name__}", "WARN")
     return ok, fail
 
 
@@ -218,14 +246,24 @@ def lake_insert_pg(dsn: str, rows: List[Dict[str, Any]], keep_days: int) -> Tupl
 
 def push_lake(rows: List[Dict[str, Any]]) -> None:
     dsn = os.getenv("DATA_LAKE_DSN", "")
-    if dsn.startswith("postgres"):
+    if dsn:
+        # Do not repair/guess a secret. Reject malformed URIs without logging them.
+        try:
+            parsed = urlsplit(dsn)
+            valid = (parsed.scheme in {"postgres", "postgresql"} and parsed.hostname
+                     and parsed.netloc.count("@") <= 1 and not parsed.fragment)
+        except ValueError:
+            valid = False
+        if not valid:
+            log(f"data_lake archive DSN invalid: {len(rows)} rows not stored", "WARN")
+            return
         try:
             ok, fail = lake_insert_pg(dsn, rows, int(os.getenv("DATA_LAKE_KEEP_DAYS", "0")))
             log(f"data_lake (archive): {ok} ok / {fail} fail")
             return
         except Exception as e:
             # never fall back to main: the main project is at its size limit
-            log(f"data_lake archive write failed, rows dropped: {str(e)[:160]}", "WARN")
+            log(f"data_lake archive write failed ({type(e).__name__}): {len(rows)} rows not stored", "WARN")
             return
     if os.getenv("DATA_LAKE_MAIN_FALLBACK", "0") != "1":
         log(f"data_lake: no archive DSN — {len(rows)} rows not stored (main project protected)", "WARN")
