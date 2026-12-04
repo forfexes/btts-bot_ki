@@ -4,8 +4,7 @@ The master contains only the stadium, the crown and the NETRATTLER AI logo.
 All panels are drawn on top of it in the established neon style. Everything on a
 card is real input: no sample values, no placeholders, no estimated odds.
 Missing crest / photo / odds / probability => ValueError (fail closed, nothing is sent).
-This module never talks to Telegram.  `@prophunter` is NOT drawn into the image
-(owner rule: it belongs to the Telegram text under the tip).
+This module never talks to Telegram. The approved regular card draws `@prophunter` beneath settlement; other master families keep their existing footer.
 """
 from __future__ import annotations
 
@@ -195,7 +194,7 @@ def _ribbon(im, yc, left=(110, 10, 20), right=(10, 40, 120)):
         ImageDraw.Draw(im).polygon(pts, outline=edge, width=3)
 
 
-def _versus(im, home, away, home_img, away_img, yc=450, league=None, kickoff=None, crest=124):
+def _versus(im, home, away, home_img, away_img, yc=450, league=None, kickoff=None, crest=124, separate_kickoff=False):
     """Team ribbon (red | blue) with crests on both ends, names, VS pill, info strip."""
     _ribbon(im, yc)
     d = ImageDraw.Draw(im)
@@ -206,7 +205,12 @@ def _versus(im, home, away, home_img, away_img, yc=450, league=None, kickoff=Non
     _glow(im, (508, yc - 30, 614, yc + 30), GOLD, 18, 235, 3)
     _text(d, (561, yc), "VS", 80, 34, GOLD)
     info = "   |   ".join(x for x in (league, kickoff) if x)
-    if info:
+    if separate_kickoff and kickoff:
+        _glow(im, (170, yc + 66, 952, yc + 114), CYAN, 22, 220, 3)
+        if league:
+            _text(d, (561, yc + 78), league, 725, 18)
+        _text(d, (561, yc + (100 if league else 90)), kickoff, 725, 23, GOLD)
+    elif info:
         _glow(im, (170, yc + 66, 952, yc + 114), CYAN, 22, 220, 3)
         _text(d, (561, yc + 90), info, 740, 26)
 
@@ -256,7 +260,7 @@ def _trio(im, y, odds, prob, h=118, optional_prob=False):
         _text(d, (cx, y + round(h * .68)), value, x1 - x0 - 30, 50 if h >= 110 else 42, col)
 
 
-def _foot(im, y, conf=None, result="OFFEN"):
+def _foot(im, y, conf=None, result="OFFEN", footer="NETRATTLER AI"):
     d = ImageDraw.Draw(im)
     col = {"GEWONNEN": GREEN, "VERLOREN": RED}.get(result, GOLD)
     if conf is None:
@@ -274,7 +278,7 @@ def _foot(im, y, conf=None, result="OFFEN"):
             d.rounded_rectangle((x, y + 24, x + 38, y + 52), radius=8, fill=GOLD if i < c else (80, 84, 92))
         _glow(im, (580, y, 1077, y + 76), GOLD, 22, width=3)
         _text(d, (828, y + 38), f"AUSWERTUNG  {result}", 450, 28, col)
-    _text(d, (561, y + 108), "NETRATTLER AI", 400, 26, CYAN)
+    _text(d, (561, y + 108), footer, 400, 26, CYAN)
 
 
 def _png(im):
@@ -300,7 +304,8 @@ def render_match(spec, home, away, home_img, away_img):
     """btts, over, btts_halftime, over_halftime, match_result, late_goals, corner, var."""
     im = _master()
     _head(im, spec["title"], spec.get("subtitle"))
-    _versus(im, home, away, home_img, away_img, 462, spec.get("league"), spec.get("kickoff"))
+    _versus(im, home, away, home_img, away_img, 462, spec.get("league"), spec.get("kickoff"),
+            separate_kickoff=bool(spec.get("regular_presentation")))
     opt = bool(spec.get("optional_prob"))
     stats = spec.get("stats") or []
     heights = ([150] if stats else []) + ([130] if spec.get("stats2") else []) + [104, 118]
@@ -314,7 +319,8 @@ def render_match(spec, home, away, home_img, away_img):
         k += 1
     _tip(im, ys[k], spec["tip"])
     _trio(im, ys[k + 1], spec["odds"], spec["prob"], optional_prob=opt)
-    _foot(im, 1196, spec.get("conf"), spec.get("result", "OFFEN"))
+    _foot(im, 1196, spec.get("conf"), spec.get("result", "OFFEN"),
+          footer="@prophunter" if spec.get("regular_presentation") else "NETRATTLER AI")
     return _png(im)
 
 

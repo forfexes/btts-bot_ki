@@ -70,3 +70,23 @@ def test_strict_actual_master_adapter_and_settlement(market,monkeypatch):
         closed=adapter.render([(market,item)],"2026-11-25",crest_provider=_crest_bytes,result={"marks":{"0":"won"},"ft":"2-1"})
     assert gate.verified_regular_payload(raw) and gate.verified_regular_payload(closed)
     assert raw!=closed
+
+@pytest.mark.parametrize("market", sorted(stadium.REGULAR))
+def test_regular_presentation_scope(market, monkeypatch):
+    import netrattler_master_cards as master
+    monkeypatch.setenv("NETRATTLER_BLOCK_OVERPAINTED_MASTERS", "1")
+    item={**_sample(),"selection":"1" if market=="1x2" else "YES",
+          "tip_eligible":True,"settlement_rule_verified":True}
+    with patch.object(master, "_text", wraps=master._text) as labels:
+        adapter.render([(market,item)],"2026-11-25",crest_provider=_crest_bytes,
+                       result={"marks":{"0":"won"},"ft":"2-1"})
+    drawn=[(call.args[1], call.args[2]) for call in labels.call_args_list]
+    if market in {"btts", "over25", "btts_ht", "over15_ht"}:
+        assert ((561, 562), "25.11.2026 · 19:00") in drawn
+        assert ((561, 1304), "@prophunter") in drawn
+        assert ((561, 1234), "AUSWERTUNG  GEWONNEN") in drawn
+    else:
+        assert ((561, 1304), "NETRATTLER AI") in drawn
+
+def test_unverified_naive_time_never_rendered():
+    assert not stadium._verified_time({"commence_time":"2026-11-25T18:00:00"})

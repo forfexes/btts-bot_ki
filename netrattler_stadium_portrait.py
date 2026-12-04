@@ -107,5 +107,6 @@ def render_regular(market, selection, tip, home, away, first, second, price, res
     kick = _verified_time(tip).replace(" Uhr", "")
     spec = dict(title=TITLES[market], tip=selection, odds=price, prob=prob, optional_prob=True,
                 league=str(tip.get("league") or "").strip() or None,
-                kickoff=kick or None, result=state, stats=[])
+                kickoff=kick or None, result=state, stats=[],
+                regular_presentation=(market in {"btts", "over25", "btts_ht", "over15_ht"}))
     return M.render_match(spec, home, away, first, second)
