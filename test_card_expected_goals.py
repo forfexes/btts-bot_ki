@@ -137,3 +137,35 @@ def test_history_reads_routed_v2_but_results_remain_on_main(monkeypatch):
         ("https://main.example.test/rest/v1/match_results", "dummy-main"),
         ("https://v2.example.test/rest/v1/netrattler_match_history", "dummy-v2"),
     ]
+
+
+def test_original_settlement_snapshot_keeps_only_verified_card_evidence(monkeypatch):
+    from types import SimpleNamespace
+    import netrattler_stadium_portrait as stadium
+
+    tip = dict(
+        match="Tottenham Hotspur vs Fulham FC",
+        commence_time="2026-03-05T20:00:00+00:00",
+        card_template_version=stadium.VERSION,
+        h2h_matches=1, h2h_source="verified_history", h2h_btts="1/1", h2h_avg_goals=3,
+        h2h_recent=[
+            dict(date="2026-03-01", home_goals=1, away_goals=2, ignored={"x": 1}),
+            dict(date="2026-03-05", home_goals=1, away_goals=1),
+            dict(date="2026-03-02", home_goals=True, away_goals=0),
+        ],
+        verified_card_form=["WLDWW", "DWWLD"],
+        raw_provider_info={"not_in_snapshot": True},
+    )
+    seen = []
+    monkeypatch.setattr(c, "_sb", lambda: ("https://supabase.example.test/match_cards", {}))
+    monkeypatch.setattr(c.requests, "post", lambda *args, **kwargs: (
+        seen.append(kwargs["json"]) or SimpleNamespace(ok=True)))
+    assert c.save_card("chat", 31, [("1x2", tip)], "2026-03-05")
+    snapshot = seen[0]["entries"][0][1]
+    assert snapshot["h2h_recent"] == [{"date": "2026-03-01", "home_goals": 1, "away_goals": 2}]
+    assert snapshot["verified_card_form"] == ["WLDWW", "DWWLD"]
+    assert snapshot["card_template_version"] == stadium.VERSION
+    assert stadium._verified_h2h(snapshot)["recent"] == [("01.03.26", "1:2")]
+    assert "raw_provider_info" not in snapshot
+    assert c.save_card("chat", 32, [("1x2", {**tip, "h2h_source": "unverified"})], "2026-03-05")
+    assert "h2h_recent" not in seen[1]["entries"][0][1]

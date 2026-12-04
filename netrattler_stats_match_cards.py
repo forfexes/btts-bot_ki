@@ -1166,8 +1166,33 @@ def save_card(chat, message_id, entries, target_date, log=print):
         import json as _json
         rows = []
         for market, tip in entries[:5]:
-            rows.append([market, {k: v for k, v in tip.items()
-                                  if isinstance(v, (str, int, float, bool, type(None)))}])
+            row = {k: v for k, v in tip.items()
+                   if isinstance(v, (str, int, float, bool, type(None)))}
+            if market in {"1x2", "over25"}:
+                # The original card's verified history must survive settlement.
+                # Preserve only its bounded schema, never an arbitrary provider payload.
+                row.pop("h2h_recent", None)
+                row.pop("verified_card_form", None)
+                recent = tip.get("h2h_recent")
+                if _has_verified_h2h(tip) and isinstance(recent, list):
+                    cutoff = _h2h_before(tip, target_date)
+                    clean = []
+                    for item in recent[:3]:
+                        if not isinstance(item, dict):
+                            continue
+                        day = _history_day(item.get("date"))
+                        hg, ag = item.get("home_goals"), item.get("away_goals")
+                        if day and day < cutoff and all(type(g) is int and 0 <= g <= 50 for g in (hg, ag)):
+                            clean.append({"date": day, "home_goals": hg, "away_goals": ag})
+                    if clean:
+                        row["h2h_recent"] = clean
+                form = tip.get("verified_card_form")
+                if isinstance(form, (list, tuple)) and len(form) == 2:
+                    clean_form = [value if isinstance(value, str) and re.fullmatch(r"[WDL]{3,5}", value) else ""
+                                  for value in form]
+                    if any(clean_form):
+                        row["verified_card_form"] = clean_form
+            rows.append([market, row])
         first = entries[0][1]
         body = {
             "chat_id": str(chat), "message_id": int(message_id),
