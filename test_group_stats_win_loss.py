@@ -73,3 +73,12 @@ def test_partial_priced_base_is_labelled():
                {"status": "loss", "odds": None, "group_key": "combo"}], {})
     text = g["_ntr_profit_roi_lines"](g["_ntr_group_stats"]("combo"))
     assert "Basis 1/2" in text and "+1.00" in text
+
+
+def test_format_settlement_never_prints_profit_na_for_any_group():
+    import netrattler_settlement_v16_final as s
+    for group in ("btts", "over25", "builder", "combo"):
+        txt = s.format_settlement({"market_group": group, "result_label": "✅", "profit": None,
+                                   "tip_payload": {"match": "A vs B", "market": "btts"}, "reason": "x"})
+        assert "n/a" not in txt
+        assert "Nicht im ROI" in txt

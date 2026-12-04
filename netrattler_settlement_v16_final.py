@@ -2787,14 +2787,12 @@ def unique_leg_payloads(legs_payload: Any) -> List[Dict[str, Any]]:
 def format_settlement(settlement: Dict[str, Any]) -> str:
     payload = settlement.get("tip_payload") or {}
     profit = settlement.get("profit")
+    # Ohne echte Quote nie "Profit: n/a" (alle Gruppen, nicht nur Builder): zaehlt nur in W/L, nicht im ROI.
     profit_line = (
         f"Profit: {as_float(profit):+.2f}U" if profit is not None
-        else "Profit: n/a (keine echte Gesamtquote, nicht im ROI)"
+        else "<i>Nicht im ROI (keine echte Gesamtquote)</i>"
     )
     legs_payload = unique_leg_payloads(settlement.get("legs_payload"))
-    if settlement.get("market_group") == "builder" and profit is None:
-        # Builder ohne echte Gesamtquote: keine "Profit: n/a"-Zeile (zaehlt nur in W/L, nicht im ROI).
-        profit_line = "<i>Nicht im ROI (keine echte Gesamtquote)</i>"
     if settlement.get("market_group") == "builder" and legs_payload:
         icon = {"win": "✅", "loss": "❌", "void": "➖", "pending": "⏳"}
         rows = []

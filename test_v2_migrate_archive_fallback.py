@@ -27,5 +27,7 @@ def test_candidates_skip_missing_or_non_postgres_secrets():
 def test_pick_archive_skips_full_and_unreachable():
     m = _mod({})
     assert m.pick_archive([("v4", 440), ("v3", None), ("v2", 165)], 425) == "v2"
+    # target full: emptiest archive wins, not the next one that is nearly full itself
+    assert m.pick_archive([("v4", 440), ("v3", 421), ("v2", 165)], 425) == "v2"
     assert m.pick_archive([("v4", 300), ("v2", 165)], 425) == "v4"
     assert m.pick_archive([("v4", 440), ("v2", 430)], 425) is None
