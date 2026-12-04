@@ -65,7 +65,7 @@ def _logos(fixture,provider):
     return home,away
 
 
-def make_live(fixture, metrics, *, crest_provider, preview_only=False):
+def make_live(fixture, metrics, *, crest_provider, preview_only=False, compact=False):
     fields=_fixture(fixture)
     if not isinstance(metrics,dict):raise ValueError('Observed metrics required')
     teamstats=metrics.get('teams') or {}
@@ -92,13 +92,17 @@ def make_live(fixture, metrics, *, crest_provider, preview_only=False):
         if metrics.get('next_probability_verified') is True:
             fields['next_probability']=metrics.get('next_probability')
     home_logo,away_logo=_logos(fixture,crest_provider)
-    return render_card(fields,home_crest=home_logo,away_crest=away_logo,
-                       preview_only=preview_only)
+    original=render_card(fields,home_crest=home_logo,away_crest=away_logo,
+                         preview_only=preview_only)
+    if compact:
+        from netrattler_compact_cards import last_minute
+        return last_minute(fields,home_logo,away_logo)
+    return original
 
 
 def make_settled(fixture, *, final_score, won, crest_provider,
                  next_goal_side=None, next_goal_result=None,
-                 preview_only=False):
+                 preview_only=False, compact=False):
     fields=_fixture(fixture)
     if type(won) is not bool:raise ValueError('Confirmed win/loss required')
     if next_goal_side not in (None,'home','away'):
@@ -153,5 +157,9 @@ def make_settled(fixture, *, final_score, won, crest_provider,
     elif next_goal_result is not None:
         raise ValueError('Next-goal result without an original pick')
     home_logo,away_logo=_logos(fixture,crest_provider)
-    return render_card(fields,home_crest=home_logo,away_crest=away_logo,
-                       preview_only=preview_only)
+    original=render_card(fields,home_crest=home_logo,away_crest=away_logo,
+                         preview_only=preview_only)
+    if compact:
+        from netrattler_compact_cards import last_minute
+        return last_minute(fields,home_logo,away_logo)
+    return original

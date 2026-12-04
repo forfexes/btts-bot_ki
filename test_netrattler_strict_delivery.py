@@ -45,7 +45,7 @@ def _master_png(alter_header=False, blank=False, incomplete=False):
         draw=ImageDraw.Draw(image)
         draw.rectangle((250,450,350,550),fill=(255,0,255))
         if not incomplete:
-            draw.rectangle((250,850,350,950),fill=(255,0,255))
+            draw.rectangle((250,580,350,660),fill=(255,0,255))
     if alter_header:
         ImageDraw.Draw(image).rectangle((0,0,50,50),fill=(255,0,255))
     out=BytesIO()

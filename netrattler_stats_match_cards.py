@@ -1166,8 +1166,33 @@ def save_card(chat, message_id, entries, target_date, log=print):
         import json as _json
         rows = []
         for market, tip in entries[:5]:
-            rows.append([market, {k: v for k, v in tip.items()
-                                  if isinstance(v, (str, int, float, bool, type(None)))}])
+            row = {k: v for k, v in tip.items()
+                   if isinstance(v, (str, int, float, bool, type(None)))}
+            if market in {"1x2", "over25"}:
+                # The original card's verified history must survive settlement.
+                # Preserve only its bounded schema, never an arbitrary provider payload.
+                row.pop("h2h_recent", None)
+                row.pop("verified_card_form", None)
+                recent = tip.get("h2h_recent")
+                if _has_verified_h2h(tip) and isinstance(recent, list):
+                    cutoff = _h2h_before(tip, target_date)
+                    clean = []
+                    for item in recent[:3]:
+                        if not isinstance(item, dict):
+                            continue
+                        day = _history_day(item.get("date"))
+                        hg, ag = item.get("home_goals"), item.get("away_goals")
+                        if day and day < cutoff and all(type(g) is int and 0 <= g <= 50 for g in (hg, ag)):
+                            clean.append({"date": day, "home_goals": hg, "away_goals": ag})
+                    if clean:
+                        row["h2h_recent"] = clean
+                form = tip.get("verified_card_form")
+                if isinstance(form, (list, tuple)) and len(form) == 2:
+                    clean_form = [value if isinstance(value, str) and re.fullmatch(r"[WDL]{3,5}", value) else ""
+                                  for value in form]
+                    if any(clean_form):
+                        row["verified_card_form"] = clean_form
+            rows.append([market, row])
         first = entries[0][1]
         body = {
             "chat_id": str(chat), "message_id": int(message_id),
@@ -1307,7 +1332,7 @@ def update_cards_with_results(token, results, log=print):
     # Do not overwrite historical Telegram media with an opaque re-render.
     strict = os.getenv("NETRATTLER_BLOCK_OVERPAINTED_MASTERS", "1") != "0"
     if strict:
-        from netrattler_stadium_portrait import VERSION, REGULAR, master_ready
+        from netrattler_stadium_portrait import VERSION, LEGACY_VERSION, REGULAR, master_ready
         if not master_ready():
             log("NETRATTLER original photo edit deferred: no exact stadium master")
             return 0
@@ -1355,7 +1380,7 @@ def update_cards_with_results(token, results, log=print):
                     continue
                 if strict:
                     # Never migrate a historical image to this new layout implicitly.
-                    if len(entries)!=1 or entries[0][0] not in REGULAR or entries[0][1].get("card_template_version")!=VERSION:
+                    if len(entries)!=1 or entries[0][0] not in REGULAR or entries[0][1].get("card_template_version") not in {VERSION, LEGACY_VERSION}:
                         continue
                 elif os.getenv("SETTLEMENT_TG_ORIGINAL_EDIT_ONLY", "0") == "1":
                     # Only the BTTS clean, verified owner plate is now
@@ -2435,7 +2460,92 @@ def _load_github_matches(log=print):
         return []
 
 
-def attach_history_context(tips_by_market, log=print):
+# Exact, explicit senior-club aliases only. Never let the fuzzy recent-form
+# lookup select a youth/reserve/women's opponent for the verified H2H block.
+_H2H_ALIASES = {
+    "tottenhamhotspur": "tottenham",
+    "tottenhamhotspurfc": "tottenham",
+    "fulhamfc": "fulham",
+}
+_H2H_SOURCES = {"verified_history", "api_football"}
+
+
+def _history_team_key(team):
+    key = _norm(team)
+    return _H2H_ALIASES.get(key, key)
+
+
+def _history_day(value):
+    from datetime import date
+    text = str(value or "")[:10]
+    try:
+        return date.fromisoformat(text).isoformat() if len(text) == 10 else ""
+    except ValueError:
+        return ""
+
+
+def _h2h_before(tip, target_date=None):
+    from datetime import datetime, timezone
+    days = [_history_day(tip.get(key)) for key in ("_kickoff", "kickoff", "match_date")]
+    days.extend((_history_day(target_date), datetime.now(timezone.utc).date().isoformat()))
+    return min(d for d in days if d)
+
+
+def _has_verified_h2h(tip):
+    return bool(tip.get("h2h_matches") and tip.get("h2h_source") in _H2H_SOURCES)
+
+
+def _store_verified_h2h(tip, rows, home, away, cutoff, source):
+    # Multiple feeds can report the same match; only identical scores agree.
+    # Contradictory scores are omitted, not selected by input ordering.
+    by_fixture = defaultdict(set)
+    for day, h, a, hg, ag in rows:
+        day = _history_day(day)
+        if not day or day >= cutoff or {h, a} != {home, away}:
+            continue
+        if not isinstance(hg, int) or not isinstance(ag, int) or min(hg, ag) < 0:
+            continue
+        by_fixture[(day, h, a)].add((hg, ag))
+    games = []
+    for (day, h, _a), scores in sorted(by_fixture.items(), reverse=True):
+        if len(scores) != 1:
+            continue
+        hg, ag = next(iter(scores))
+        if h != home:
+            hg, ag = ag, hg
+        games.append({"date": day, "home_goals": hg, "away_goals": ag})
+        if len(games) >= 10:
+            break
+    if not games:
+        return False
+    tip.update({
+        "h2h_matches": len(games),
+        "h2h_btts": f"{sum(x['home_goals'] > 0 and x['away_goals'] > 0 for x in games)}/{len(games)}",
+        "h2h_avg_goals": round(sum(x["home_goals"] + x["away_goals"] for x in games) / len(games), 1),
+        "h2h_recent": games[:5],
+        "h2h_source": source,
+    })
+    return True
+
+
+def _exact_card_form(rows, club, cutoff):
+    """Completed exact club rows only; disagreeing feeds never become a form fact."""
+    choices = defaultdict(set)
+    for day, h, a, hg, ag in rows:
+        if day < cutoff:
+            choices[(day, h, a)].add((hg, ag))
+    played=[]
+    for (_, h, _), scores in sorted(choices.items(), reverse=True):
+        if len(scores)==1:
+            hg, ag=next(iter(scores))
+            first, second=(hg,ag) if h==club else (ag,hg)
+            played.append("W" if first>second else "D" if first==second else "L")
+        if len(played)==5:
+            break
+    return "".join(reversed(played)) if len(played)>=3 else ""
+
+
+def attach_history_context(tips_by_market, log=print, target_date=None):
     """Real recent form / goals / BTTS-rate / H2H from stored match results (display-only)."""
     if os.getenv("ENABLE_CARD_HISTORY", "true").lower() not in ("1", "true", "yes", "on"):
         return 0
@@ -2448,32 +2558,33 @@ def attach_history_context(tips_by_market, log=print):
     if not gh_rows:
         gh_rows = _load_history_from_supabase(log)
     else:
-        # Recent seasons and extra leagues (football-data sync) are only in Supabase.
-        seen = {(str(r.get("match_date"))[:10], _norm(r.get("home_team")), _norm(r.get("away_team"))) for r in gh_rows}
         recent = _load_history_from_supabase(log, since=os.getenv("CARD_HISTORY_SUPABASE_SINCE", "2024-07-01"))
-        add = [r for r in recent if (str(r.get("match_date"))[:10], _norm(r.get("home_team")), _norm(r.get("away_team"))) not in seen]
-        STATS["history_supabase_added"] = len(add)
-        gh_rows = gh_rows + add
+        STATS["history_supabase_added"] = len(recent)
+        gh_rows = gh_rows + recent
     rows = list(rows) + gh_rows
     STATS["history_rows"] = len(rows)
-    by_team = defaultdict(list)
+    results = set()
     for r in rows:
         try:
             hs, as_ = int(r["home_score"]), int(r["away_score"])
         except Exception:
             continue
-        hk, ak = _norm(r.get("home_team")), _norm(r.get("away_team"))
-        if not hk or not ak:
+        hk, ak = _history_team_key(r.get("home_team")), _history_team_key(r.get("away_team"))
+        day = _history_day(r.get("match_date"))
+        if not day or not hk or not ak or hk == ak or min(hs, as_) < 0:
             continue
-        by_team[hk].append((r["match_date"], hk, ak, hs, as_))
-        by_team[ak].append((r["match_date"], hk, ak, hs, as_))
-    keys = list(by_team)
+        results.add((day, hk, ak, hs, as_))
+    by_team = defaultdict(list)
+    for match in results:
+        by_team[match[1]].append(match)
+        by_team[match[2]].append(match)
+    keys = sorted(by_team)
 
     import difflib
     _fcache = {}
 
     def find(team):
-        k = _norm(team)
+        k = _history_team_key(team)
         if k in _fcache:
             return _fcache[k]
         res = None
@@ -2490,26 +2601,49 @@ def attach_history_context(tips_by_market, log=print):
         _fcache[k] = res
         return res
 
-    def summary(key, name_key):
-        games = sorted(by_team[key], reverse=True)[:8]
+    def summary(key, cutoff):
+        scores = defaultdict(set)
+        for day, hk, ak, hs, as_ in by_team[key]:
+            if day < cutoff:
+                scores[(day, hk, ak)].add((hs, as_))
+        games = [(hk, *next(iter(pair))) for (_, hk, _), pair in sorted(scores.items(), reverse=True)
+                 if len(pair) == 1][:8]
         res, gf, ga, bt, n = [], 0, 0, 0, 0
-        for _d, hk, ak, hs, as_ in games:
+        for hk, hs, as_ in games:
             mine, opp = (hs, as_) if hk == key else (as_, hs)
             res.append("W" if mine > opp else "D" if mine == opp else "L")
-            gf += mine; ga += opp; bt += 1 if hs > 0 and as_ > 0 else 0; n += 1
+            gf += mine; ga += opp; bt += int(hs > 0 and as_ > 0); n += 1
+        if not n:
+            return {"form": "", "n": 0}
         return {"form": "".join(res[:5][::-1]), "n": n, "gf": gf / n, "ga": ga / n, "bt": 100 * bt / n}
 
     done = 0
     for tips in tips_by_market.values():
         for t in tips or []:
-            if not isinstance(t, dict) or " vs " not in str(t.get("match", "")) or t.get("homeForm"):
+            if not isinstance(t, dict):
                 continue
-            h, a = _teams(t["match"])
+            h, a = _teams(t.get("match"))
+            exact_home, exact_away = _history_team_key(h), _history_team_key(a)
+            if not exact_home or not exact_away or exact_home == exact_away:
+                continue
+            cutoff = _h2h_before(t, target_date)
+            pair_form = [_exact_card_form(by_team.get(key, ()), key, cutoff) for key in (exact_home, exact_away)]
+            if any(pair_form):
+                t["verified_card_form"] = pair_form
+            filled_h2h = False
+            if not _has_verified_h2h(t):
+                filled_h2h = _store_verified_h2h(t, by_team.get(exact_home, ()), exact_home,
+                    exact_away, cutoff, "verified_history")
+            if t.get("homeForm"):
+                done += int(filled_h2h)
+                continue
             hk, ak = find(h), find(a)
             if not hk or not ak:
+                done += int(filled_h2h)
                 continue
-            hs_, as_ = summary(hk, h), summary(ak, a)
+            hs_, as_ = summary(hk, cutoff), summary(ak, cutoff)
             if hs_["n"] < 3 or as_["n"] < 3:
+                done += int(filled_h2h)
                 continue
             t.setdefault("homeForm", hs_["form"]); t.setdefault("awayForm", as_["form"])
             t.setdefault("avg_goals_home", round(hs_["gf"], 2)); t.setdefault("avg_goals_away", round(as_["gf"], 2))
@@ -2518,11 +2652,6 @@ def attach_history_context(tips_by_market, log=print):
             # Erwartete Tore (Modell, KEIN xG): Angriff gegen gegnerische Abwehr aus echter Historie
             t.setdefault("exp_goals_home", round((hs_["gf"] + as_["ga"]) / 2, 2))
             t.setdefault("exp_goals_away", round((as_["gf"] + hs_["ga"]) / 2, 2))
-            h2h = [g for g in by_team[hk] if {g[1], g[2]} == {hk, ak}]
-            if h2h:
-                t.setdefault("h2h_matches", len(h2h))
-                t.setdefault("h2h_btts", f"{sum(1 for g in h2h if g[3] > 0 and g[4] > 0)}/{len(h2h)}")
-                t.setdefault("h2h_avg_goals", round(sum(g[3] + g[4] for g in h2h) / len(h2h), 1))
             done += 1
     STATS["history_ctx"] = done
     return done
@@ -2592,7 +2721,7 @@ def _af_team_id(team, league, keys, state):
     return _AF_TEAM_ID[k]
 
 
-def attach_h2h_api(tips_by_market, log=print):
+def attach_h2h_api(tips_by_market, log=print, target_date=None):
     keys = [k.strip() for k in (os.getenv("API_FOOTBALL_KEYS") or os.getenv("API_FOOTBALL_KEY") or "").split(",") if k.strip()]
     if not keys or os.getenv("ENABLE_CARD_H2H_API", "true").lower() not in ("1", "true", "yes", "on"):
         return 0
@@ -2602,12 +2731,12 @@ def attach_h2h_api(tips_by_market, log=print):
         for t in tips or []:
             if not isinstance(t, dict) or " vs " not in str(t.get("match", "")):
                 continue
-            if t.get("h2h_matches"):
+            if _has_verified_h2h(t):
                 continue
-            mk = _norm(t["match"])
+            cutoff = _h2h_before(t, target_date)
+            mk = (_norm(t["match"]), cutoff)
             if mk in seen:
-                for k, v in (seen[mk] or {}).items():
-                    t.setdefault(k, v)
+                t.update(seen[mk] or {})
                 continue
             if state.get("dead") or state["calls"] >= state["max"] - 2:
                 break
@@ -2619,29 +2748,20 @@ def attach_h2h_api(tips_by_market, log=print):
                 continue
             resp = _af_get("/fixtures/headtohead", {"h2h": f"{hid}-{aid}", "last": 10}, keys, state)
             games = []
-            from datetime import datetime, timezone
-            cutoff = datetime.now(timezone.utc).date().isoformat()
             for m in resp or []:
                 fx = m.get("fixture") or {}
-                if (fx.get("status") or {}).get("short") not in {"FT", "AET", "PEN"} or not fx.get("date") or fx["date"][:10] >= cutoff:
+                if (fx.get("status") or {}).get("short") not in {"FT", "AET", "PEN"}:
                     continue
                 pair = m.get("teams") or {}
-                if {str((pair.get("home") or {}).get("id")),str((pair.get("away") or {}).get("id"))} != {str(hid),str(aid)}:
-                    continue
+                home_id = str((pair.get("home") or {}).get("id"))
+                away_id = str((pair.get("away") or {}).get("id"))
                 g = m.get("goals") or {}
-                if g.get("home") is None or g.get("away") is None:
-                    continue
-                games.append((int(g["home"]), int(g["away"])))
-            if not games:
-                continue
-            seen[mk] = {
-                "h2h_matches": len(games),
-                "h2h_btts": f"{sum(1 for x, y in games if x > 0 and y > 0)}/{len(games)}",
-                "h2h_avg_goals": round(sum(x + y for x, y in games) / len(games), 1),
-            }
-            for k, v in seen[mk].items():
-                t.setdefault(k, v)
-            done += 1
+                games.append((fx.get("date"), home_id, away_id, g.get("home"), g.get("away")))
+            verified = {}
+            if _store_verified_h2h(verified, games, str(hid), str(aid), cutoff, "api_football"):
+                seen[mk] = verified
+                t.update(verified)
+                done += 1
     STATS["h2h_api_matches"] = done
     STATS["h2h_api_calls"] = state["calls"]
     return done
