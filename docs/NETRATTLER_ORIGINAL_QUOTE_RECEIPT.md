@@ -1,0 +1,6 @@
+# Native original quote receipt (QA)
+Covered: native Pinnacle period-0 moneyline 1X2 and Over 2.5. Requires exact provider fixture ID on the native fixture and quote response, explicit kickoff, observer UTC capture time, verified selection/line, and the exact published price and book after arbitration. Legacy fuzzy-retrieved or recovered quotes, BTTS specials, alternate books, ambiguous quotes and post-kickoff offers stay ineligible for the strict benchmark. The patch does not add bank or wagering operations.
+
+The original receipt persists as `tips.learning_features.original_opening_quote` and is carried through settlement's original `tip_payload`. No schema change; legacy tips are not reconstructed. Provider is `pinnacle`, fixture_id is the raw Pinnacle event identity and must not be matched to another namespace by team name. `observed_at` is when the response was read, not a bookmaker posting timestamp. `selected_at` must be prematch and denotes the final reported selection. The receipt alone does not prove an exact closing quote, same-namespace result, or model lift.
+
+Run `python -m unittest -v test_netrattler_original_quote_receipt` in the repo root. Tests mock the saving endpoint and do not post to Telegram or write to a data service.

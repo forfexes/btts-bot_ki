@@ -17099,7 +17099,7 @@ def save_to_supabase(tip):
             "result_home", "result_away",
             "result_ht_home", "result_ht_away",
             "settled_at", "message_text",
-            "group_key", "pick_type", "source",
+            "group_key", "pick_type", "source", "learning_features",
             "builder_id", "builder_total_legs", "builder_legs", "builder_won_legs",
             "profit_units", "actual_value", "player_name", "player_team",
             "prop_market", "prop_line", "prop_side",
@@ -18066,6 +18066,7 @@ def send_top_tips(tips_by_market, target_date):
             if best_bookie and best_odds:
                 msg += f"\n🏆 Empfehlung: <b>{best_bookie}</b> · Quote {best_odds}"
 
+            _opening_selection_time = datetime.now(timezone.utc).isoformat()
             if env("NETRATTLER_ORIGINAL_ONLY", "0") == "1":
                 from netrattler_strict_delivery import send_regular
                 import netrattler_stats_match_cards as _cards
@@ -18201,6 +18202,8 @@ def send_top_tips(tips_by_market, target_date):
 
             # FAST: Duplikate wurden vor dem Telegram-Senden bereits über den Tagescache geprüft.
             # Kein zusätzlicher Supabase-GET pro Tipp mehr.
+            from netrattler_original_quote_receipt import attach_persisted_receipt
+            attach_persisted_receipt(tip_data, r, _opening_selection_time)
             save_result = save_to_supabase(tip_data)
             if NETRATTLER_PRO:
                 try:
@@ -25386,7 +25389,9 @@ def fetch_pinnacle_match_odds(match_id: int) -> Optional[Dict]:
             return None
 
         markets = r.json()
-        result = {"match_id": match_id}
+        from netrattler_original_quote_receipt import native_prices
+        result = {"match_id": match_id, "_native_prematch_quotes":
+                  native_prices(markets, match_id, datetime.now(timezone.utc).isoformat())}
 
         for market in markets:
             mtype = market.get("type", "")
@@ -25638,8 +25643,13 @@ def get_bet365_quote_any_source(tip: Dict, odds_data: Optional[List] = None) -> 
         pin_market = market
         if market == "1x2":
             pin_market = {"1": "home_win", "x": "draw", "2": "away_win"}.get(selection.lower(), "")
-        quote = get_pinnacle_quote_for_market(home, away, pin_market) if pin_market else None
-        _offer(quote, "pinnacle")
+        from netrattler_original_quote_receipt import EXACT_SOURCE, eligible_offer
+        direct = eligible_offer(tip, market, selection)
+        if direct is not None:
+            _offer(direct, EXACT_SOURCE)
+        else:
+            quote = get_pinnacle_quote_for_market(home, away, pin_market) if pin_market else None
+            _offer(quote, "pinnacle")
     except Exception:
         pass
 
@@ -27431,7 +27441,9 @@ def main():
                     # fehlen. Dann direkt diese ID nutzen statt erneut per Namen
                     # im unvollständigen Primary-Feed zu suchen.
                     _recovered_pin_id = pm.get("_pinnacle_id")
-                    if _recovered_pin_id:
+                    if pm.get("source") != "oddspapi_recovery" and pm.get("match_id"):
+                        ro = fetch_pinnacle_match_odds(pm["match_id"])
+                    elif _recovered_pin_id:
                         ro = fetch_pinnacle_match_odds(_recovered_pin_id)
                         if ro:
                             ro["_recovery_source"] = "oddspapi:pinnacleId"
@@ -27591,6 +27603,10 @@ def main():
                         "reasoning": f"Markt-Analyse | {league_name}",
                         "_no_real_odds": not bool(ro), "_source": "pinnacle", "_kickoff": _ko_sort,
                     }
+                    from netrattler_original_quote_receipt import opening_receipt
+                    receipt = opening_receipt(pm, ro, "over25", "YES", datetime.now(timezone.utc).isoformat())
+                    if receipt is not None:
+                        tip_over25["_original_pinnacle_quote"] = receipt
                     enrich_pinnacle_tip(tip_over25, home, away, league_name)
                     tips_by_market["over25"].append(tip_over25)
                     pinnacle_tips_count += 1
@@ -27828,6 +27844,10 @@ def main():
                             "p_home": round(_norm_1x2[0], 1), "p_draw": round(_norm_1x2[1], 1),
                             "p_away": round(_norm_1x2[2], 1),
                         }
+                        from netrattler_original_quote_receipt import opening_receipt
+                        receipt = opening_receipt(pm, ro, "1x2", sel, datetime.now(timezone.utc).isoformat())
+                        if receipt is not None:
+                            tip_1x2["_original_pinnacle_quote"] = receipt
                         enrich_pinnacle_tip(tip_1x2, home, away, league_name)
                         tips_by_market["1x2"].append(tip_1x2)
                         pinnacle_tips_count += 1
