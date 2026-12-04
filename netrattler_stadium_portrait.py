@@ -154,5 +154,6 @@ def render_regular(market, selection, tip, home, away, first, second, price, res
                 league=str(tip.get("league") or "").strip() or None,
                 kickoff=kick or None, result=state, final_score=final_score, stats=[],
                 h2h=_verified_h2h(tip) if market == "1x2" else None,
-                crest_contrast=market == "1x2")
+                crest_contrast=market == "1x2",
+                footer_text="@prophunter" if market == "1x2" else "NETRATTLER AI")
     return M.render_match(spec, home, away, first, second)

@@ -4,8 +4,8 @@ The master contains only the stadium, the crown and the NETRATTLER AI logo.
 All panels are drawn on top of it in the established neon style. Everything on a
 card is real input: no sample values, no placeholders, no estimated odds.
 Missing crest / photo / odds / probability => ValueError (fail closed, nothing is sent).
-This module never talks to Telegram.  `@prophunter` is NOT drawn into the image
-(owner rule: it belongs to the Telegram text under the tip).
+This module never talks to Telegram. The approved 1X2 footer may pass its
+handle explicitly; other card families retain their existing footer label.
 """
 from __future__ import annotations
 
@@ -283,7 +283,7 @@ def _trio(im, y, odds, prob, h=118, optional_prob=False):
         _text(d, (cx, y + round(h * .68)), value, x1 - x0 - 30, 50 if h >= 110 else 42, col)
 
 
-def _foot(im, y, conf=None, result="OFFEN", score=None):
+def _foot(im, y, conf=None, result="OFFEN", score=None, footer_text="NETRATTLER AI"):
     d = ImageDraw.Draw(im)
     col = {"GEWONNEN": GREEN, "VERLOREN": RED}.get(result, GOLD)
     label = f"AUSWERTUNG  {result}" + (f" · {score}" if score else "")
@@ -302,7 +302,7 @@ def _foot(im, y, conf=None, result="OFFEN", score=None):
             d.rounded_rectangle((x, y + 24, x + 38, y + 52), radius=8, fill=GOLD if i < c else (80, 84, 92))
         _glow(im, (580, y, 1077, y + 76), GOLD, 22, width=3)
         _text(d, (828, y + 38), label, 450, 28, col)
-    _text(d, (561, y + 108), "NETRATTLER AI", 400, 26, CYAN)
+    _text(d, (561, y + 108), footer_text, 400, 26, CYAN)
 
 
 def _png(im):
@@ -347,7 +347,8 @@ def render_match(spec, home, away, home_img, away_img):
         k += 1
     _tip(im, ys[k], spec["tip"])
     _trio(im, ys[k + 1], spec["odds"], spec["prob"], optional_prob=opt)
-    _foot(im, 1196, spec.get("conf"), spec.get("result", "OFFEN"), spec.get("final_score"))
+    _foot(im, 1196, spec.get("conf"), spec.get("result", "OFFEN"), spec.get("final_score"),
+          spec.get("footer_text", "NETRATTLER AI"))
     return _png(im)
 
 

@@ -93,6 +93,7 @@ def test_1x2_displays_only_verified_direct_meetings(monkeypatch):
                                                     {"marks": {"0": "lost"}, "ft": "1-1"})
     assert verified_regular_payload(render("1x2"))
     assert "AUSWERTUNG  VERLOREN · 1:1" in printed
+    assert printed[-1] == "@prophunter" and "NETRATTLER AI" not in printed
     assert "1 · HEIMSIEG" in printed and "DIREKTER VERGLEICH · H2H" in printed
     assert "01.03.26   1:2" in printed and all("9:9" not in text for text in printed)
     assert any("3 Spiele" in p and "BTTS 2/3" in p for p in printed)
@@ -102,3 +103,4 @@ def test_1x2_displays_only_verified_direct_meetings(monkeypatch):
         printed.clear()
         assert verified_regular_payload(render(market))
         assert not any("VERGLEICH" in text for text in printed)
+        assert printed[-1] == ("@prophunter" if market == "1x2" else "NETRATTLER AI")
