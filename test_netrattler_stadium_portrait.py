@@ -70,3 +70,35 @@ def test_strict_actual_master_adapter_and_settlement(market,monkeypatch):
         closed=adapter.render([(market,item)],"2026-11-25",crest_provider=_crest_bytes,result={"marks":{"0":"won"},"ft":"2-1"})
     assert gate.verified_regular_payload(raw) and gate.verified_regular_payload(closed)
     assert raw!=closed
+
+
+def test_1x2_displays_only_verified_direct_meetings(monkeypatch):
+    import netrattler_master_cards as master
+    from netrattler_strict_delivery import verified_regular_payload
+
+    printed = []
+    real_text = master._text
+
+    def collect(draw, xy, value, *args, **kwargs):
+        printed.append(value)
+        return real_text(draw, xy, value, *args, **kwargs)
+
+    monkeypatch.setattr(master, "_text", collect)
+    tip = dict(_sample(), h2h_source="verified_history", h2h_matches=3,
+               h2h_btts="2/3", h2h_avg_goals=2.7,
+               h2h_recent=[{"date": "2026-03-01", "home_goals": 1, "away_goals": 2},
+                           {"date": "2026-11-25", "home_goals": 9, "away_goals": 9}])
+    render = lambda market: stadium.render_regular(market, "1", tip, "QA HOME", "QA AWAY",
+                                                    fixture_crest(), fixture_crest(), 1.82,
+                                                    {"marks": {"0": "lost"}, "ft": "1-1"})
+    assert verified_regular_payload(render("1x2"))
+    assert "AUSWERTUNG  VERLOREN · 1:1" in printed
+    assert "1 · HEIMSIEG" in printed and "DIREKTER VERGLEICH · H2H" in printed
+    assert "01.03.26   1:2" in printed and all("9:9" not in text for text in printed)
+    assert any("3 Spiele" in p and "BTTS 2/3" in p for p in printed)
+    for market, change in [("btts", {}), ("1x2", {"h2h_btts": "8/3"}),
+                           ("1x2", {"h2h_source": "model"})]:
+        tip.update(dict(h2h_source="verified_history", h2h_btts="2/3") | change)
+        printed.clear()
+        assert verified_regular_payload(render(market))
+        assert not any("VERGLEICH" in text for text in printed)

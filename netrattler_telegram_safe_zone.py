@@ -2,8 +2,8 @@
 
 The client overlays message time/edited-status at the photo's bottom right.
 Do not repaint the owner's supplied stadium, crests, caption or settlement.
-Instead append a bottom metadata-only area composed of the last actual image
-scanline. Existing original pixels are untouched.
+Instead append a separate dark metadata-only area. Existing original pixels
+are untouched; the stadium is never stretched into this area.
 """
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from io import BytesIO
 from PIL import Image, ImageChops
 
 PNG = b"\x89PNG\r\n\x1a\n"
+METADATA_COLOR = (4, 13, 24)
 
 
 def telegram_safe_margin_height(height: int) -> int:
@@ -31,14 +32,9 @@ def append_safe_margin(png: bytes) -> bytes:
         original = source.convert("RGB")
     width, height = original.size
     margin = telegram_safe_margin_height(height)
-    # No text, player or old example is covered or duplicated. The added area
-    # is exactly the source's text-free bottom scanline, continued vertically.
-    strip = original.crop((0, height - 1, width, height)).resize(
-        (width, margin), Image.Resampling.NEAREST
-    )
-    output = Image.new("RGB", (width, height + margin))
+    # Telegram metadata never overlays the original; no source pixel is stretched.
+    output = Image.new("RGB", (width, height + margin), METADATA_COLOR)
     output.paste(original, (0, 0))
-    output.paste(strip, (0, height))
     buf = BytesIO()
     output.save(buf, "PNG", optimize=True)
     return buf.getvalue()
@@ -53,8 +49,6 @@ def assert_safe_margin(original: bytes, padded: bytes):
         raise AssertionError("Telegram photo margin dimensions differ")
     if ImageChops.difference(a, b.crop((0, 0, w, h))).getbbox():
         raise AssertionError("Source original pixels were changed/overpainted")
-    expected = a.crop((0, h - 1, w, h)).resize(
-        (w, b.height - h), Image.Resampling.NEAREST
-    )
+    expected = Image.new("RGB", (w, b.height - h), METADATA_COLOR)
     if ImageChops.difference(expected, b.crop((0, h, w, b.height))).getbbox():
         raise AssertionError("Telegram metadata area contains unwanted content")
