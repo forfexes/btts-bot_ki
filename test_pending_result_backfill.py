@@ -83,6 +83,13 @@ class QuotaTests(unittest.TestCase):
 
 
 class DeepWindowAndEspnTests(unittest.TestCase):
+    def test_rotation_slot_advances_between_runs_on_the_same_day(self):
+        from datetime import datetime, timezone
+        days = [f"2026-09-{d:02d}" for d in range(1, 31)]
+        a = m.rotation_slot(datetime(2026, 12, 4, 11, 32, tzinfo=timezone.utc))
+        b = m.rotation_slot(datetime(2026, 12, 4, 13, 20, tzinfo=timezone.utc))
+        self.assertNotEqual(m.rotate_days(days, 20, a), m.rotate_days(days, 20, b))
+
     def test_rotate_days_covers_all_without_starvation(self):
         days = [f"2026-09-{d:02d}" for d in range(1, 14)]
         seen = set()

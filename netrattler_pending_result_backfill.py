@@ -218,6 +218,12 @@ def select_rows(rows: List[Dict[str, Any]], wanted: List[Tuple[str, str, bool]])
     return out
 
 
+def rotation_slot(now: Optional[datetime] = None) -> int:
+    """Rotation counter that advances every hour (each settlement run gets a new slice)."""
+    now = now or datetime.now(timezone.utc)
+    return now.date().toordinal() * 24 + now.hour
+
+
 def rotate_days(days: List[str], limit: int, ordinal: int) -> List[str]:
     """Deterministic rotating slice so unresolvable days cannot starve others."""
     days = sorted(set(days))
@@ -282,8 +288,10 @@ def run() -> Dict[str, int]:
         print(f"WARN pending backfill uebersprungen (Supabase-Quota): {exc}")
         stats["quota_throttled"] = str(exc)
         return stats
+    # Hourly slot, not the calendar day: settlement runs 2-4x per day and a daily
+    # ordinal re-scanned the same 20 days in every run (2026-12-04: 3x identical).
     deep_pick = rotate_days([d for d in deep_by_day if d not in by_day], DEEP_MAX_DAYS,
-                            datetime.now(timezone.utc).date().toordinal())
+                            rotation_slot())
     for d in deep_pick:
         by_day[d] = deep_by_day[d]
     for d in set(deep_by_day) & set(by_day):
