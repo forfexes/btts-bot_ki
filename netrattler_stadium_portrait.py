@@ -3,19 +3,21 @@
 No screenshot patches, replacement master, external calls or Telegram access.
 The file must be uploaded verbatim to the pinned repository path.
 """
-from datetime import datetime
+from datetime import date, datetime
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from zoneinfo import ZoneInfo
 import math
+import re
 
 from PIL import Image, ImageDraw, ImageFont, ImageChops
 
 MASTER = Path(__file__).resolve().parent / "assets/premium_master/netrattler_master_background_20261127.png"
 DIGEST = "b240ae8aafd192a2ee4bd39c30add32e6bcccd7aa2110ea9bfb7e42d488cae3b"
 DIMENSIONS = (1122, 1402)
-VERSION = "master-background-20261127"
+VERSION = "compact-stadium-20261204"
+LEGACY_VERSION = "master-background-20261127"
 REGULAR = frozenset({"btts", "over25", "btts_ht", "over15_ht", "1x2", "var"})
 TITLES = {"btts":"BTTS", "over25":"OVER 2.5", "btts_ht":"BTTS · 1. HALBZEIT",
           "over15_ht":"OVER 1.5 · 1. HALBZEIT", "1x2":"1X2", "var":"VAR"}
@@ -86,6 +88,44 @@ def _verified_time(tip):
     except (ValueError,TypeError,OverflowError):
         return ""
 
+
+def _verified_h2h(tip):
+    """Display-only: never turn model inputs into purported match evidence."""
+    if tip.get("h2h_source") not in {"verified_history", "api_football"}:
+        return None
+    n = tip.get("h2h_matches")
+    raw_btts = tip.get("h2h_btts")
+    if type(n) is not int or n < 1 or not isinstance(raw_btts, str):
+        return None
+    btts = re.fullmatch(r"(\d+)/(\d+)", raw_btts)
+    if not btts or int(btts[2]) != n or int(btts[1]) > n:
+        return None
+    try:
+        average = float(tip.get("h2h_avg_goals"))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not 0 <= average <= 50:
+        return None
+    recent = []
+    cutoff = _verified_time(tip)[:10]
+    try:
+        cutoff = datetime.strptime(cutoff, "%d.%m.%Y").date() if cutoff else None
+    except ValueError:
+        cutoff = None
+    for item in (tip.get("h2h_recent") or [])[:3] if isinstance(tip.get("h2h_recent"), list) else []:
+        if not isinstance(item, dict):
+            continue
+        try:
+            played = date.fromisoformat(item.get("date", ""))
+        except (TypeError, ValueError):
+            continue
+        hg, ag = item.get("home_goals"), item.get("away_goals")
+        if cutoff is None or played >= cutoff or any(type(g) is not int or not 0 <= g <= 50 for g in (hg, ag)):
+            continue
+        recent.append((played.strftime("%d.%m.%y"), f"{hg}:{ag}"))
+    return {"count": n, "btts": raw_btts, "goals": f"{average:.1f}", "recent": recent}
+
+
 def render_regular(market, selection, tip, home, away, first, second, price, result=None):
     """Regular single-market card on the pinned master background."""
     if market not in REGULAR:
@@ -94,7 +134,7 @@ def render_regular(market, selection, tip, home, away, first, second, price, res
     if not math.isfinite(price) or not 1 < price < 100:
         raise ValueError("Invalid observed single price")
     load_master()  # pinned digest check
-    import netrattler_master_cards as M
+    from netrattler_compact_cards import regular
     prob = tip.get("probability")
     if prob is not None and prob != "":
         from netrattler_btts_owner_original import _percent
@@ -105,7 +145,22 @@ def render_regular(market, selection, tip, home, away, first, second, price, res
     state = {"win": "GEWONNEN", "won": "GEWONNEN", "loss": "VERLOREN", "lost": "VERLOREN",
              "void": "VOID", "push": "PUSH"}.get(str(marks.get("0") or "").lower(), "OFFEN")
     kick = _verified_time(tip).replace(" Uhr", "")
+    final_score = None
+    if market == "1x2":
+        ft = re.fullmatch(r"(\d{1,2})\s*[-:–]\s*(\d{1,2})", str((result or {}).get("ft") or "").strip())
+        if ft and state in {"GEWONNEN", "VERLOREN"}:
+            final_score = f"{int(ft[1])}:{int(ft[2])}"
+        selection = {"1": "1 · HEIMSIEG", "X": "X · UNENTSCHIEDEN", "2": "2 · AUSWÄRTSSIEG"}.get(str(selection).strip().upper(), selection)
     spec = dict(title=TITLES[market], tip=selection, odds=price, prob=prob, optional_prob=True,
                 league=str(tip.get("league") or "").strip() or None,
-                kickoff=kick or None, result=state, stats=[])
-    return M.render_match(spec, home, away, first, second)
+                kickoff=kick or None, result=state, final_score=final_score, stats=[],
+                h2h=_verified_h2h(tip) if market in {"1x2","over25"} else None,
+                form=tuple(tip.get("verified_card_form") or ()) if market in {"1x2","over25"} else (),
+                crest_contrast=market == "1x2",
+                footer_text="@prophunter" if market == "1x2" else "NETRATTLER AI")
+    if result and tip.get("card_template_version")==LEGACY_VERSION:
+        from netrattler_master_cards import render_match
+        if market!="1x2":
+            spec.update(h2h=None,crest_contrast=False)
+        return render_match(spec,home,away,first,second)
+    return regular(market, spec, home, away, first, second)

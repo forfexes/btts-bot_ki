@@ -39,7 +39,7 @@ def verified_regular_payload(payload):
         # A blank owner master is not a rendered tip. Both the matchup area
         # and the selection/price area must contain actual data overlays.
         for box in ((40, 400, DIMENSIONS[0]-40, 520),
-                    (40, 900, DIMENSIONS[0]-40, 1170)):
+                    (70, 558, DIMENSIONS[0]-70, 686)):
             if ImageChops.difference(master.crop(box), image.crop(box)).getbbox() is None:
                 return False
         return True

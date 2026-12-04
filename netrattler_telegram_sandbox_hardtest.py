@@ -51,7 +51,7 @@ except OSError:
 
 def preview(name,original_bytes,source,approval_status):
     # Only a parsed real PNG is accepted. Both original input and the appended
-    # scanline-only metadata gutter are compared pixel-exact offline.
+    # separate metadata gutter are compared pixel-exact offline.
     padded=append_safe_margin(original_bytes)
     assert_safe_margin(original_bytes,padded)
     with Image.open(io.BytesIO(original_bytes)) as im:

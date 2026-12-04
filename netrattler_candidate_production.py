@@ -32,7 +32,8 @@ PINNED_GENERATORS={
     "netrattler_clean_master_builder.py":"5dc713ebc074aea67d6210bc151d192549fbb158",
     "netrattler_five_owner_reference_qa.py":"b7a1426499d08615675c0ddb4421c1a5a356325f",
 }
-VERSION="owner-derived-nine-v1"
+VERSION="owner-compact-nine-v2"
+LEGACY_VERSION="owner-derived-nine-v1"
 
 def require_release(family):
     from netrattler_clean_master_builder import SOURCE_MAP
@@ -115,6 +116,27 @@ def validate_release_and_data(family,record,*,now=None,settlement=None):
 
 def render(family,record,*,now=None,settlement=None):
     now=_stamp(now or datetime.now(timezone.utc))
+    from netrattler_compact_cards import candidate
+    from netrattler_five_owner_dynamic_qa import _ticket, _single, _open_source
+    from netrattler_clean_card_renderer import _master_production
+    validate_release_and_data(family,record,now=now,settlement=settlement)
+    if family in MULTI:
+        # Keep original-leg/time checks and real individual quote product; no
+        # claimed bookmaker total or use of the graphics to validate a tip.
+        return candidate(family,record,now,settlement,ticket=_ticket(family,record,now))
+    if family in FIVE:
+        # Validate specialist timing, original asset/data, source evidence and
+        # market through the old contract without reusing its rendered canvas.
+        base,meta=_open_source(family)
+        _single(family,base,meta,record,now,production=True)
+    else:
+        # Retain exact live timing/score and statistic provenance checks.
+        _master_production(family,record,now,settlement)
+    return candidate(family,record,now,settlement)
+
+
+def _render_legacy(family,record,*,now=None,settlement=None):
+    now=_stamp(now or datetime.now(timezone.utc))
     from netrattler_five_owner_dynamic_qa import render_owner_reference_qa
     from netrattler_clean_card_renderer import render_qa_card,render_cross_mix_qa
     from netrattler_clean_master_builder import render_clean_master
@@ -174,7 +196,7 @@ def edit(cards,token,state,record,settlement,*,log=print):
     Caller must load state from the durable reservation and supply independently
     verified grades; photos must still resolve to the exact saved pixel hashes.
     """
-    if (not isinstance(state,Mapping) or state.get("version")!=VERSION
+    if (not isinstance(state,Mapping) or state.get("version") not in {VERSION,LEGACY_VERSION}
             or type(state.get("message_id")) is not int or state["message_id"]<=0
             or not str(state.get("chat_id") or "") or not token
             or settlement is None):
@@ -182,7 +204,9 @@ def edit(cards,token,state,record,settlement,*,log=print):
     family=state.get("family")
     clock=_stamp(state.get("rendered_at"))
     expected=snapshot(family,record,clock,state["chat_id"])
+    expected["version"]=state["version"]
     if any(state.get(k)!=v for k,v in expected.items()):
         raise ValueError("Original source/asset snapshot differs; settlement deferred")
-    payload=render(family,record,now=clock,settlement=settlement)
+    renderer=_render_legacy if state["version"]==LEGACY_VERSION else render
+    payload=renderer(family,record,now=clock,settlement=settlement)
     return cards._edit_photo(token,state["chat_id"],state["message_id"],payload,log)

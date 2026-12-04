@@ -4,8 +4,8 @@ The master contains only the stadium, the crown and the NETRATTLER AI logo.
 All panels are drawn on top of it in the established neon style. Everything on a
 card is real input: no sample values, no placeholders, no estimated odds.
 Missing crest / photo / odds / probability => ValueError (fail closed, nothing is sent).
-This module never talks to Telegram.  `@prophunter` is NOT drawn into the image
-(owner rule: it belongs to the Telegram text under the tip).
+This module never talks to Telegram. The approved 1X2 footer may pass its
+handle explicitly; other card families retain their existing footer label.
 """
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import io
 from functools import lru_cache
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 MASTER = Path(__file__).resolve().parent / "assets" / "netrattler_master_background.png"
 W, H = 1122, 1402
@@ -134,7 +134,7 @@ def _image(value, name):
     raise ValueError(f"Real {name} missing: no placeholders allowed")
 
 
-def _crest(im, img, center, size):
+def _crest(im, img, center, size, *, contrast=False):
     crest = _image(img, "team crest")
     if crest.getchannel("A").getextrema()[0] >= 250:
         w, h = crest.size
@@ -151,7 +151,18 @@ def _crest(im, img, center, size):
     if f > 4:
         raise ValueError("Team crest resolution too low")
     crest = crest.resize((max(1, round(crest.width * f)), max(1, round(crest.height * f))), Image.Resampling.LANCZOS)
-    im.alpha_composite(crest, (round(center[0] - crest.width / 2), round(center[1] - crest.height / 2)))
+    pos = (round(center[0] - crest.width / 2), round(center[1] - crest.height / 2))
+    if contrast:
+        # A thin crest-shaped outline separates dark art from the stadium.
+        # Keep the original crest pixels; no circle, backing tile or silhouette.
+        pad = 4
+        alpha = Image.new("L", (crest.width + 2 * pad, crest.height + 2 * pad))
+        alpha.paste(crest.getchannel("A"), (pad, pad))
+        rim = ImageChops.subtract(alpha.filter(ImageFilter.MaxFilter(7)), alpha)
+        ink = Image.new("RGBA", alpha.size, (227, 240, 255, 0))
+        ink.putalpha(rim.point(lambda v: round(v * .82)))
+        im.alpha_composite(ink, (pos[0] - pad, pos[1] - pad))
+    im.alpha_composite(crest, pos)
 
 
 def _photo(im, img, center, diameter, ring=GOLD):
@@ -195,12 +206,12 @@ def _ribbon(im, yc, left=(110, 10, 20), right=(10, 40, 120)):
         ImageDraw.Draw(im).polygon(pts, outline=edge, width=3)
 
 
-def _versus(im, home, away, home_img, away_img, yc=450, league=None, kickoff=None, crest=124):
+def _versus(im, home, away, home_img, away_img, yc=450, league=None, kickoff=None, crest=124, *, contrast_crests=False):
     """Team ribbon (red | blue) with crests on both ends, names, VS pill, info strip."""
     _ribbon(im, yc)
     d = ImageDraw.Draw(im)
-    _crest(im, home_img, (118, yc), crest)
-    _crest(im, away_img, (1004, yc), crest)
+    _crest(im, home_img, (118, yc), crest, contrast=contrast_crests)
+    _crest(im, away_img, (1004, yc), crest, contrast=contrast_crests)
     _text(d, (355, yc), home.upper(), 300, 34)
     _text(d, (767, yc), away.upper(), 300, 34)
     _glow(im, (508, yc - 30, 614, yc + 30), GOLD, 18, 235, 3)
@@ -224,6 +235,22 @@ def _cells(im, y, cells, h=132):
         _text(d, (cx, y + 88), value, int(step) - 26, 46, GOLD)
         if i:
             d.line((int(45 + step * i), y + 18, int(45 + step * i), y + h - 18), fill=CYAN, width=2)
+
+
+
+def _h2h(im, y, context, h=136):
+    """One compact block for verified previous meetings, in card team order."""
+    _glow(im, (45, y, 1077, y + h), CYAN, 22, 234, 2, glow=7)
+    d = ImageDraw.Draw(im)
+    _text(d, (561, y + 23), "DIREKTER VERGLEICH · H2H", 970, 23, CYAN)
+    recent = context.get("recent") or []
+    if recent:
+        for i, (day, score) in enumerate(recent):
+            x = round(45 + 1032 * (i + .5) / len(recent))
+            _text(d, (x, y + 73), f"{day}   {score}", 1032 // len(recent) - 28, 27, WHITE)
+    count = context["count"]
+    summary = f"{count} {'Spiel' if count == 1 else 'Spiele'}  ·  BTTS {context['btts']}  ·  Ø {context['goals']} Tore"
+    _text(d, (561, y + (111 if recent else 87)), summary, 978, 22, GOLD)
 
 
 def _tip(im, y, tip, h=104):
@@ -256,13 +283,14 @@ def _trio(im, y, odds, prob, h=118, optional_prob=False):
         _text(d, (cx, y + round(h * .68)), value, x1 - x0 - 30, 50 if h >= 110 else 42, col)
 
 
-def _foot(im, y, conf=None, result="OFFEN"):
+def _foot(im, y, conf=None, result="OFFEN", score=None, footer_text="NETRATTLER AI"):
     d = ImageDraw.Draw(im)
     col = {"GEWONNEN": GREEN, "VERLOREN": RED}.get(result, GOLD)
+    label = f"AUSWERTUNG  {result}" + (f" · {score}" if score else "")
     if conf is None:
         # No observed confidence: never print a dash, centre the result instead.
         _glow(im, (230, y, 892, y + 76), GOLD, 22, width=3)
-        _text(d, (561, y + 38), f"AUSWERTUNG  {result}", 600, 30, col)
+        _text(d, (561, y + 38), label, 600, 30, col)
     else:
         c = int(conf)
         if not 1 <= c <= 5:
@@ -273,8 +301,8 @@ def _foot(im, y, conf=None, result="OFFEN"):
             x = 330 + i * 46
             d.rounded_rectangle((x, y + 24, x + 38, y + 52), radius=8, fill=GOLD if i < c else (80, 84, 92))
         _glow(im, (580, y, 1077, y + 76), GOLD, 22, width=3)
-        _text(d, (828, y + 38), f"AUSWERTUNG  {result}", 450, 28, col)
-    _text(d, (561, y + 108), "NETRATTLER AI", 400, 26, CYAN)
+        _text(d, (828, y + 38), label, 450, 28, col)
+    _text(d, (561, y + 108), footer_text, 400, 26, CYAN)
 
 
 def _png(im):
@@ -300,21 +328,27 @@ def render_match(spec, home, away, home_img, away_img):
     """btts, over, btts_halftime, over_halftime, match_result, late_goals, corner, var."""
     im = _master()
     _head(im, spec["title"], spec.get("subtitle"))
-    _versus(im, home, away, home_img, away_img, 462, spec.get("league"), spec.get("kickoff"))
+    h2h = spec.get("h2h")
+    _versus(im, home, away, home_img, away_img, 462, spec.get("league"), spec.get("kickoff"),
+            contrast_crests=bool(spec.get("crest_contrast")))
     opt = bool(spec.get("optional_prob"))
     stats = spec.get("stats") or []
-    heights = ([150] if stats else []) + ([130] if spec.get("stats2") else []) + [104, 118]
+    heights = ([136] if h2h else []) + ([150] if stats else []) + ([130] if spec.get("stats2") else []) + [104, 118]
     ys = _flow(598, 1170, heights)
     k = 0
+    if h2h:
+        _h2h(im, ys[k], h2h)
+        k += 1
     if stats:
-        _cells(im, ys[0], stats, 150)
-        k = 1
+        _cells(im, ys[k], stats, 150)
+        k += 1
     if spec.get("stats2"):
         _cells(im, ys[k], spec["stats2"], 130)
         k += 1
     _tip(im, ys[k], spec["tip"])
     _trio(im, ys[k + 1], spec["odds"], spec["prob"], optional_prob=opt)
-    _foot(im, 1196, spec.get("conf"), spec.get("result", "OFFEN"))
+    _foot(im, 1196, spec.get("conf"), spec.get("result", "OFFEN"), spec.get("final_score"),
+          spec.get("footer_text", "NETRATTLER AI"))
     return _png(im)
 
 

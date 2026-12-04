@@ -104,7 +104,7 @@ def test_lmg_master_card_without_quote_renders_and_needs_stats():
         seen.append(source)
         im = I.new("RGBA", (120, 120), (0, 0, 0, 0))
         from PIL import ImageDraw as D
-        D.Draw(im).ellipse((6, 6, 114, 114), fill=(40, 100, 190, 255))
+        D.Draw(im).ellipse((6, 6, 114, 114), fill=(40, 100, 190, 255) if source==123 else (210, 80, 20, 255))
         b = _io.BytesIO(); im.save(b, "PNG"); return b.getvalue()
     fx = {"home": "A", "away": "B", "hg": 1, "ag": 1, "minute": 78, "home_logo_id": 123, "away_logo_url": "https://a.espncdn.com/i/team.png"}
     png = L._master_live_png(fx, {"teams": {"home": {"shots": 10, "sot": 4}, "away": {"shots": 5, "sot": 2}}}, crest)

@@ -28591,6 +28591,20 @@ def main():
     except Exception:
         pass
 
+    # Feed verified history to the exact original 1X2 card before its first
+    # delivery attempt. Other markets keep their original send priority.
+    _card_history_done = False
+    _early_history_markets = {key: tips_by_market[key] for key in ("1x2","over25")
+                              if tips_by_market.get(key)}
+    if _early_history_markets:
+        try:
+            import netrattler_stats_match_cards as _nsc_h
+            log(f"🖼️ Card-Kontext (Historie) für {_nsc_h.attach_history_context(tips_by_market, log=log, target_date=target_date)} Tipps ergänzt")
+            _card_history_done = True
+            log(f"🖼️ Card-H2H (API) für {_nsc_h.attach_h2h_api(_early_history_markets, log=log, target_date=target_date)} 1X2/Over-Spiele ergänzt")
+        except Exception as _history_exc:
+            log(f"⚠️ Card-Historie optional: {type(_history_exc).__name__}", "WARN")
+
     _ntr_mark("before_send_top_tips")
     # Main single-market tips are sent only after specialist pipelines.
     send_top_tips(tips_by_market, target_date)
@@ -28626,8 +28640,9 @@ def main():
                     _t["p_away"] = _ep.get("away_win_pct")
         log(f"🖼️ Card-Kontext (Elo-Poisson) für {_ctx_n} Tipps ergänzt")
         import netrattler_stats_match_cards as _nsc_h
-        log(f"🖼️ Card-Kontext (Historie Supabase) für {_nsc_h.attach_history_context(tips_by_market, log=log)} Tipps ergänzt")
-        log(f"🖼️ Card-H2H (API) für {_nsc_h.attach_h2h_api(tips_by_market, log=log)} Spiele ergänzt")
+        if not _card_history_done:
+            log(f"🖼️ Card-Kontext (Historie) für {_nsc_h.attach_history_context(tips_by_market, log=log, target_date=target_date)} Tipps ergänzt")
+        log(f"🖼️ Card-H2H (API) für {_nsc_h.attach_h2h_api(tips_by_market, log=log, target_date=target_date)} Spiele ergänzt")
     except Exception as _ctx_exc:
         log(f"⚠️ Card-Kontext optional: {type(_ctx_exc).__name__}", "WARN")
 
