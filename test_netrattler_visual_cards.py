@@ -45,6 +45,33 @@ def test_direct_api_header_for_h2h():
     assert get.call_args.kwargs['headers']=={'x-apisports-key':'test-key'}
 
 
+def test_h2h_rotates_exhausted_keys_and_does_not_retry_them():
+    exhausted=Mock(ok=True); exhausted.json.return_value={"errors":{"requests":"You have reached the request limit for the day"}}
+    throttled=Mock(ok=False,status_code=429)
+    healthy=Mock(ok=True); healthy.json.return_value={"response":[{"team":{"id":58}}]}
+    keys=["exhausted", "throttled", "healthy"]
+    state={"calls":0,"max":4}
+    with patch.object(cards.requests,"get",side_effect=[exhausted,throttled,healthy,healthy]) as get:
+        assert cards._af_get("/teams", {"search":"Millwall"}, keys, state)==[{"team":{"id":58}}]
+        assert cards._af_get("/teams", {"search":"Millwall"}, keys, state)==[{"team":{"id":58}}]
+        assert cards._af_get("/teams", {"search":"Millwall"}, keys, state) is None
+    assert [c.kwargs["headers"]["x-apisports-key"] for c in get.call_args_list]==["exhausted","throttled","healthy","healthy"]
+    assert state["calls"]==4 and not state.get("dead")
+
+
+def test_h2h_retries_invalid_json_and_marks_exhausted_pool_dead():
+    invalid=Mock(ok=True); invalid.json.side_effect=ValueError("not JSON")
+    exhausted=Mock(ok=True); exhausted.json.return_value={"errors":{"requests":"Daily request limit"}}
+    with patch.object(cards.requests,"get",side_effect=[invalid,exhausted,exhausted]) as get:
+        state={"calls":0,"max":4}
+        assert cards._af_get("/teams", {}, ["first","second"], state) is None
+        assert not state.get("dead")
+        assert cards._af_get("/teams", {}, ["first","second"], state) is None
+        assert state["dead"]
+        assert cards._af_get("/teams", {}, ["first","second"], state) is None
+    assert get.call_count==3
+
+
 def test_h2h_excludes_future_live_and_wrong_pair_but_keeps_zero():
     tip={'match':'Home vs Away','league':'Test'}
     def fx(home,away,status,day,goals):

@@ -2533,26 +2533,46 @@ _AF_TEAM_ID = {}
 
 
 def _af_get(path, params, keys, state):
-    for key in keys[:3]:
+    candidates = tuple(dict.fromkeys(keys))[:3]
+    disabled = state.setdefault("disabled_keys", set())
+    for key in candidates:
         if state.get("dead") or state["calls"] >= state["max"]:
             return None
+        if key in disabled:
+            continue
         state["calls"] += 1
         try:
             r = requests.get("https://v3.football.api-sports.io" + path, params=params, timeout=10,
                              headers={"x-apisports-key": key})
-        except Exception:
+            if not r.ok:
+                if r.status_code in {401, 403, 429}:
+                    disabled.add(key)
+                    STATS["h2h_api_err"] = f"API-Football HTTP {r.status_code}"
+                continue
+            data = r.json()
+        except (requests.RequestException, ValueError):
             continue
-        if not r.ok:
+        if not isinstance(data, dict):
             continue
-        data = r.json() or {}
         errs = data.get("errors")
-        if errs and not data.get("response"):
-            STATS["h2h_api_err"] = str(errs)[:60]
-            if any(w in str(errs).lower() for w in ("suspend", "token", "subscription", "limit")):
-                state["dead"] = True
-                return None
+        rows = data.get("response")
+        if errs and not rows:
+            error_text = str(errs).lower()
+            error_codes = set(errs) if isinstance(errs, dict) else set()
+            key_failure = bool({"requests", "rateLimit", "token"} & error_codes) or any(
+                word in error_text for word in ("suspend", "token", "request limit", "rate limit")
+            )
+            if key_failure:
+                disabled.add(key)
+                STATS["h2h_api_err"] = "API-Football key unavailable or quota exhausted"
+            else:
+                STATS["h2h_api_err"] = "API-Football rejected query"
             continue
-        return data.get("response") or []
+        if isinstance(rows, list):
+            STATS.pop("h2h_api_err", None)
+            return rows
+    if candidates and all(key in disabled for key in candidates):
+        state["dead"] = True
     return None
 
 
