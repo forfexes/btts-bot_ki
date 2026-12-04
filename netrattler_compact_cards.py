@@ -202,6 +202,9 @@ def _observed_stats(record, now, category):
         raise ValueError("Verified stats mapping required")
     rows=[]
     for i,label in enumerate(names,1):
+        # The fixture receipt supplies the only score; stat feeds can lag it.
+        if category=="live_halftime" and label=="SPIELSTAND":
+            continue
         stat=stats.get(f"stat_{i}")
         if (isinstance(stat,dict) and stat.get("source") and stat.get("observed_at")
             and str(stat.get("event_id") or "")==str(record["fixture_id"])
