@@ -136,6 +136,71 @@ def dst():
 
 
 
+ARCHIVE_ORDER = ("v4", "v3", "v2")
+
+
+def archive_candidates(target=None, env=None):
+    """Archive DSNs in preference order: configured TARGET first, then the other archives.
+    Returns [(name, dsn)] for every archive whose secret is a postgres URI."""
+    env = os.environ if env is None else env
+    target = (target or env.get("TARGET", "v2")).lower()
+    names = [target] + [n for n in ARCHIVE_ORDER if n != target]
+    out = []
+    for n in names:
+        dsn = env.get(f"{n.upper()}_DATABASE_URL", "")
+        if n == "v2" and not dsn.startswith("postgres"):
+            dsn = DST_DSN if n == target else ""
+            for _k in ("V2_SUPABASE_URL", "V2_SUPABASE_SERVICE_KEY"):
+                if not dsn.startswith("postgres") and env.get(_k, "").startswith("postgres"):
+                    dsn = env[_k]
+        if dsn.startswith("postgres") and dsn not in [d for _, d in out]:
+            out.append((n, dsn))
+    return out
+
+
+def pick_archive(sizes_mb, max_mb):
+    """sizes_mb: [(name, mb or None)] in preference order -> first name below max_mb (None = unreachable)."""
+    for name, mb in sizes_mb:
+        if mb is not None and mb < max_mb:
+            return name
+    return None
+
+
+def rotate_dst():
+    """Connect to the first archive DB that still has room. The archives carry a capacity guard
+    (bulk inserts are refused at ~440 MiB), so a full archive must not block the daily rotation."""
+    global DST_DSN
+    max_mb = int(os.environ.get("ROTATE_MAX_MB", "425"))
+    sizes, conns = [], {}
+    for name, dsn in archive_candidates():
+        DST_DSN = dsn
+        os.environ["V2_REGION"] = os.environ.get(f"{name.upper()}_REGION", os.environ.get("V2_REGION", "eu-west-2"))
+        try:
+            c = dst(); cur = c.cursor()
+            cur.execute("select pg_database_size(current_database())/1024/1024")
+            mb = int(cur.fetchone()[0]); c.commit()
+        except Exception as e:
+            print("archive", name, "unreachable:", type(e).__name__); sizes.append((name, None)); continue
+        print("archive", name, "size_mb", mb)
+        sizes.append((name, mb)); conns[name] = (c, cur, dsn)
+        if mb < max_mb:
+            break
+    chosen = pick_archive(sizes, max_mb)
+    for name, (c, _cur, _d) in conns.items():
+        if name != chosen:
+            try: c.close()
+            except Exception: pass
+    if not chosen:
+        print("ALL ARCHIVES FULL:", sizes); return None, None
+    c, cur, DST_DSN = conns[chosen]
+    print("archive target:", chosen)
+    for stmt in DDL["odds_history"].split(";"):
+        if stmt.strip():
+            cur.execute(stmt)
+    c.commit()
+    return c, cur
+
+
 def rotate():
     """Archive-rotation for odds_history: keep HOT days in the main project, archive closing-ish rows
     (captured on/after match_date-1) into the archive DB, then remove old harvester rows from the main project.
@@ -151,7 +216,9 @@ def rotate():
     r = requests.get(f"{base}?select=source&{f_old}&limit=1", headers=H({"Prefer": "count=exact", "Range": "0-0"}), timeout=120)
     old_total = int(r.headers.get("content-range", "*/0").split("/")[-1])
     print("cutoff", cutoff, "old harvester rows in main:", old_total, "dry_run:", dry)
-    c = dst(); cur = c.cursor()
+    c, cur = rotate_dst()
+    if c is None:
+        raise RuntimeError("no archive target below ROTATE_MAX_MB")
     first = requests.get(f"{base}?select=captured_date&{f_old}&order=captured_date.asc&limit=1", headers=H(), timeout=120).json()
     days = []
     if first:

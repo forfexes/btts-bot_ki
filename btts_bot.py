@@ -27162,7 +27162,11 @@ def main():
             )
             if _af_r.ok:
                 _af_data = _af_r.json()
-                _af_all = _af_data.get("response", [])
+                _af_all = _af_data.get("response", []) or []
+                _af_errs = _af_data.get("errors") if isinstance(_af_data, dict) else None
+                if _af_errs and not _af_all:
+                    # HTTP 200 mit errors (Tageslimit/Plan) war bisher als "0 Spiele" getarnt
+                    log(f"   ⚠️ API-Football Bulk: 0 Spiele, API meldet errors={str(_af_errs)[:160]}")
                 for _fix in _af_all:
                     _ln = _fix.get("league",{}).get("name","")
                     _cn = _fix.get("league",{}).get("country","")
