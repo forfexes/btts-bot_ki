@@ -269,7 +269,9 @@ def reserve_source_calls(source: str, *, count: int = 2,
     return granted
 
 
-def reserve_alert(fixture: dict, metrics: dict | None = None) -> str | None:
+def reserve_alert(fixture: dict, metrics: dict | None = None, *, message_kind: str | None = None) -> str | None:
+    if message_kind not in (None,"owner_compact_png"):
+        raise ValueError("Unsupported Goal Hunter message kind")
     key = str(fixture["fixture_id"])
     conn = _connect()
     try:
@@ -282,8 +284,8 @@ def reserve_alert(fixture: dict, metrics: dict | None = None) -> str | None:
         """, (key, int(fixture["fixture_id"]), fixture["home"], fixture["away"],
               int(fixture["minute"]), f'{fixture["hg"]}:{fixture["ag"]}',
               "Over 0.5 rest of match", utcnow(),
-              "owner_clean_png" if os.getenv("LMG_OWNER_CLEAN_RELEASED", "0") == "1"
-              else "photo",
+              message_kind or ("owner_clean_png" if os.getenv("LMG_OWNER_CLEAN_RELEASED", "0") == "1"
+                               else "photo"),
               (metrics or {}).get("next_goal_side"), (metrics or {}).get("tier"),
               fixture.get("source") or "espn",
               str(fixture.get("home_logo_url") or fixture.get("home_logo_id") or "") or None,

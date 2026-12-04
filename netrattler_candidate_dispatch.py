@@ -8,7 +8,7 @@ from datetime import datetime,timezone
 from zoneinfo import ZoneInfo
 import json
 import requests
-from netrattler_candidate_production import send,VERSION,require_release
+from netrattler_candidate_production import send,VERSION,LEGACY_VERSION,require_release
 from netrattler_clean_card_renderer import _stamp
 from netrattler_premium_live_bridge import _split_match,_raw_asset,_book_price
 from netrattler_crest_identity import same_club
@@ -169,7 +169,7 @@ def candidate_state(cards,chat,message_id):
     if not isinstance(entries,list) or len(entries)!=1 or entries[0][0]!="candidate_v1":
         raise ValueError("Invalid original candidate receipt")
     state=entries[0][1]["state"]
-    if (state.get("version")!=VERSION or row["card_id"]!=_card_id(state)
+    if (state.get("version") not in {VERSION,LEGACY_VERSION} or row["card_id"]!=_card_id(state)
             or str(state.get("chat_id"))!=str(chat) or state.get("message_id")!=int(message_id)):
         raise ValueError("Contradictory candidate receipt")
     return row

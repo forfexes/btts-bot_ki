@@ -74,7 +74,8 @@ def test_main_tip_delivery_receives_1x2_context_before_card_dispatch():
     from pathlib import Path
     source = (Path(__file__).parent / "btts_bot.py").read_text(encoding="utf-8")
     main_dispatch = source.index('    _ntr_mark("before_send_top_tips")')
-    early = source.rindex('    if tips_by_market.get("1x2"):', 0, main_dispatch)
+    early = source.rindex('    if _early_history_markets:', 0, main_dispatch)
     assert 'attach_history_context(tips_by_market, log=log, target_date=target_date)' in source[early:main_dispatch]
-    assert 'attach_h2h_api({' in source[early:main_dispatch]
+    assert '"1x2","over25"' in source[early-220:early]
+    assert 'attach_h2h_api(_early_history_markets,' in source[early:main_dispatch]
     assert main_dispatch < source.index('    send_top_tips(tips_by_market, target_date)', main_dispatch)

@@ -16,7 +16,8 @@ from PIL import Image, ImageDraw, ImageFont, ImageChops
 MASTER = Path(__file__).resolve().parent / "assets/premium_master/netrattler_master_background_20261127.png"
 DIGEST = "b240ae8aafd192a2ee4bd39c30add32e6bcccd7aa2110ea9bfb7e42d488cae3b"
 DIMENSIONS = (1122, 1402)
-VERSION = "master-background-20261127"
+VERSION = "compact-stadium-20261204"
+LEGACY_VERSION = "master-background-20261127"
 REGULAR = frozenset({"btts", "over25", "btts_ht", "over15_ht", "1x2", "var"})
 TITLES = {"btts":"BTTS", "over25":"OVER 2.5", "btts_ht":"BTTS · 1. HALBZEIT",
           "over15_ht":"OVER 1.5 · 1. HALBZEIT", "1x2":"1X2", "var":"VAR"}
@@ -133,7 +134,7 @@ def render_regular(market, selection, tip, home, away, first, second, price, res
     if not math.isfinite(price) or not 1 < price < 100:
         raise ValueError("Invalid observed single price")
     load_master()  # pinned digest check
-    import netrattler_master_cards as M
+    from netrattler_compact_cards import regular
     prob = tip.get("probability")
     if prob is not None and prob != "":
         from netrattler_btts_owner_original import _percent
@@ -153,7 +154,13 @@ def render_regular(market, selection, tip, home, away, first, second, price, res
     spec = dict(title=TITLES[market], tip=selection, odds=price, prob=prob, optional_prob=True,
                 league=str(tip.get("league") or "").strip() or None,
                 kickoff=kick or None, result=state, final_score=final_score, stats=[],
-                h2h=_verified_h2h(tip) if market == "1x2" else None,
+                h2h=_verified_h2h(tip) if market in {"1x2","over25"} else None,
+                form=tuple(tip.get("verified_card_form") or ()) if market in {"1x2","over25"} else (),
                 crest_contrast=market == "1x2",
                 footer_text="@prophunter" if market == "1x2" else "NETRATTLER AI")
-    return M.render_match(spec, home, away, first, second)
+    if result and tip.get("card_template_version")==LEGACY_VERSION:
+        from netrattler_master_cards import render_match
+        if market!="1x2":
+            spec.update(h2h=None,crest_contrast=False)
+        return render_match(spec,home,away,first,second)
+    return regular(market, spec, home, away, first, second)
