@@ -1,6 +1,6 @@
 {
   "approved": true,
   "scope": "netrattler-verified-original-cards",
-  "request_id": "2026-11-26-confirmed-original-release-verification",
-  "approval_note": "Owner requested a NETRATTLER production run on 2026-11-26 after the all-family original card release. Verified original cards only. Keep source, quote, fixture, artwork and duplicate checks. Repository variable false disables release."
+  "request_id": "2026-12-04-approved-card-presentation-telegram",
+  "approval_note": "Owner requested the updated original cards live in Telegram on 2026-12-04. Publish newly qualified picks only. Keep source, original quote, fixture, artwork and duplicate checks; preserve historic posts."
 }
