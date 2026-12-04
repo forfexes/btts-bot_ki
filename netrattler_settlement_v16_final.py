@@ -1737,8 +1737,19 @@ _CATEGORY_RE = {
 }
 
 
-def _category_flags(*texts: Any) -> frozenset:
-    blob = " ".join(str(t or "") for t in texts)
+_ROMAN_RESERVE_RE = re.compile(r"\b(ii|iii)\b", re.I)
+
+
+def _category_flags(league: Any, *teams: Any) -> frozenset:
+    """Men/women/youth/reserve flags of a fixture (league first, then team names).
+
+    Roman numerals mark a reserve side only in a TEAM name ('Bayern II'). In a
+    league name they are the division tier ('Hungary NB III', 'Liga II'), so a
+    result feed naming 'NB III' must not look like a reserve fixture while the
+    tip says 'NB 3' - that kept such tips pending forever."""
+    team_blob = " ".join(str(t or "") for t in teams)
+    league_blob = _ROMAN_RESERVE_RE.sub(" ", str(league or ""))
+    blob = league_blob + " " + team_blob
     return frozenset(k for k, rx in _CATEGORY_RE.items() if rx.search(blob))
 
 
@@ -3110,6 +3121,63 @@ def changed_settlements(settled: Sequence[Dict[str, Any]], existing: Sequence[Di
     return out
 
 
+def stale_pending_final_tip_ids(existing: Sequence[Dict[str, Any]]) -> List[str]:
+    """Settlement rows still 'pending' for tips-table tips (candidates for a sync check)."""
+    out = []
+    for row in existing or ():
+        if str(row.get("status") or "") != "pending":
+            continue
+        if str(row.get("source_table") or "") != "tips":
+            continue
+        tid = str(row.get("tip_id") or "")
+        if tid:
+            out.append(tid)
+    return out
+
+
+def sync_final_source_tips(source_rows: Sequence[Dict[str, Any]], results: Sequence[Dict[str, Any]],
+                           player_stats: Sequence[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], Counter]:
+    """Re-check tips that are already win/loss in `tips` but still pending in netrattler_settlements.
+
+    load_tips() only loads open tips, so a tip closed by another path (in-bot settlement)
+    left its settlement row pending forever: wrong group evaluations, stale backlog.
+    Each such tip is settled again from stored result evidence. The settlement row is
+    only synced when the evidence reproduces exactly the status recorded in `tips`.
+    Missing or contradicting evidence keeps the row unchanged (counted for diagnostics).
+    No Telegram edit, no 'newly closed' announcement - these are historical tips."""
+    synced: List[Dict[str, Any]] = []
+    stats: Counter = Counter()
+    for row in source_rows or ():
+        src_status = normalized_status(anyv(unpack(row), ["status", "result"], ""))
+        if src_status not in {"win", "loss"}:
+            stats["source_not_final"] += 1
+            continue
+        tip = dict(row)
+        tip["_table"] = "tips"
+        tip["status"] = "pending"
+        tip["result"] = None
+        settled = settle_tip(tip, results, player_stats)
+        if settled.get("status") == src_status:
+            synced.append(settled)
+            stats["synced"] += 1
+        elif settled.get("status") == "pending":
+            stats["no_evidence"] += 1
+        else:
+            stats["conflict"] += 1
+            log(f"Sync-Konflikt {tip_id(row)}: tips={src_status} evidence={settled.get('status')}", "WARN")
+    return synced, stats
+
+
+def _load_source_tips_by_id(ids: Sequence[str]) -> List[Dict[str, Any]]:
+    rows: List[Dict[str, Any]] = []
+    ids = [i for i in ids if i and "," not in i and ")" not in i]
+    for start in range(0, len(ids), 80):
+        chunk = ids[start:start + 80]
+        rows.extend(sb_get_paged("tips", {"select": "*", "tip_id": "in.(" + ",".join(chunk) + ")",
+                                         "status": "in.(win,loss)"}, max_rows=200, quiet=True))
+    return rows
+
+
 def main() -> None:
     log("⚽ NETRATTLER Settlement FINAL V25 MULTISOURCE startet")
     log(f"Config: SofaScore={'ON' if RESULT_USE_SOFASCORE else 'OFF'} · Timeout={RESULT_HTTP_TIMEOUT}s · Limit={LIMIT}")
@@ -3213,7 +3281,24 @@ def main() -> None:
     if os.getenv("SETTLEMENT_TG_ORIGINAL_EDIT_ONLY", "1") == "1":
         log("Owner-only: exakte Candidate-Bildbelege plus freigegebene Stadionkarten")
 
-    history = dedup_history(existing + settled)
+    synced_rows: List[Dict[str, Any]] = []
+    if os.getenv("SETTLEMENT_SYNC_FINAL_TIPS", "1") == "1":
+        try:
+            open_ids = {tip_id(t) for t in tips}
+            stale_ids = [i for i in stale_pending_final_tip_ids(existing) if i not in open_ids]
+            source_rows = _load_source_tips_by_id(stale_ids) if stale_ids else []
+            if source_rows:
+                loaded_days = set(dates)
+                extra_days = sorted({row_date(r) for r in source_rows} - loaded_days)
+                sync_results = list(results) + (load_results(extra_days) if extra_days else [])
+                synced_rows, sync_stats = sync_final_source_tips(source_rows, sync_results, player_stats)
+                if synced_rows:
+                    sb_upsert("netrattler_settlements", synced_rows, "settlement_id")
+                log(f"Final-Tipp-Sync (tips final, Settlement pending): {len(source_rows)} geprüft · {dict(sync_stats)}")
+        except Exception as exc:
+            log(f"Final-Tipp-Sync uebersprungen: {str(exc)[:120]}", "WARN")
+
+    history = dedup_history(existing + settled + synced_rows)
     EXISTING_FOR_REPORTS[:] = list(existing)
     save_group_stats(history)
     save_dimension_stats(history)
