@@ -73,7 +73,7 @@ def test_strict_actual_master_adapter_and_settlement(market,monkeypatch):
 
 
 def test_1x2_displays_only_verified_direct_meetings(monkeypatch):
-    import netrattler_master_cards as master
+    import netrattler_compact_cards as master
     from netrattler_strict_delivery import verified_regular_payload
 
     printed = []
@@ -92,15 +92,19 @@ def test_1x2_displays_only_verified_direct_meetings(monkeypatch):
                                                     fixture_crest(), fixture_crest(), 1.82,
                                                     {"marks": {"0": "lost"}, "ft": "1-1"})
     assert verified_regular_payload(render("1x2"))
-    assert "AUSWERTUNG  VERLOREN · 1:1" in printed
+    assert "VERLOREN · 1:1" in printed
     assert printed[-1] == "@prophunter" and "NETRATTLER AI" not in printed
-    assert "1 · HEIMSIEG" in printed and "DIREKTER VERGLEICH · H2H" in printed
-    assert "01.03.26   1:2" in printed and all("9:9" not in text for text in printed)
-    assert any("3 Spiele" in p and "BTTS 2/3" in p for p in printed)
+    assert "1 · HEIMSIEG" in printed and "H2H · HEIM : GAST / FORM" in printed
+    assert "01.03.26" in printed and "1:2" in printed and all("9:9" not in str(text) for text in printed)
+    assert not any("BTTS 2/3" in str(p) for p in printed)
+    printed.clear()
+    tip["verified_card_form"]=["WDLWW","DDLDW"]
+    assert verified_regular_payload(render("over25"))
+    assert "H2H · HEIM : GAST / FORM" in printed and "Form · QA HOME" in printed
     for market, change in [("btts", {}), ("1x2", {"h2h_btts": "8/3"}),
                            ("1x2", {"h2h_source": "model"})]:
         tip.update(dict(h2h_source="verified_history", h2h_btts="2/3") | change)
         printed.clear()
         assert verified_regular_payload(render(market))
-        assert not any("VERGLEICH" in text for text in printed)
-        assert printed[-1] == ("@prophunter" if market == "1x2" else "NETRATTLER AI")
+        assert not any("H2H" in str(text) for text in printed)
+        assert printed[-1] == "@prophunter"

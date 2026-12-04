@@ -1307,7 +1307,7 @@ def update_cards_with_results(token, results, log=print):
     # Do not overwrite historical Telegram media with an opaque re-render.
     strict = os.getenv("NETRATTLER_BLOCK_OVERPAINTED_MASTERS", "1") != "0"
     if strict:
-        from netrattler_stadium_portrait import VERSION, REGULAR, master_ready
+        from netrattler_stadium_portrait import VERSION, LEGACY_VERSION, REGULAR, master_ready
         if not master_ready():
             log("NETRATTLER original photo edit deferred: no exact stadium master")
             return 0
@@ -1355,7 +1355,7 @@ def update_cards_with_results(token, results, log=print):
                     continue
                 if strict:
                     # Never migrate a historical image to this new layout implicitly.
-                    if len(entries)!=1 or entries[0][0] not in REGULAR or entries[0][1].get("card_template_version")!=VERSION:
+                    if len(entries)!=1 or entries[0][0] not in REGULAR or entries[0][1].get("card_template_version") not in {VERSION, LEGACY_VERSION}:
                         continue
                 elif os.getenv("SETTLEMENT_TG_ORIGINAL_EDIT_ONLY", "0") == "1":
                     # Only the BTTS clean, verified owner plate is now
@@ -2503,6 +2503,23 @@ def _store_verified_h2h(tip, rows, home, away, cutoff, source):
     return True
 
 
+def _exact_card_form(rows, club, cutoff):
+    """Completed exact club rows only; disagreeing feeds never become a form fact."""
+    choices = defaultdict(set)
+    for day, h, a, hg, ag in rows:
+        if day < cutoff:
+            choices[(day, h, a)].add((hg, ag))
+    played=[]
+    for (_, h, _), scores in sorted(choices.items(), reverse=True):
+        if len(scores)==1:
+            hg, ag=next(iter(scores))
+            first, second=(hg,ag) if h==club else (ag,hg)
+            played.append("W" if first>second else "D" if first==second else "L")
+        if len(played)==5:
+            break
+    return "".join(reversed(played)) if len(played)>=3 else ""
+
+
 def attach_history_context(tips_by_market, log=print, target_date=None):
     """Real recent form / goals / BTTS-rate / H2H from stored match results (display-only)."""
     if os.getenv("ENABLE_CARD_HISTORY", "true").lower() not in ("1", "true", "yes", "on"):
@@ -2577,10 +2594,14 @@ def attach_history_context(tips_by_market, log=print, target_date=None):
             exact_home, exact_away = _history_team_key(h), _history_team_key(a)
             if not exact_home or not exact_away or exact_home == exact_away:
                 continue
+            cutoff = _h2h_before(t, target_date)
+            pair_form = [_exact_card_form(by_team.get(key, ()), key, cutoff) for key in (exact_home, exact_away)]
+            if any(pair_form):
+                t["verified_card_form"] = pair_form
             filled_h2h = False
             if not _has_verified_h2h(t):
                 filled_h2h = _store_verified_h2h(t, by_team.get(exact_home, ()), exact_home,
-                    exact_away, _h2h_before(t, target_date), "verified_history")
+                    exact_away, cutoff, "verified_history")
             if t.get("homeForm"):
                 done += int(filled_h2h)
                 continue

@@ -193,30 +193,18 @@ def reserve_alert(fixture, metrics=None):
     if claimed is not None and claimed != select_next_goal(metrics):
         raise ValueError("Unverified next-goal prediction; no SQLite reservation")
     from netrattler_lmg_store import reserve_alert as sqlite_reserve
-    return sqlite_reserve(fixture, metrics)
+    return sqlite_reserve(fixture, metrics, message_kind="owner_compact_png")
 
 
 def _master_live_png(fixture, metrics, crest_png):
     """Last Minute Goal card on the master background; real observed stats only."""
-    import netrattler_master_cards as M
-    teams = metrics.get("teams") or {}
-    rows = []
-    for label, key in (("SCHÜSSE", "shots"), ("AUFS TOR", "sot"), ("ECKEN", "corners")):
-        a = (teams.get("home") or {}).get(key)
-        b = (teams.get("away") or {}).get(key)
-        if a is not None and b is not None:
-            rows.append((label, a, b))
-    xa, xb = (teams.get("home") or {}).get("xg"), (teams.get("away") or {}).get("xg")
-    if xa is not None and xb is not None:
-        rows.append(("xG", f"{float(xa):.2f}", f"{float(xb):.2f}"))
-    if not rows:
+    from last_minute_owner_20261122.live_data_bridge import make_live
+    if not any((metrics.get("teams") or {}).get("home",{}).get(k) is not None
+               and (metrics.get("teams") or {}).get("away",{}).get(k) is not None
+               for k in ("shots","sot","corners","xg")):
         raise ValueError("No observed per-team live stats for the card")
-    spec = dict(title="LAST MINUTE GOAL", subtitle="Tor in der Schlussphase",
-                home_goals=fixture["hg"], away_goals=fixture["ag"], minute=fixture["minute"],
-                live_stats=rows, tip="OVER 0.5 RESTSPIELZEIT", odds=None)
-    return M.render_live(spec, fixture["home"], fixture["away"],
-                         crest_png(fixture.get("home_logo_url") or fixture.get("home_logo_id")),
-                          crest_png(fixture.get("away_logo_url") or fixture.get("away_logo_id")))
+    return make_live(dict(fixture,league=fixture.get("league") or "Fussball"),
+                     metrics,crest_provider=crest_png,compact=True)
 
 
 def send_alert(fixture, metrics):
