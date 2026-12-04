@@ -388,6 +388,9 @@ if __name__ == "__main__":
         status = f"{type(e).__name__}: {msg[:160]}"
     out = buf.getvalue()
     print(out)
+    # The failure reason used to reach only netrattler_card_diag; the Actions
+    # log ended with a bare exit code (2026-12-04 04:38 DiskFull guard).
+    print("status:", status)
     _report({"status": status, "output": out[-1500:]})
     if status != "ok":
         sys.exit(1)

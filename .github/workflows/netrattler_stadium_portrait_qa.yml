@@ -35,7 +35,9 @@ jobs:
         with:
           name: netrattler-stadium-offline-six-market-previews
           path: qa-stadium-previews
-          if-no-files-found: error
+          # The tests no longer write preview PNGs; an empty preview set must not
+          # fail the job and skip the production preflight policy step below.
+          if-no-files-found: warn
           retention-days: 5
       - name: Verify exact production preflight policy
         run: python -m pytest -q test_netrattler_premium_flexible_renderer.py test_netrattler_premium_mobile_pages.py test_netrattler_premium_mobile_telegram_plan.py test_netrattler_premium_live_bridge.py test_netrattler_premium_production_gate.py

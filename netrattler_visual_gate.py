@@ -125,18 +125,63 @@ def _day_fixtures(day):
     """At most one bounded date request per process; only confirmed provider dates."""
     keys = (os.getenv("API_FOOTBALL_KEYS") or "").replace("\n", ",").split(",")
     keys = [k.strip() for k in keys if k.strip()]
-    if not keys:
+    # Every key is tried: the single free key is regularly exhausted by the
+    # daily player/history jobs ("request limit for the day"), which left
+    # every Builder without a kickoff (missing_confirmed_kickoff).
+    for key in keys[:4]:
+        try:
+            response = requests.get(
+                "https://v3.football.api-sports.io/fixtures",
+                headers={"x-apisports-key": key},
+                params={"date": day}, timeout=9)
+            data = response.json() if response.ok else {}
+        except (requests.RequestException, ValueError, TypeError):
+            continue
+        if not isinstance(data, dict) or data.get("errors"):
+            continue
+        rows = data.get("response")
+        if isinstance(rows, list) and rows:
+            return tuple(rows[:500])
+    return _espn_day_fixtures(day)
+
+
+ESPN_SCOREBOARD = "https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard"
+
+
+def parse_espn_fixtures(payload):
+    """ESPN scoreboard events in API-Football row shape (kickoff + names only).
+
+    Team ids are deliberately omitted: ESPN ids are not API-Football ids, so
+    squad lookups (club_from_squads) stay fail-closed on these rows.
+    """
+    out = []
+    if not isinstance(payload, dict):
+        return out
+    for ev in payload.get("events") or []:
+        if not isinstance(ev, dict):
+            continue
+        comp = (ev.get("competitions") or [{}])[0] or {}
+        sides = {c.get("homeAway"): c for c in comp.get("competitors") or [] if isinstance(c, dict)}
+        h = ((sides.get("home") or {}).get("team") or {}).get("displayName") or ""
+        a = ((sides.get("away") or {}).get("team") or {}).get("displayName") or ""
+        stamp = str(comp.get("date") or ev.get("date") or "").strip()
+        if not (h and a and stamp):
+            continue
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z", stamp):
+            stamp = stamp[:-1] + ":00+00:00"
+        out.append({"fixture": {"date": stamp, "source": "espn"},
+                    "teams": {"home": {"name": h, "id": None}, "away": {"name": a, "id": None}}})
+    return out
+
+
+def _espn_day_fixtures(day):
+    if os.getenv("NETRATTLER_ESPN_KICKOFF_FALLBACK", "1").lower() in ("0", "false", "off", "no"):
         return ()
     try:
-        response = requests.get(
-            "https://v3.football.api-sports.io/fixtures",
-            headers={"x-apisports-key": keys[0]},
-            params={"date": day}, timeout=9)
-        data = response.json() if response.ok else {}
-        if not isinstance(data, dict) or data.get("errors"):
-            return ()
-        rows = data.get("response")
-        return tuple(rows[:500]) if isinstance(rows, list) else ()
+        response = requests.get(ESPN_SCOREBOARD,
+                                params={"dates": str(day)[:10].replace("-", ""), "limit": "1000"},
+                                headers={"User-Agent": "Mozilla/5.0"}, timeout=12)
+        return tuple(parse_espn_fixtures(response.json() if response.ok else None)[:1000])
     except (requests.RequestException, ValueError, TypeError):
         return ()
 

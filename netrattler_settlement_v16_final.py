@@ -1432,11 +1432,42 @@ def _merge_corners(keep: Dict[str, Any], other: Dict[str, Any]) -> None:
     keep["raw"] = raw_keep
 
 
-def load_results(dates: Sequence[str]) -> List[Dict[str, Any]]:
+def _uncovered_pairs(pairs: Sequence[Tuple[str, str]], rows: Sequence[Dict[str, Any]]) -> int:
+    """Number of wanted (home, away) fixtures without any DB result row."""
+    have = []
+    for row in rows:
+        h, a, _, _ = score_row(row)
+        if h and a:
+            have.append((h, a))
+    missing = 0
+    for home, away in pairs:
+        if not any(_strict_team_match(home, h) and _strict_team_match(away, a) for h, a in have):
+            missing += 1
+    return missing
+
+
+def load_results(dates: Sequence[str], tips: Optional[Sequence[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
     output: List[Dict[str, Any]] = []
     min_db_rows = int(os.getenv("RESULT_PUBLIC_FALLBACK_IF_DB_ROWS_LT", "5"))
+    # A handful of DB rows used to suppress the public fallback for the whole
+    # day although most pending fixtures of that day had no result at all
+    # (e.g. 2026-09-02: 7 DB rows, dozens of pending tips). With tips given,
+    # the fallback also runs while pending fixtures are uncovered - capped per
+    # run, most recent days first, so old backlog days cannot stall the run.
+    wanted: Dict[str, List[Tuple[str, str]]] = {}
+    for tip in tips or ():
+        try:
+            home, away, _ = match_parts(tip)
+            day = row_date(tip)
+        except Exception:
+            continue
+        if home and away and day:
+            wanted.setdefault(day, []).append((home, away))
+    budget = int(os.getenv("RESULT_PUBLIC_FALLBACK_UNCOVERED_MAX_DAYS", "10"))
+    uncovered_order = {d: i for i, d in enumerate(sorted(wanted, reverse=True))}
     for day in dates:
         day_db_rows = 0
+        day_rows: List[Dict[str, Any]] = []
         for table, columns in RESULT_TABLES.items():
             for column in columns:
                 rows = sb_get_paged(table, {"select": "*", column: f"eq.{day}"}, max_rows=4000, quiet=True)
@@ -1444,12 +1475,17 @@ def load_results(dates: Sequence[str]) -> List[Dict[str, Any]]:
                     for row in rows:
                         row["_result_table"] = table
                     output.extend(rows)
+                    day_rows.extend(rows)
                     day_db_rows += len(rows)
                     log(f"Results {table} {day} via {column}: {len(rows)}")
                     break
         if day_db_rows >= min_db_rows:
-            log(f"Public Result-Fallback {day} übersprungen ({day_db_rows} DB-Results vorhanden)")
-            continue
+            missing = _uncovered_pairs(wanted.get(day, ()), day_rows) if wanted.get(day) else 0
+            if not missing or uncovered_order.get(day, budget) >= budget:
+                log(f"Public Result-Fallback {day} übersprungen ({day_db_rows} DB-Results vorhanden"
+                    + (f", {missing} offen ausserhalb Tagesbudget)" if missing else ")"))
+                continue
+            log(f"Public Result-Fallback {day}: {missing} offene Spiele ohne DB-Result")
         public = public_results(day)
         if public:
             output.extend(public)
@@ -3104,7 +3140,7 @@ def main() -> None:
     log(f"Reviewed player data: timeout-VOID candidates={len(recovered)}")
     dates = sorted({row_date(tip) for tip in tips})
     log(f"Dates: {dates}")
-    results = load_results(dates)
+    results = load_results(dates, tips)
     player_stats = load_player_stats(tips)
 
     # V25: targeted FotMob + SofaScore detail fallback. Only exact date/home/away
