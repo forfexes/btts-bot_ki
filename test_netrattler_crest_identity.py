@@ -125,3 +125,18 @@ def test_verified_club_country_hint_finds_nashville_and_sabah_without_league(mon
     assert cards._fl_logo("Sabah FK", "") == sabah
     assert "https://football-logos.cc/azerbaijan/sabah/" in seen
     assert cards._fl_logo("Unrelated Club", "") == ""
+
+
+def test_bundesliga_short_names_resolve_exact_pinned_crests():
+    from netrattler_crest_identity import named_crest_url_matches_club
+
+    freiburg = cards._crest_from_index("Freiburg")
+    hoffenheim = cards._crest_from_index("Hoffenheim")
+    assert freiburg.endswith("/SC%20Freiburg.png")
+    assert hoffenheim.endswith("/TSG%201899%20Hoffenheim.png")
+    assert named_crest_url_matches_club("Hoffenheim", hoffenheim) is True
+    assert named_crest_url_matches_club("Hoffenheim", freiburg) is False
+    assert cards._crest_from_index("TSG Hoffenheim") == hoffenheim
+    for distinct in ["Hoffenheim II", "Hoffenheim Women", "TSG Hoffenheim U19", "Freiburg II"]:
+        assert not same_club(distinct, "Hoffenheim")
+        assert not same_club(distinct, "Freiburg")

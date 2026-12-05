@@ -11,6 +11,7 @@ ALIASES = {
     # Verified exact aliases for club names in the pinned football-logos index.
     'atalanta':'atalanta bc', 'bayer leverkusen':'bayer 04 leverkusen',
     'lens':'rc lens', 'psv':'psv eindhoven',
+    'hoffenheim':'tsg 1899 hoffenheim', 'tsg hoffenheim':'tsg 1899 hoffenheim',
     'lyon':'olympique lyon', 'nice':'ogc nice', 'sassuolo':'us sassuolo',
     'juventus':'juventus fc', 'frosinone':'frosinone calcio',
     'atletico mg':'atletico mineiro', 'atletico mineiro mg':'atletico mineiro',
