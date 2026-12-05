@@ -25,3 +25,14 @@ def test_override_writes_everything(monkeypatch):
     monkeypatch.setenv("SETTLEMENT_WRITE_UNCHANGED", "1")
     rows = [{"settlement_id": "a", "status": "pending"}]
     assert st.changed_settlements(rows, rows) == rows
+
+
+def test_rewrite_keys_are_counted_for_churn_diagnostics():
+    existing = [{"settlement_id": "a", "status": "pending", "raw": None, "reason": "x"}]
+    settled = [{"settlement_id": "a", "status": "pending", "raw": {"strict_match": True}, "reason": "x"},
+               {"settlement_id": "n", "status": "pending"}]
+    assert len(st.changed_settlements(settled, existing)) == 2
+    assert st.CHANGED_SETTLEMENT_KEYS["raw"] == 1
+    assert st.CHANGED_SETTLEMENT_KEYS["<new>"] == 1
+    assert "reason" not in st.CHANGED_SETTLEMENT_KEYS
+    assert st.CHANGED_SETTLEMENT_SAMPLES["raw"]["old"] == "null"

@@ -3114,11 +3114,29 @@ def changed_settlements(settled: Sequence[Dict[str, Any]], existing: Sequence[Di
         return list(settled)
     by_id = {str(r.get("settlement_id")): r for r in existing or [] if r.get("settlement_id") is not None}
     out = []
+    diff_keys: Counter = Counter()
     for row in settled:
         cur = by_id.get(str(row.get("settlement_id")))
-        if cur is None or any(_cmp_value(v) != _cmp_value(cur.get(k)) for k, v in row.items() if k != "settled_at"):
+        if cur is None:
+            diff_keys["<new>"] += 1
             out.append(row)
+            continue
+        changed = [k for k, v in row.items() if k != "settled_at" and _cmp_value(v) != _cmp_value(cur.get(k))]
+        if changed:
+            diff_keys.update(changed)
+            for k in changed:
+                if k not in CHANGED_SETTLEMENT_SAMPLES:
+                    CHANGED_SETTLEMENT_SAMPLES[k] = {"old": _cmp_value(cur.get(k))[:160], "new": _cmp_value(row.get(k))[:160]}
+            out.append(row)
+    if diff_keys:
+        CHANGED_SETTLEMENT_KEYS.clear()
+        CHANGED_SETTLEMENT_KEYS.update(diff_keys)
     return out
+
+
+# Diagnostics: which columns triggered rewrites in the last changed_settlements() call.
+CHANGED_SETTLEMENT_KEYS: Counter = Counter()
+CHANGED_SETTLEMENT_SAMPLES: Dict[str, Dict[str, str]] = {}
 
 
 def stale_pending_final_tip_ids(existing: Sequence[Dict[str, Any]]) -> Dict[str, List[str]]:
@@ -3257,6 +3275,16 @@ def main() -> None:
     to_write = changed_settlements(settled, existing)
     saved = sb_upsert("netrattler_settlements", to_write, "settlement_id") if to_write else 0
     log(f"Settlements gespeichert: {saved} (unveraendert uebersprungen: {len(settled) - len(to_write)})")
+    if CHANGED_SETTLEMENT_KEYS:
+        top = CHANGED_SETTLEMENT_KEYS.most_common(10)
+        log(f"Settlement-Rewrite-Felder: {top}")
+        try:
+            requests.post(f"{SUPABASE_URL}/rest/v1/netrattler_card_diag", headers=headers("return=minimal"), timeout=20,
+                          data=json.dumps({"info": {"probe": "settlement_churn", "written": len(to_write),
+                                                    "keys": dict(top),
+                                                    "samples": {k: CHANGED_SETTLEMENT_SAMPLES.get(k) for k, _ in top[:4]}}}))
+        except Exception:
+            pass
     stale_voids = [row for row in settled if row["status"] == "void" and _writes_to_source(row)][:300]
     for row in stale_voids:  # idempotent: keeps tips.status in sync with the settlement (no Telegram edit)
         update_source_tip(row)
