@@ -23591,6 +23591,25 @@ def check_config():
 # 📊 DAILY REPORT - Automatisch jeden Morgen
 # ============================================================
 
+def _daily_report_line(tip_list, label):
+    """Gleiche Basis wie Gruppen-Footer/Settlement: W/L ueber alle ausgewerteten Tipps,
+    Profit nur ueber Tipps mit echter Quote (keine erfundene 1.5-Fallback-Quote)."""
+    st = _ntr_calc_stats_from_rows(tip_list)
+    if st["settled"] == 0:
+        return ""
+    pct = round(st["w"] / st["settled"] * 100)
+    e = "✅" if pct >= 65 else "⚠️" if pct >= 50 else "❌"
+    out = f"{e} <b>{label}:</b> {st['w']}/{st['settled']} ({pct}%)"
+    if st["priced"] > 0:
+        roi = st["profit"]
+        re = "🟢" if roi >= 0 else "🔴"
+        roi_s = f"+{roi}" if roi >= 0 else str(roi)
+        out += f" · {roi_s}U {re}"
+        if st["priced"] != st["settled"]:
+            out += f" <i>(Profit-Basis {st['priced']}/{st['settled']})</i>"
+    return out + "\n"
+
+
 def send_daily_report():
     """Sendet täglich Performance Report an Stats Gruppe."""
     if not SUPABASE_URL or not SUPABASE_KEY:
@@ -23600,12 +23619,14 @@ def send_daily_report():
         today = now_utc.date()
         yesterday = today - timedelta(days=1)
         week_ago = today - timedelta(days=7)
-        month_start = today.replace(day=1)
+        # Rollierend 30 Tage statt Kalendermonat: am Monatsanfang war "Monat" sonst kleiner
+        # als die 7-Tage-Basis (ROI 7 Tage vs Monat inkonsistent).
+        month_ago = today - timedelta(days=30)
 
         r = requests.get(
             f"{SUPABASE_URL}/rest/v1/tips",
             headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}"},
-            params={"select": "date,market,league,status,odds,units,profit_units", "date": f"gte.{min(month_start, week_ago)}", "status": "in.(win,loss,won,lost)"},
+            params={"select": "date,market,league,status,odds,odds_taken,units,profit_units", "date": f"gte.{month_ago}", "status": "in.(win,loss,won,lost)"},
             timeout=15,
         )
         if not r.ok:
@@ -23614,42 +23635,12 @@ def send_daily_report():
         if not tips:
             return
 
-        def get_stats(tip_list):
-            # 'win'/'won' und 'loss'/'lost' sind beide in Gebrauch; profit_units (Settlement) hat Vorrang.
-            won = sum(1 for t in tip_list if t.get("status") in ("won", "win"))
-            total = len(tip_list)
-            profit = 0
-            for t in tip_list:
-                try:
-                    if t.get("profit_units") is not None:
-                        profit += float(t["profit_units"])
-                        continue
-                    odds = float(t.get("odds", 1.5) or 1.5)
-                    units = float(t.get("units", 1.0) or 1.0)
-                    profit += (odds - 1) * units if t.get("status") in ("won", "win") else -units
-                except Exception:
-                    pass
-            return won, total, round(profit, 2)
-
-        y_won, y_total, y_roi = get_stats([t for t in tips if t.get("date") == str(yesterday)])
-        w_won, w_total, w_roi = get_stats([t for t in tips if t.get("date", "") >= str(week_ago)])
-        m_won, m_total, m_roi = get_stats([t for t in tips if t.get("date", "") >= str(month_start)])
-
-        def line(won, total, roi, label):
-            if total == 0:
-                return ""
-            pct = round(won / total * 100)
-            e = "✅" if pct >= 65 else "⚠️" if pct >= 50 else "❌"
-            re = "🟢" if roi >= 0 else "🔴"
-            roi_s = f"+{roi}" if roi >= 0 else str(roi)
-            return f"{e} <b>{label}:</b> {won}/{total} ({pct}%) · {roi_s}U {re}\n"
-
         msg = "📊 <b>NETRATTLER DAILY REPORT</b>\n"
         msg += "━━━━━━━━━━━━━━━━━━\n"
         msg += f"📅 {today.strftime('%d.%m.%Y')}\n\n"
-        msg += line(y_won, y_total, y_roi, "Gestern")
-        msg += line(w_won, w_total, w_roi, "7 Tage")
-        msg += line(m_won, m_total, m_roi, now_utc.strftime("%B"))
+        msg += _daily_report_line([t for t in tips if t.get("date") == str(yesterday)], "Gestern")
+        msg += _daily_report_line([t for t in tips if t.get("date", "") >= str(week_ago)], "7 Tage")
+        msg += _daily_report_line(tips, "30 Tage")
 
         # Liga Stats
         league_stats = {}
@@ -23676,7 +23667,8 @@ def send_daily_report():
                 msg += f"❌ {lg}: {w}/{t} ({pct}%) → pausieren?\n"
 
         msg += "\n━━━━━━━━━━━━━━━━━━\n"
-        overall = round(m_won / m_total * 100) if m_total > 0 else 0
+        _m = _ntr_calc_stats_from_rows(tips)
+        overall = round(_m["w"] / _m["settled"] * 100) if _m["settled"] > 0 else 0
         if overall >= 75:
             msg += "🚀 <b>Exzellent!</b> Weiter so!\n"
         elif overall >= 65:

@@ -769,6 +769,37 @@ def _storage_worthy(row: Mapping[str, Any]) -> bool:
     return True
 
 
+def _collapse_kambi_brands(rows: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+    """Kambi-Marken (Unibet, 888, LeoVegas ...) teilen denselben Kambi-Preisfeed: ~75% der Kambi-Zeilen
+    waren identische Preise je Marke (24k Zeilen/Tag, Wachstumstreiber von odds_history).
+    Gespeichert wird je (Spiel, Markt, Auswahl, Linie, Quote) nur eine Zeile, deterministisch unter der
+    alphabetisch ersten Marke; die uebrigen Marken stehen in raw.same_price_brands. Abweichende Preise
+    einzelner Marken bleiben als eigene Zeilen erhalten (echte Quoten gehen nicht verloren)."""
+    if os.getenv("NETRATTLER_KAMBI_KEEP_ALL_BRANDS", "").lower() in {"1", "true", "yes"}:
+        return [dict(r) for r in rows]
+    out: List[Dict[str, Any]] = []
+    groups: Dict[Tuple[Any, ...], List[Dict[str, Any]]] = {}
+    for r in rows:
+        row = dict(r)
+        if str(row.get("source") or "") != "kambi":
+            out.append(row)
+            continue
+        meta = row.get("raw") if isinstance(row.get("raw"), dict) else {}
+        key = (row.get("match_id"), row.get("market"), row.get("selection"), row.get("captured_date"),
+               str(meta.get("line")), round(float(row.get("odds") or 0), 3))
+        groups.setdefault(key, []).append(row)
+    for members in groups.values():
+        members.sort(key=lambda x: str(x.get("bookmaker") or ""))
+        keep = dict(members[0])
+        others = sorted({str(m.get("bookmaker") or "") for m in members[1:]} - {str(keep.get("bookmaker") or "")})
+        if others:
+            meta = dict(keep.get("raw") or {}) if isinstance(keep.get("raw"), dict) else {}
+            meta["same_price_brands"] = others
+            keep["raw"] = meta
+        out.append(keep)
+    return out
+
+
 def persist_odds(rows: Sequence[Mapping[str, Any]], snapshot_path: str = "netrattler_odds_snapshot.json") -> Dict[str, int]:
     clean = [r for r in _dedupe(rows) if _storage_worthy(r)]
     payload = {
@@ -781,11 +812,12 @@ def persist_odds(rows: Sequence[Mapping[str, Any]], snapshot_path: str = "netrat
     Path(snapshot_path).write_text(json.dumps(payload, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
     saved = 0
     failed = 0
-    if SUPABASE_URL and SUPABASE_KEY and clean:
+    db_rows = _collapse_kambi_brands(clean)  # lokaler Snapshot behaelt alle Marken, DB nur distinkte Preise
+    if SUPABASE_URL and SUPABASE_KEY and db_rows:
         endpoint = f"{SUPABASE_URL}/rest/v1/odds_history"
         conflict = "source,match_id,market,bookmaker,captured_date,selection"
-        for i in range(0, len(clean), 250):
-            batch = clean[i:i+250]
+        for i in range(0, len(db_rows), 250):
+            batch = db_rows[i:i+250]
             try:
                 r = requests.post(
                     endpoint, headers=_headers(), params={"on_conflict": conflict},
@@ -799,7 +831,8 @@ def persist_odds(rows: Sequence[Mapping[str, Any]], snapshot_path: str = "netrat
             except Exception as exc:
                 failed += len(batch)
                 log(f"odds_history write: {str(exc)[:120]}", "WARN")
-    return {"local": len(clean), "odds_history": saved, "data_lake": 0, "failed": failed}
+    return {"local": len(clean), "odds_history": saved, "data_lake": 0, "failed": failed,
+            "kambi_collapsed": len(clean) - len(db_rows)}
 
 
 def _season_code(year: int) -> str:
