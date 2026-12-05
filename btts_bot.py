@@ -6323,6 +6323,34 @@ def _ntr_enhance_message_with_stats(text, chat_id):
         return text
     return raw + footer
 
+def _ntr_legacy_unit_profit(rows):
+    """Units-Profit nur aus Tipps mit echter Quote (>1.0). Gibt (profit, anzahl_mit_quote) zurueck.
+    Tipps ohne gueltige Quote zaehlen nur in W/L, nie mit einer angenommenen Ersatzquote im ROI."""
+    prof, priced = 0.0, 0
+    for t in rows or ():
+        try:
+            odds = float(str(t.get("odds") or "").replace(",", "."))
+        except (TypeError, ValueError):
+            continue
+        if not (1.0 < odds < 1000):
+            continue
+        try:
+            units = float(t.get("units") or 1.0)
+        except (TypeError, ValueError):
+            units = 1.0
+        if units <= 0:
+            units = 1.0
+        st = str(t.get("status") or "").lower()
+        if st in ("win", "won"):
+            prof += (odds - 1.0) * units
+        elif st in ("loss", "lost"):
+            prof -= units
+        else:
+            continue
+        priced += 1
+    return prof, priced
+
+
 def _ntr_market_stats_from_settlements(market_id):
     """Modern stats shape compatible with _get_market_stats_from_supabase()."""
     perf = _ntr_get_group_perf(market_id)
@@ -7491,54 +7519,44 @@ def _get_market_stats_from_supabase(market_id):
         if not tips:
             return None
 
-        won  = [t for t in tips if t.get("status") == "won"]
-        lost = [t for t in tips if t.get("status") == "lost"]
+        # Status-Varianten win/won bzw. loss/lost gleich behandeln (frueher nur won/lost -> leere Statistik).
+        won  = [t for t in tips if str(t.get("status") or "").lower() in ("win", "won")]
+        lost = [t for t in tips if str(t.get("status") or "").lower() in ("loss", "lost")]
         total = len(won) + len(lost)
         if total == 0:
             return None
 
-        # ROI Gesamt
-        roi = 0.0
-        for t in won:
-            try:
-                roi += (float(str(t.get("odds","1.5")).replace(",",".")) - 1) * float(t.get("units",1.0) or 1.0)
-            except: roi += 1.0
-        for t in lost:
-            try: roi -= float(t.get("units",1.0) or 1.0)
-            except: roi -= 1.0
+        # ROI/Profit nur ueber Tipps mit echter Quote; kein Ersatzwert (frueher 1.5 bzw. +1U angenommen).
+        def _pl(rows):
+            return _ntr_legacy_unit_profit(rows)
 
-        # Monat
+        roi, priced = _pl(won + lost)
+
+        # Monat (Kalendermonat)
         m_won  = [t for t in won  if t.get("date","") >= month_start]
         m_lost = [t for t in lost if t.get("date","") >= month_start]
         m_total = len(m_won) + len(m_lost)
-        m_roi = 0.0
-        for t in m_won:
-            try: m_roi += (float(str(t.get("odds","1.5")).replace(",",".")) - 1) * float(t.get("units",1.0) or 1.0)
-            except: m_roi += 1.0
-        for t in m_lost:
-            try: m_roi -= float(t.get("units",1.0) or 1.0)
-            except: m_roi -= 1.0
+        m_roi, m_priced = _pl(m_won + m_lost)
 
         # Top 3 Ligen
         lg_stats = {}
-        for t in tips:
+        for t in won + lost:
             lg = t.get("league","?")
             if not lg: continue
             if lg not in lg_stats:
-                lg_stats[lg] = {"w":0,"l":0,"roi":0.0}
-            if t.get("status") == "won":
+                lg_stats[lg] = {"w":0,"l":0,"rows":[]}
+            if t in won:
                 lg_stats[lg]["w"] += 1
-                try: lg_stats[lg]["roi"] += (float(str(t.get("odds","1.5")).replace(",",".")) - 1) * float(t.get("units",1.0) or 1.0)
-                except: lg_stats[lg]["roi"] += 1.0
             else:
                 lg_stats[lg]["l"] += 1
-                try: lg_stats[lg]["roi"] -= float(t.get("units",1.0) or 1.0)
-                except: lg_stats[lg]["roi"] -= 1.0
+            lg_stats[lg]["rows"].append(t)
+        for lg, st in lg_stats.items():
+            st["roi"], st["priced"] = _pl(st.pop("rows"))
 
         top_leagues = []
         for lg, s in lg_stats.items():
             tot = s["w"] + s["l"]
-            if tot >= 3:
+            if tot >= 3 and s["priced"]:
                 top_leagues.append((lg, s["w"], tot, round(s["roi"],1)))
         top_leagues.sort(key=lambda x: (-x[3], -x[1]))
 
@@ -7550,11 +7568,13 @@ def _get_market_stats_from_supabase(market_id):
             "won": len(won), "lost": len(lost), "total": total,
             "pct": round(len(won)/total*100),
             "roi": round(roi, 1),
+            "priced": priced,
             "month_name": month_name,
             "month_won": len(m_won), "month_lost": len(m_lost),
             "month_total": m_total,
             "month_pct": round(len(m_won)/m_total*100) if m_total else 0,
             "month_roi": round(m_roi, 1),
+            "month_priced": m_priced,
             "top_leagues": top_leagues[:3],
         }
     except Exception as e:
@@ -7707,13 +7727,16 @@ def _ntr_market_daily_card(market_id, title, target_date, today_count):
         roi_s = f"+{roi:g}" if roi >= 0 else f"{roi:g}"
         pct = int(ms.get("pct", 0) or 0)
         e = "🟢" if roi >= 0 else "🔴"
-        msg += f"🎯 Markt-Bewertung: <b>{ms.get('won',0)}/{ms.get('total',0)}</b> ({pct}%) · {roi_s}U {e}{nl}"
+        # Units nur zeigen, wenn es Tipps mit echter Quote gibt (kein "+0U" bzw. "Profit n/a").
+        _pl_s = f" · {roi_s}U {e}" if int(ms.get("priced", ms.get("total", 0)) or 0) > 0 else ""
+        msg += f"🎯 Markt-Bewertung: <b>{ms.get('won',0)}/{ms.get('total',0)}</b> ({pct}%){_pl_s}{nl}"
 
         if ms.get("month_total", 0):
             mroi = float(ms.get("month_roi", 0) or 0)
             mroi_s = f"+{mroi:g}" if mroi >= 0 else f"{mroi:g}"
             me = "🟢" if mroi >= 0 else "🔴"
-            msg += f"📅 {ms.get('month_name','Monat')}: {ms.get('month_won',0)}/{ms.get('month_total',0)} ({ms.get('month_pct',0)}%) · {mroi_s}U {me}{nl}"
+            _mpl_s = f" · {mroi_s}U {me}" if int(ms.get("month_priced", ms.get("month_total", 0)) or 0) > 0 else ""
+            msg += f"📅 {ms.get('month_name','Monat')}: {ms.get('month_won',0)}/{ms.get('month_total',0)} ({ms.get('month_pct',0)}%){_mpl_s}{nl}"
 
         if ms.get("top_leagues"):
             msg += f"{nl}<b>🏆 Top Ligen dieser Gruppe:</b>{nl}"
