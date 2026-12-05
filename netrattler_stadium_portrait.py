@@ -87,9 +87,15 @@ def _verified_time(tip):
     except (ValueError,TypeError,OverflowError):
         return ""
 
-def _h2h_rows(tip, kickoff):
+def _h2h_rows(tip, kickoff, home, away):
     """Only trusted, confirmed prior score rows; no inferred model aggregates."""
     if tip.get("h2h_source") not in {"verified_history", "api_football"} or not kickoff:
+        return []
+    from netrattler_crest_identity import same_club
+    order = tip.get("h2h_evidence_order")
+    if not isinstance(order, (list, tuple)) or len(order) != 2:
+        return []
+    if not same_club(order[0], home) or not same_club(order[1], away):
         return []
     matches = tip.get("h2h_recent")
     if not isinstance(matches, list):
@@ -143,7 +149,7 @@ def render_regular(market, selection, tip, home, away, first, second, price, res
         spec["tip"] = {"1": "1 · HEIMSIEG", "X": "X · UNENTSCHIEDEN", "2": "2 · AUSWÄRTSSIEG",
                        "1X": "1X · HEIMSIEG ODER REMIS", "X2": "X2 · REMIS ODER AUSWÄRTSSIEG",
                        "12": "12 · HEIM- ODER AUSWÄRTSSIEG"}.get(selection, selection)
-        spec["h2h"] = _h2h_rows(tip, kick)
+        spec["h2h"] = _h2h_rows(tip, kick, home, away)
         ft = re.fullmatch(r"(\d{1,2})\s*[-:–]\s*(\d{1,2})", str((result or {}).get("ft") or "").strip())
         if ft and state in {"GEWONNEN", "VERLOREN"}:
             spec["final_score"] = f"{int(ft[1])}:{int(ft[2])}"

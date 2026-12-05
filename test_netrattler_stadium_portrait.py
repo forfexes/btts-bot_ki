@@ -99,6 +99,8 @@ def test_one_x_two_structured_history_only():
             {"date":"2026-11-21","home_goals":2,"away_goals":0},
             {"date":"2026-11-21","home_goals":2,"away_goals":0},
             {"date":"2026-11-20","home_goals":False,"away_goals":1}]
-    assert stadium._h2h_rows({"h2h_recent":rows}, "25.11.2026 · 19:00") == []
-    assert stadium._h2h_rows({"h2h_recent":rows,"h2h_source":"verified_history"},
-                            "25.11.2026 · 19:00") == [("21.11.2026","2:0")]
+    tip = {"h2h_recent":rows,"h2h_source":"verified_history"}
+    fixture = ("25.11.2026 · 19:00", "Freiburg", "Hoffenheim")
+    assert stadium._h2h_rows(tip, *fixture) == []
+    assert stadium._h2h_rows({**tip,"h2h_evidence_order":["Hoffenheim","Freiburg"]}, *fixture) == []
+    assert stadium._h2h_rows({**tip,"h2h_evidence_order":["Freiburg","Hoffenheim"]}, *fixture) == [("21.11.2026","2:0")]
