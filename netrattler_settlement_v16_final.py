@@ -2956,6 +2956,39 @@ def telegram_send(chat_id: str, text: str) -> bool:
     return False
 
 
+_REPEATED_LINE_RE = re.compile(r"\b((?:over|under)\s+\d+(?:\.\d+)?)(?:\s+\1\b)+", re.I)
+
+
+def builder_result_leg_name(leg: Dict[str, Any]) -> str:
+    """Leg name for builder evaluations: same label as the builder card (category + N+ line),
+    raw provider text only as fallback with doubled line suffixes collapsed ("Over 0.5 Over 0.5")."""
+    pl = str(leg.get("player") or "").strip()
+    pl = re.sub(r"\s+player's$", "", pl, flags=re.I).strip()
+    label = ""
+    try:
+        from types import SimpleNamespace
+        from netrattler_builder_cards import builder_leg_label
+        if str(leg.get("category") or "").strip():
+            label = builder_leg_label(SimpleNamespace(category=leg.get("category"), line=leg.get("line"),
+                                                      market=leg.get("market")))
+    except Exception:
+        label = ""
+    if (not label or "Linie prüfen" in label or label == str(leg.get("category") or "")
+            or label == str(leg.get("market") or "")):
+        label = str(leg.get("market") or "").strip()
+        if " | " in label:
+            parts = [p.strip() for p in label.split(" | ") if p.strip()]
+            kept: List[str] = []
+            for part in parts:
+                if not any(part.lower() in k.lower() for k in kept):
+                    kept.append(part)
+            label = " · ".join(kept)
+        label = _REPEATED_LINE_RE.sub(r"\1", label)
+    if pl and pl.lower() not in label.lower():
+        label = f"{pl} {label}".strip()
+    return label or pl
+
+
 def format_builder_result(row: Dict[str, Any]) -> str:
     """Eigene Auswertung eines Builders: Ergebnis je Bein, keine ROI-/Profitzeilen (Builder haben keine echte Gesamtquote)."""
     import html
@@ -2976,10 +3009,7 @@ def format_builder_result(row: Dict[str, Any]) -> str:
     lines = [head]
     for lp in legs:
         leg = lp.get("leg") or {}
-        name = str(leg.get("market") or leg.get("player") or "").strip()
-        pl = str(leg.get("player") or "").strip()
-        if pl and pl.lower() not in name.lower():
-            name = f"{pl} {name}"
+        name = builder_result_leg_name(leg)
         detail = str(lp.get("reason") or "")
         actual = detail.split(" · ")[1] if lp.get("status") in ("win", "loss") and detail.count(" · ") >= 2 else ""
         lines.append(f"  {leg_icon.get(lp.get('status'), '⏳')} {html.escape(name)}" + (f" → {html.escape(actual)}" if actual else ""))

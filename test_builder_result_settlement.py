@@ -39,3 +39,15 @@ def test_duplicate_legs_shown_and_counted_once():
     assert "1/2 Beine" in text
     summary = st.format_settlement({**row, "result_label": "❌", "reason": "r", "profit": None})
     assert summary.count("X 2+ Schüsse") == 1
+
+
+def test_builder_result_leg_name_uses_card_label_and_collapses_raw_duplicates():
+    import netrattler_settlement_v16_final as st
+    assert st.builder_result_leg_name({"player": "Jefferson Savarino", "category": "sot", "line": 1.0,
+                                       "market": "Jefferson Savarino Total Shots On Target Over 0.5 Over 0.5"}) \
+        == "Jefferson Savarino 1+ Shots on Target (Schüsse aufs Tor)"
+    assert st.builder_result_leg_name({"player": "X Y", "category": "", "market": "X Y Corners Over 0.5 Over 0.5"}) \
+        == "X Y Corners Over 0.5"
+    name = st.builder_result_leg_name({"player": "Kenan Yildiz Player's", "category": "weird",
+                                       "market": "Kenan Yildiz Player's shots | Player's shots | Line Over 1.5"})
+    assert name.count("Player's shots") == 1
