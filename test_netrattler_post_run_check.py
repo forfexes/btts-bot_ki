@@ -225,3 +225,17 @@ class DeferredBuilderGateTests(unittest.TestCase):
                "MASTER BUILDER send failed/no message_id: B\n"
                "Builder Engine: 0 Builder gesendet\n")
         self.assertEqual(m.coverage_warnings(log), [])
+
+
+class SuspendedProviderHintTests(unittest.TestCase):
+    def test_suspended_api_football_is_named_as_cause(self):
+        import netrattler_post_run_check as prc
+        log = ("API-Football Bulk: 0 Spiele, API meldet errors={'access': 'Your account is suspended, check on x'}\n"
+               "Coverage: btts=no_candidates, over25=edge_or_probability_filter\n")
+        issues = prc.coverage_warnings(log)
+        self.assertIn('No candidates: btts', issues)
+        self.assertTrue(any('API-Football-Konto gesperrt' in i for i in issues))
+
+    def test_no_hint_without_issues(self):
+        import netrattler_post_run_check as prc
+        self.assertEqual(prc.coverage_warnings("API-Football account is suspended\n"), [])

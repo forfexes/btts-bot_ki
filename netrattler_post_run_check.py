@@ -66,6 +66,8 @@ def coverage_warnings(log_text):
                 issues.append('No candidates: ' + ', '.join(missing))
         if 'Builder Engine: 0 Builder' in line and not all_already_delivered and not model_delivered and not pool_gated:
             issues.append('Builder Engine sent zero builders')
+    if issues and re.search(r'API-Football[^\n]*account is suspended', log_text, re.I):
+        issues.append('Ursache: API-Football-Konto gesperrt (Provider-Dashboard pruefen)')
     return list(dict.fromkeys(issues))
 
 
