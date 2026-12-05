@@ -27,13 +27,25 @@ def _sig(name):
 
 _STOP = {"fc", "sc", "cf", "afc", "fk", "sk", "ac", "as", "cd", "ca", "club"}
 
+# Exact senior club spellings observed across the fixture and history feeds.
+_CLUB_ALIASES = {
+    frozenset(label.split()): frozenset(canonical.split())
+    for canonical, aliases in (
+        ("tsg 1899 hoffenheim", ("hoffenheim", "tsg hoffenheim", "1899 hoffenheim", "tsg 1899 hoffenheim")),
+        ("west bromwich albion", ("west brom", "west bromwich", "west bromwich albion")),
+    )
+    for label in aliases
+}
+
+
 
 def same_team(a, b):
     """Only club spelling differences; never another club sharing a long token."""
     def tokens(value):
         text = unicodedata.normalize("NFKD", str(value or "").lower())
         text = "".join(c for c in text if not unicodedata.combining(c))
-        return {t for t in re.findall(r"[a-z0-9]+", text) if t not in _STOP | {"bc", "acf"}}
+        raw = frozenset(t for t in re.findall(r"[a-z0-9]+", text) if t not in _STOP | {"bc", "acf"})
+        return _CLUB_ALIASES.get(raw, raw)
     ta, tb = tokens(a), tokens(b)
     if not ta or not tb:
         return False
