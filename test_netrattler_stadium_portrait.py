@@ -104,3 +104,29 @@ def test_one_x_two_structured_history_only():
     assert stadium._h2h_rows(tip, *fixture) == []
     assert stadium._h2h_rows({**tip,"h2h_evidence_order":["Hoffenheim","Freiburg"]}, *fixture) == []
     assert stadium._h2h_rows({**tip,"h2h_evidence_order":["Freiburg","Hoffenheim"]}, *fixture) == [("21.11.2026","2:0")]
+
+
+def test_one_x_two_settlement_keeps_selected_layout(monkeypatch):
+    from netrattler_master_cards import render_match
+    import netrattler_master_cards as legacy
+    import netrattler_one_x_two_card as compact
+    monkeypatch.setenv("NETRATTLER_BLOCK_OVERPAINTED_MASTERS", "1")
+    tip = {**_sample(), "selection":"1", "tip_eligible":True}
+    result = {"marks":{"0":"won"},"ft":"2-1"}
+    with patch.object(legacy,"render_match",wraps=render_match) as before, \
+         patch.object(compact,"render",wraps=compact.render) as after:
+        old = adapter.render([("1x2",{**tip,"card_template_version":stadium.VERSION})],
+                             "2026-11-25",crest_provider=_crest_bytes,result=result)
+        new = adapter.render([("1x2",{**tip,"card_template_version":stadium.ONE_X_TWO_VERSION})],
+                             "2026-11-25",crest_provider=_crest_bytes,result=result)
+    before.assert_called_once()
+    after.assert_called_once()
+    assert before.call_args.args[0]["result"] == "GEWONNEN"
+    assert after.call_args.args[0]["final_score"] == "2:1"
+    assert old != new
+    for version in (stadium.VERSION, stadium.ONE_X_TWO_VERSION):
+        assert stadium.can_edit_regular_layout("1x2", version)
+    assert not stadium.can_edit_regular_layout("1x2", None)
+    assert not stadium.can_edit_regular_layout("1x2", "unknown")
+    assert not stadium.can_edit_regular_layout("over25", stadium.ONE_X_TWO_VERSION)
+    assert stadium.can_edit_regular_layout("over25", stadium.VERSION)

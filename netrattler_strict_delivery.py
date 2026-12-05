@@ -5,7 +5,7 @@ from PIL import Image, ImageChops
 from netrattler_premium_live_bridge import _split_match, _book_price
 from netrattler_visual_gate import club_same
 from netrattler_scorer_qualification import qualifies
-from netrattler_stadium_portrait import REGULAR, VERSION, DIMENSIONS, load_master, _verified_time
+from netrattler_stadium_portrait import REGULAR, DIMENSIONS, load_master, _verified_time, regular_card_version
 
 def scorer_eligible(tip):
     try:
@@ -77,7 +77,7 @@ def send_regular(cards,token,chat,market,tip,target_date,log=print):
             log("ORIGINAL_CARD_DEFERRED: fixture day differs from target date")
             return None
         row["commence_time"]=stamp
-        row["card_template_version"]=VERSION
+        row["card_template_version"]=regular_card_version(market)
         entries=[(market,row)]
         payload=cards.render_card(entries,target_date)
         if not verified_regular_payload(payload):

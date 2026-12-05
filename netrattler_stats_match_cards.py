@@ -1105,8 +1105,8 @@ def send_cards(tips_by_market, target_date, token, stats_chat, log=print):
                 sent += 1
                 if mid is not True:
                     if os.getenv("NETRATTLER_BLOCK_OVERPAINTED_MASTERS","1") != "0":
-                        from netrattler_stadium_portrait import VERSION
-                        entries=[(m,{**t,"card_template_version":VERSION}) for m,t in entries]
+                        from netrattler_stadium_portrait import regular_card_version
+                        entries=[(m,{**t,"card_template_version":regular_card_version(m)}) for m,t in entries]
                     save_card(stats_chat, mid, entries, target_date, log)
             if pause:
                 time.sleep(pause)
@@ -1307,7 +1307,7 @@ def update_cards_with_results(token, results, log=print):
     # Do not overwrite historical Telegram media with an opaque re-render.
     strict = os.getenv("NETRATTLER_BLOCK_OVERPAINTED_MASTERS", "1") != "0"
     if strict:
-        from netrattler_stadium_portrait import VERSION, REGULAR, master_ready
+        from netrattler_stadium_portrait import can_edit_regular_layout, master_ready
         if not master_ready():
             log("NETRATTLER original photo edit deferred: no exact stadium master")
             return 0
@@ -1355,7 +1355,8 @@ def update_cards_with_results(token, results, log=print):
                     continue
                 if strict:
                     # Never migrate a historical image to this new layout implicitly.
-                    if len(entries)!=1 or entries[0][0] not in REGULAR or entries[0][1].get("card_template_version")!=VERSION:
+                    if len(entries)!=1 or not can_edit_regular_layout(
+                            entries[0][0], entries[0][1].get("card_template_version")):
                         continue
                 elif os.getenv("SETTLEMENT_TG_ORIGINAL_EDIT_ONLY", "0") == "1":
                     # Only the BTTS clean, verified owner plate is now

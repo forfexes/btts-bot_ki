@@ -176,3 +176,17 @@ def test_corner_photo_failure_never_sends_legacy_text(monkeypatch):
             for name in ("send_telegram", "mark_tip_sent", "format_corners_message", "save_to_supabase"):
                 namespace[name].assert_not_called()
             assert tip["time"] == "Zeit nicht bestätigt"
+
+
+def test_new_1x2_send_stamps_compact_layout_version_before_and_after_send():
+    from netrattler_stadium_portrait import ONE_X_TWO_VERSION
+    cards=Mock()
+    cards.render_card.return_value=_master_png()
+    cards._send_photo.return_value=123
+    tip={"match":"QA HOME vs QA AWAY","oddsYes":2.56,"bookmaker":"Pinnacle",
+         "commence_time":"2099-11-25T18:00:00Z","selection":"1"}
+    assert send_regular(cards,"QA","QA","1x2",tip,"2099-11-25")==123
+    entries=cards.render_card.call_args.args[0]
+    assert entries[0][1]["card_template_version"]==ONE_X_TWO_VERSION
+    assert cards.save_card.call_args.args[2]==entries
+    assert "card_template_version" not in tip

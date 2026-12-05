@@ -17,6 +17,7 @@ MASTER = Path(__file__).resolve().parent / "assets/premium_master/netrattler_mas
 DIGEST = "b240ae8aafd192a2ee4bd39c30add32e6bcccd7aa2110ea9bfb7e42d488cae3b"
 DIMENSIONS = (1122, 1402)
 VERSION = "master-background-20261127"
+ONE_X_TWO_VERSION = "compact-1x2-20261205"
 REGULAR = frozenset({"btts", "over25", "btts_ht", "over15_ht", "1x2", "var"})
 TITLES = {"btts":"BTTS", "over25":"OVER 2.5", "btts_ht":"BTTS · 1. HALBZEIT",
           "over15_ht":"OVER 1.5 · 1. HALBZEIT", "1x2":"1X2", "var":"VAR"}
@@ -121,6 +122,17 @@ def _h2h_rows(tip, kickoff, home, away):
     return rows[:3]
 
 
+def regular_card_version(market):
+    return ONE_X_TWO_VERSION if market == "1x2" else VERSION
+
+
+def can_edit_regular_layout(market, version):
+    return market in REGULAR and (
+        version == regular_card_version(market) or
+        (market == "1x2" and version == VERSION)
+    )
+
+
 def render_regular(market, selection, tip, home, away, first, second, price, result=None):
     """Regular single-market card on the pinned master background."""
     if market not in REGULAR:
@@ -144,7 +156,7 @@ def render_regular(market, selection, tip, home, away, first, second, price, res
                 league=str(tip.get("league") or "").strip() or None,
                 kickoff=kick or None, result=state, stats=[],
                 regular_presentation=(market in {"btts", "over25", "btts_ht", "over15_ht"}))
-    if market == "1x2":
+    if market == "1x2" and not (result is not None and tip.get("card_template_version") == VERSION):
         from netrattler_one_x_two_card import render
         spec["tip"] = {"1": "1 · HEIMSIEG", "X": "X · UNENTSCHIEDEN", "2": "2 · AUSWÄRTSSIEG",
                        "1X": "1X · HEIMSIEG ODER REMIS", "X2": "X2 · REMIS ODER AUSWÄRTSSIEG",
