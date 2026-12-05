@@ -83,6 +83,9 @@ STOPWORDS = {
     "fc", "cf", "ac", "sc", "sv", "afc", "cfc", "club", "football", "futbol",
     "soccer", "team", "national", "men", "women", "w", "reserves", "reserve",
     "the", "de", "del", "da", "do", "du", "la", "le", "el", "cd", "ud",
+    # Club-form prefixes: ESPN reports "AS Roma"/"SS Lazio" while tips carry "Roma"/"Lazio";
+    # without these the strict settlement match left such tips pending (2026-12-04 Bologna vs Roma).
+    "as", "ss",
 }
 
 
