@@ -97,3 +97,13 @@ def test_settlement_history_page_failure_aborts(monkeypatch):
     import pytest
     with pytest.raises(SystemExit):
         st.existing_settlements()
+
+
+def test_match_result_text_column_json_matches_dict():
+    import json
+    mr = {"home": "Toulouse", "away": "PSG", "home_score": 0, "away_score": 2, "raw": {"id": 1}}
+    existing = [{"settlement_id": "a", "status": "pending", "match_result": json.dumps(mr)}]
+    settled = [{"settlement_id": "a", "status": "pending", "match_result": {**mr, "raw": {"id": 2}, "match_score": 1.0}}]
+    assert st.changed_settlements(settled, existing) == []
+    settled[0]["match_result"]["away_score"] = 3
+    assert len(st.changed_settlements(settled, existing)) == 1

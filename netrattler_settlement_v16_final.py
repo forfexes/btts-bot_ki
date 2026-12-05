@@ -3204,6 +3204,12 @@ _MATCH_RESULT_VOLATILE = ("raw", "match_score", "result_source", "_result_table"
 
 
 def _cmp_field(key: str, value: Any) -> str:
+    # match_result is a TEXT column: the stored value comes back as a JSON string.
+    if key == "match_result" and isinstance(value, str) and value.strip()[:1] in ("{", "["):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            pass
     if key == "match_result" and isinstance(value, dict):
         value = {k: v for k, v in value.items() if k not in _MATCH_RESULT_VOLATILE}
     return _cmp_value(value)
@@ -3229,7 +3235,7 @@ def changed_settlements(settled: Sequence[Dict[str, Any]], existing: Sequence[Di
             diff_keys.update(changed)
             for k in changed:
                 if k not in CHANGED_SETTLEMENT_SAMPLES:
-                    CHANGED_SETTLEMENT_SAMPLES[k] = {"old": _cmp_value(cur.get(k))[:160], "new": _cmp_value(row.get(k))[:160]}
+                    CHANGED_SETTLEMENT_SAMPLES[k] = {"old": _cmp_field(k, cur.get(k))[:160], "new": _cmp_field(k, row.get(k))[:160]}
             out.append(row)
     if diff_keys:
         CHANGED_SETTLEMENT_KEYS.clear()
