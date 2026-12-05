@@ -259,11 +259,33 @@ def sb_get(table: str, params: Dict[str, str], quiet: bool = True) -> List[Dict[
 
 
 
+# Unique tie-breaker per paged table. Offset paging over a non-unique sort key (settled_at,
+# date) returns pages in unstable order: rows get skipped/duplicated between pages, the settlement
+# then treats ~900 existing rows as new and rewrites them every run (and misreads their status).
+_PAGE_TIEBREAK = {
+    "netrattler_settlements": "settlement_id",
+    "tips": "id",
+    "netrattler_builder_picks": "builder_id",
+    "netrattler_card_diag": "id",
+}
+
+
+def _stable_page_order(table: str, params: Dict[str, str]) -> Dict[str, str]:
+    key = _PAGE_TIEBREAK.get(table)
+    if not key:
+        return params
+    order = str(params.get("order") or "").strip()
+    cols = [part.split(".")[0] for part in order.split(",") if part.strip()]
+    if key not in cols:
+        params["order"] = f"{order},{key}.asc" if order else f"{key}.asc"
+    return params
+
+
 def sb_get_paged(table: str, params: Dict[str, str], max_rows: int = 10000, page_size: int = 1000, quiet: bool = True) -> List[Dict[str, Any]]:
     """PostgREST paging: Supabase projects often cap one response at 1000 rows."""
     output: List[Dict[str, Any]] = []
     offset = 0
-    base = dict(params or {})
+    base = _stable_page_order(table, dict(params or {}))
     base.pop("limit", None)
     base.pop("offset", None)
     while len(output) < max_rows:
@@ -3136,6 +3158,18 @@ def _cmp_value(value: Any) -> str:
     return json.dumps(value, sort_keys=True, default=str, ensure_ascii=False)
 
 
+# match_result carries the provider row ("raw") and the fuzzy match_score. The same fixture is
+# often found via another source/order on the next run -> identical scores, different raw blob.
+# That alone must not rewrite the settlement (status/reason/scores are compared separately).
+_MATCH_RESULT_VOLATILE = ("raw", "match_score", "result_source", "_result_table")
+
+
+def _cmp_field(key: str, value: Any) -> str:
+    if key == "match_result" and isinstance(value, dict):
+        value = {k: v for k, v in value.items() if k not in _MATCH_RESULT_VOLATILE}
+    return _cmp_value(value)
+
+
 def changed_settlements(settled: Sequence[Dict[str, Any]], existing: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Nur neue oder inhaltlich geaenderte Settlements upserten.
     Frueher wurden bei jedem Lauf alle ~3300 offenen Zeilen samt JSON-Payload neu geschrieben
@@ -3151,7 +3185,7 @@ def changed_settlements(settled: Sequence[Dict[str, Any]], existing: Sequence[Di
             diff_keys["<new>"] += 1
             out.append(row)
             continue
-        changed = [k for k, v in row.items() if k != "settled_at" and _cmp_value(v) != _cmp_value(cur.get(k))]
+        changed = [k for k, v in row.items() if k != "settled_at" and _cmp_field(k, v) != _cmp_field(k, cur.get(k))]
         if changed:
             diff_keys.update(changed)
             for k in changed:
