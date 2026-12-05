@@ -85,8 +85,20 @@ def test_regular_presentation_scope(market, monkeypatch):
         assert ((561, 562), "25.11.2026 · 19:00") in drawn
         assert ((561, 1304), "@prophunter") in drawn
         assert ((561, 1234), "AUSWERTUNG  GEWONNEN") in drawn
-    else:
+    elif market != "1x2":
         assert ((561, 1304), "NETRATTLER AI") in drawn
 
 def test_unverified_naive_time_never_rendered():
     assert not stadium._verified_time({"commence_time":"2026-11-25T18:00:00"})
+
+
+def test_one_x_two_structured_history_only():
+    rows = [{"date":"2026-11-25","home_goals":9,"away_goals":9},
+            {"date":"2026-11-22","home_goals":1,"away_goals":0},
+            {"date":"2026-11-22","home_goals":0,"away_goals":1},
+            {"date":"2026-11-21","home_goals":2,"away_goals":0},
+            {"date":"2026-11-21","home_goals":2,"away_goals":0},
+            {"date":"2026-11-20","home_goals":False,"away_goals":1}]
+    assert stadium._h2h_rows({"h2h_recent":rows}, "25.11.2026 · 19:00") == []
+    assert stadium._h2h_rows({"h2h_recent":rows,"h2h_source":"verified_history"},
+                            "25.11.2026 · 19:00") == [("21.11.2026","2:0")]

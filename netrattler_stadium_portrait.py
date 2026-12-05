@@ -3,7 +3,8 @@
 No screenshot patches, replacement master, external calls or Telegram access.
 The file must be uploaded verbatim to the pinned repository path.
 """
-from datetime import datetime
+from datetime import date, datetime
+import re
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
@@ -86,6 +87,34 @@ def _verified_time(tip):
     except (ValueError,TypeError,OverflowError):
         return ""
 
+def _h2h_rows(tip, kickoff):
+    """Only trusted, confirmed prior score rows; no inferred model aggregates."""
+    if tip.get("h2h_source") not in {"verified_history", "api_football"} or not kickoff:
+        return []
+    matches = tip.get("h2h_recent")
+    if not isinstance(matches, list):
+        return []
+    cutoff = datetime.strptime(kickoff[:10], "%d.%m.%Y").date()
+    grouped = {}
+    for item in matches[:10]:
+        if not isinstance(item, dict):
+            continue
+        try:
+            day = date.fromisoformat(item.get("date", ""))
+        except (TypeError, ValueError):
+            continue
+        h, a = item.get("home_goals"), item.get("away_goals")
+        if day >= cutoff or any(type(g) is not int or not 0 <= g <= 50 for g in (h, a)):
+            continue
+        grouped.setdefault(day, set()).add((h, a))
+    rows = []
+    for day, scores in sorted(grouped.items(), reverse=True):
+        if len(scores) == 1:
+            h, a = next(iter(scores))
+            rows.append((day.strftime("%d.%m.%Y"), f"{h}:{a}"))
+    return rows[:3]
+
+
 def render_regular(market, selection, tip, home, away, first, second, price, result=None):
     """Regular single-market card on the pinned master background."""
     if market not in REGULAR:
@@ -109,4 +138,14 @@ def render_regular(market, selection, tip, home, away, first, second, price, res
                 league=str(tip.get("league") or "").strip() or None,
                 kickoff=kick or None, result=state, stats=[],
                 regular_presentation=(market in {"btts", "over25", "btts_ht", "over15_ht"}))
+    if market == "1x2":
+        from netrattler_one_x_two_card import render
+        spec["tip"] = {"1": "1 · HEIMSIEG", "X": "X · UNENTSCHIEDEN", "2": "2 · AUSWÄRTSSIEG",
+                       "1X": "1X · HEIMSIEG ODER REMIS", "X2": "X2 · REMIS ODER AUSWÄRTSSIEG",
+                       "12": "12 · HEIM- ODER AUSWÄRTSSIEG"}.get(selection, selection)
+        spec["h2h"] = _h2h_rows(tip, kick)
+        ft = re.fullmatch(r"(\d{1,2})\s*[-:–]\s*(\d{1,2})", str((result or {}).get("ft") or "").strip())
+        if ft and state in {"GEWONNEN", "VERLOREN"}:
+            spec["final_score"] = f"{int(ft[1])}:{int(ft[2])}"
+        return render(spec, home, away, first, second)
     return M.render_match(spec, home, away, first, second)
