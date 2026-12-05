@@ -51,8 +51,49 @@ def test_match_result_source_swap_with_same_scores_is_not_rewritten():
 
 
 def test_paged_settlement_load_has_unique_tiebreaker():
-    assert st._stable_page_order("netrattler_settlements", {"order": "settled_at.desc.nullslast"})["order"] \
-        == "settled_at.desc.nullslast,settlement_id.asc"
     assert st._stable_page_order("tips", {"order": "date.desc"})["order"] == "date.desc,id.asc"
     assert st._stable_page_order("tips", {"order": "id.desc"})["order"] == "id.desc"
     assert "order" not in st._stable_page_order("match_results", {})
+
+
+class _Resp:
+    def __init__(self, rows, code=200):
+        import json as _j
+        self.status_code = code
+        self._rows = rows
+        self.text = _j.dumps(rows)
+
+    def json(self):
+        return self._rows
+
+
+def test_settlement_history_uses_keyset_paging_and_keeps_newest_first(monkeypatch):
+    data = [{"settlement_id": f"s{i:05d}", "settled_at": (None if i % 3 == 0 else f"2026-11-{1 + i % 28:02d}T00:00:00")}
+            for i in range(1, 1201)]
+    calls = []
+
+    def fake_get(url, headers=None, params=None, timeout=None):
+        calls.append(dict(params))
+        last = (params.get("settlement_id") or "gt.").split("gt.", 1)[1]
+        rows = [r for r in data if r["settlement_id"] > last][: int(params["limit"])]
+        return _Resp(rows)
+
+    monkeypatch.setattr(st, "SUPABASE_URL", "https://x.test")
+    monkeypatch.setattr(st, "SUPABASE_KEY", "k")
+    monkeypatch.setattr(st.requests, "get", fake_get)
+    rows = st.existing_settlements()
+    assert len(rows) == 1200 and len({r["settlement_id"] for r in rows}) == 1200
+    assert all("offset" not in c and c["order"] == "settlement_id.asc" for c in calls)
+    dated = [r["settled_at"] for r in rows if r["settled_at"]]
+    assert dated == sorted(dated, reverse=True)
+    assert rows[-1]["settled_at"] is None
+
+
+def test_settlement_history_page_failure_aborts(monkeypatch):
+    monkeypatch.setattr(st, "SUPABASE_URL", "https://x.test")
+    monkeypatch.setattr(st, "SUPABASE_KEY", "k")
+    monkeypatch.setattr(st.time, "sleep", lambda s: None)
+    monkeypatch.setattr(st.requests, "get", lambda *a, **k: _Resp([], 500))
+    import pytest
+    with pytest.raises(SystemExit):
+        st.existing_settlements()

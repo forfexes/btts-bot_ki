@@ -263,7 +263,6 @@ def sb_get(table: str, params: Dict[str, str], quiet: bool = True) -> List[Dict[
 # date) returns pages in unstable order: rows get skipped/duplicated between pages, the settlement
 # then treats ~900 existing rows as new and rewrites them every run (and misreads their status).
 _PAGE_TIEBREAK = {
-    "netrattler_settlements": "settlement_id",
     "tips": "id",
     "netrattler_builder_picks": "builder_id",
     "netrattler_card_diag": "id",
@@ -279,6 +278,44 @@ def _stable_page_order(table: str, params: Dict[str, str]) -> Dict[str, str]:
     if key not in cols:
         params["order"] = f"{order},{key}.asc" if order else f"{key}.asc"
     return params
+
+
+def sb_get_keyset(table: str, key: str, params: Dict[str, str], max_rows: int = 20000,
+                  page_size: int = 500, retries: int = 3) -> Optional[List[Dict[str, Any]]]:
+    """Keyset paging over a unique, indexed key (PK). Stable and fast on wide rows, unlike
+    OFFSET + ORDER BY on a non-unique column. Returns None if a page fails after retries
+    (callers must not treat a truncated history as complete)."""
+    if not SUPABASE_URL or not SUPABASE_KEY:
+        return []
+    output: List[Dict[str, Any]] = []
+    last: Optional[str] = None
+    while len(output) < max_rows:
+        page_params = {k: v for k, v in (params or {}).items() if k not in {"order", "limit", "offset"}}
+        page_params["order"] = f"{key}.asc"
+        page_params["limit"] = str(min(page_size, max_rows - len(output)))
+        if last is not None:
+            page_params[key] = f"gt.{last}"
+        page = None
+        for attempt in range(retries):
+            try:
+                response = requests.get(f"{SUPABASE_URL}/rest/v1/{table}", headers=headers(),
+                                        params=page_params, timeout=60)
+                if response.status_code < 400:
+                    page = response.json() if response.text else []
+                    break
+                log(f"GET {table} keyset {response.status_code}: {response.text[:120]}", "WARN")
+            except Exception as exc:
+                log(f"GET {table} keyset: {str(exc)[:120]}", "WARN")
+            time.sleep(2 * (attempt + 1))
+        if page is None:
+            return None
+        if not page:
+            break
+        output.extend(page)
+        last = str(page[-1].get(key))
+        if len(page) < int(page_params["limit"]):
+            break
+    return output
 
 
 def sb_get_paged(table: str, params: Dict[str, str], max_rows: int = 10000, page_size: int = 1000, quiet: bool = True) -> List[Dict[str, Any]]:
@@ -2557,13 +2594,15 @@ def preserve_telegram_edit_receipts(rows: Sequence[Dict[str, Any]],
 
 
 def existing_settlements() -> List[Dict[str, Any]]:
-    rows = sb_get_paged(
-        "netrattler_settlements",
-        {"select": "*", "order": "settled_at.desc.nullslast"},
-        max_rows=20000,
-        quiet=True,
-    )
-    log(f"Settlement-Historie geladen: {len(rows)} (paged)")
+    rows = sb_get_keyset("netrattler_settlements", "settlement_id", {"select": "*"}, max_rows=20000)
+    if rows is None:
+        log("Settlement-Historie unvollstaendig geladen (Seitenfehler) -> Abbruch statt Fehlbewertung", "ERROR")
+        raise SystemExit(3)
+    # Previous order semantics: newest settled first (NULLs last), deterministic tie-break.
+    rows.sort(key=lambda r: str(r.get("settlement_id") or ""))
+    rows.sort(key=lambda r: str(r.get("settled_at") or ""), reverse=True)
+    rows.sort(key=lambda r: r.get("settled_at") is None)
+    log(f"Settlement-Historie geladen: {len(rows)} (keyset)")
     return rows
 
 def existing_status_map(rows: Sequence[Dict[str, Any]]) -> Dict[str, str]:
