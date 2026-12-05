@@ -26880,13 +26880,45 @@ def _ntr_ht_prob_plausible(prob_pct, odds):
         return False
 
 
+DAILY_REPORT_HOUR_UTC = int(os.getenv("DAILY_REPORT_HOUR_UTC", "8"))
+
+
+def _daily_report_due(now_utc, sent_today=None) -> bool:
+    """True im ersten Lauf ab DAILY_REPORT_HOUR_UTC, wenn heute noch kein 'report_sent'-Marker existiert.
+    Marker nicht lesbar -> nur im Stundenfenster selbst senden (kein Doppelversand bei DB-Ausfall)."""
+    if now_utc.hour < DAILY_REPORT_HOUR_UTC:
+        return False
+    if sent_today is None:
+        sent_today = _daily_report_sent_today(now_utc)
+    if sent_today is None:
+        return now_utc.hour == DAILY_REPORT_HOUR_UTC
+    return not sent_today
+
+
+def _daily_report_sent_today(now_utc):
+    """True/False ob heute (UTC) schon ein report_sent-Marker in netrattler_card_diag steht; None wenn unbekannt."""
+    if not (SUPABASE_URL and SUPABASE_KEY):
+        return None
+    try:
+        r = requests.get(f"{SUPABASE_URL}/rest/v1/netrattler_card_diag", timeout=8,
+                         headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}"},
+                         params={"select": "id", "info->>probe": "eq.stage", "info->>name": "eq.report_sent",
+                                 "info->>day": f"eq.{now_utc.date().isoformat()}", "limit": "1"})
+        if not r.ok:
+            return None
+        return bool(r.json())
+    except Exception:
+        return None
+
+
 def _stage_diag(name: str) -> None:
     """Timestamped stage marker in netrattler_card_diag (Actions logs are not readable here)."""
     try:
         if SUPABASE_URL and SUPABASE_KEY:
             requests.post(f"{SUPABASE_URL}/rest/v1/netrattler_card_diag", timeout=6,
                           headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}", "Content-Type": "application/json"},
-                          json={"info": {"probe": "stage", "name": name}})
+                          json={"info": {"probe": "stage", "name": name,
+                                         "day": datetime.now(timezone.utc).date().isoformat()}})
     except Exception:
         pass
 
@@ -28511,9 +28543,10 @@ def main():
     except Exception as _cw_exc:
         log(f"   🩺 Coverage Watchdog übersprungen: {str(_cw_exc)[:100]}", "WARN")
 
-    # Daily Report nach jedem 08:00 Run
+    # Daily Report: einmal pro Tag im ersten Lauf ab 08:00 UTC. Frueher nur bei hour == 8 -
+    # GitHub verschiebt Cron-Laeufe stark, in 100 Laeufen startete keiner in Stunde 08.
     now_utc = datetime.now(timezone.utc)
-    if now_utc.hour == 8:
+    if _daily_report_due(now_utc):
         send_daily_report()
         _stage_diag("report_sent")
         log("📊 Daily Report gesendet!")

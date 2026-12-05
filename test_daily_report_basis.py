@@ -44,5 +44,34 @@ class DailyReportBasis(unittest.TestCase):
         self.assertNotIn("m_won", body)
 
 
+class DailyReportDue(unittest.TestCase):
+    def _g(self):
+        nodes = [n for n in TREE.body if isinstance(n, ast.FunctionDef) and n.name == "_daily_report_due"]
+        g = {"DAILY_REPORT_HOUR_UTC": 8, "_daily_report_sent_today": lambda now: None}
+        exec(compile(ast.Module(nodes, []), "due", "exec"), g)
+        return g["_daily_report_due"]
+
+    def test_late_run_still_sends_once(self):
+        from datetime import datetime, timezone
+        due = self._g()
+        t = datetime(2026, 12, 5, 9, 47, tzinfo=timezone.utc)
+        self.assertTrue(due(t, sent_today=False))
+        self.assertFalse(due(t, sent_today=True))
+
+    def test_not_before_hour(self):
+        from datetime import datetime, timezone
+        self.assertFalse(self._g()(datetime(2026, 12, 5, 6, 17, tzinfo=timezone.utc), sent_today=False))
+
+    def test_unknown_marker_only_in_window(self):
+        from datetime import datetime, timezone
+        due = self._g()
+        self.assertTrue(due(datetime(2026, 12, 5, 8, 5, tzinfo=timezone.utc)))
+        self.assertFalse(due(datetime(2026, 12, 5, 13, 5, tzinfo=timezone.utc)))
+
+    def test_main_uses_due_check(self):
+        self.assertIn("if _daily_report_due(now_utc):", SRC)
+        self.assertNotIn("if now_utc.hour == 8:\n        send_daily_report()", SRC)
+
+
 if __name__ == "__main__":
     unittest.main()
