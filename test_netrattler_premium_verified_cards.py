@@ -8,7 +8,7 @@ from netrattler_premium_verified_cards import render_verified_png
 from netrattler_premium_telegram_adapter import render, MARKETS
 
 
-def crest():
+def crest(team=""):
     # Real premium emblems have a transparent external boundary. An
     # opaque, rectangular blue mock would be correctly rejected as a
     # pasted-on sticker on the original stadium owner artwork.
@@ -16,6 +16,9 @@ def crest():
     ImageDraw.Draw(im).ellipse((12, 12, 108, 108),
                                fill=(0, 160, 240, 255))
     im.putpixel((60, 60), (252, 220, 30, 255))
+    if team:  # distinct emblem per club: identical crests are rejected as a provider fault
+        ImageDraw.Draw(im).rectangle((50, 20, 54 + (sum(map(ord, team)) % 40), 40),
+                                     fill=(220, 30, 60, 255))
     with io.BytesIO() as out:
         im.save(out, format="PNG")
         return out.getvalue()
@@ -41,7 +44,7 @@ class PremiumVerifiedCardsTests(unittest.TestCase):
                     item.update(selection="YES", tip_eligible=True,
                                 settlement_rule_verified=True,
                                 commence_time="2026-11-19T18:30:00Z")
-                raw=render([(market,item)],"2026-11-19",crest_provider=lambda _:crest())
+                raw=render([(market,item)],"2026-11-19",crest_provider=lambda t:crest(t))
                 with Image.open(io.BytesIO(raw)) as im:
                     self.assertEqual(im.format,"PNG")
                     self.assertEqual(im.size,(1122,1402))
@@ -54,11 +57,11 @@ class PremiumVerifiedCardsTests(unittest.TestCase):
                        {"combined_odds_observed": True, "combined_quote_id": ""}):
             with self.subTest(unsafe=unsafe), self.assertRaisesRegex(ValueError,"combined bookmaker"):
                 render([("combo", {**base, **unsafe})], "2026-11-19",
-                       crest_provider=lambda _:crest())
+                       crest_provider=lambda t:crest(t))
         ok={**base,"combined_odds_observed":True,"combined_quote_id":"QA-CONFIRMED",
             "combined_odds":3.15}
         with Image.open(io.BytesIO(render([("combo",ok)],"2026-11-19",
-                       crest_provider=lambda _:crest()))) as image:
+                       crest_provider=lambda t:crest(t)))) as image:
             self.assertEqual(image.size,(1122,1402))
 
     def test_combo_uses_real_total_not_single_leg_odds_yes(self):
@@ -68,21 +71,21 @@ class PremiumVerifiedCardsTests(unittest.TestCase):
         with patch("netrattler_premium_telegram_adapter.render_verified_png",
                    wraps=render_verified_png) as renderer:
             render([("combo",base)],"2026-11-19",
-                   crest_provider=lambda _:crest())
+                   crest_provider=lambda t:crest(t))
         self.assertEqual(renderer.call_args.args[1][0]["bookmaker_odds"],3.15)
         with self.assertRaisesRegex(ValueError,"odds missing"):
             render([("combo",{**base,"combined_odds":None})],"2026-11-19",
-                   crest_provider=lambda _:crest())
+                   crest_provider=lambda t:crest(t))
 
     def test_one_x_two_conflicting_directions_rejected(self):
         for pair in ({"selection":"1","tip":"2"}, {"selection":"X","tip":"HOME"},
                      {"selection":"1X","tip":"X2"}):
             with self.subTest(pair=pair),self.assertRaisesRegex(ValueError,"Conflicting 1X2"):
                 render([("1x2",{**tip(),**pair})],"2026-11-19",
-                       crest_provider=lambda _:crest())
+                       crest_provider=lambda t:crest(t))
         for choice in ("1","X","2","1X","X2","12"):
             raw=render([("1x2",{**tip(),"selection":choice,"tip":choice})],
-                       "2026-11-19",crest_provider=lambda _:crest())
+                       "2026-11-19",crest_provider=lambda t:crest(t))
             with Image.open(io.BytesIO(raw)) as image:
                 self.assertEqual(image.size,(1122,1402))
 
@@ -95,7 +98,7 @@ class PremiumVerifiedCardsTests(unittest.TestCase):
         with patch("netrattler_premium_telegram_adapter.render_verified_png",
                    wraps=render_verified_png) as renders:
             raw=render([("var",base)],"2026-11-19",
-                       crest_provider=lambda _:crest())
+                       crest_provider=lambda t:crest(t))
         with Image.open(io.BytesIO(raw)) as image:
             self.assertEqual(image.size,(1122,1402))
         self.assertEqual(renders.call_args.args[0],"var")
@@ -114,7 +117,7 @@ class PremiumVerifiedCardsTests(unittest.TestCase):
         ):
             with self.subTest(unsafe=unsafe), self.assertRaises(ValueError):
                 render([("var",{**base,**unsafe})],"2026-11-19",
-                       crest_provider=lambda _:crest())
+                       crest_provider=lambda t:crest(t))
 
     def test_pixel_inspection_preserves_premium_master_header_and_real_crests(self):
         source=render_verified_png("over",[{
@@ -124,7 +127,7 @@ class PremiumVerifiedCardsTests(unittest.TestCase):
             "bookmaker":"verified_bookmaker",
         }])
         target=render([("over25",tip())],"2026-11-19",
-                      crest_provider=lambda _:crest())
+                      crest_provider=lambda t:crest(t))
         with Image.open(io.BytesIO(source)) as base, Image.open(io.BytesIO(target)) as result:
             before=base.convert("RGB").crop((0,0,1122,225))
             after=result.convert("RGB").crop((0,0,1122,225))
@@ -140,9 +143,9 @@ class PremiumVerifiedCardsTests(unittest.TestCase):
 
     def test_result_is_drawn_on_same_premium_master(self):
         before=render([("over25",tip())],"2026-11-19",
-                      crest_provider=lambda _:crest())
+                      crest_provider=lambda t:crest(t))
         after=render([("over25",tip())],"2026-11-19",
-                     crest_provider=lambda _:crest(),
+                     crest_provider=lambda t:crest(t),
                      result={"marks":{"0":"win"},"ft":"3:2"})
         self.assertNotEqual(before,after)
 
@@ -153,7 +156,7 @@ class PremiumVerifiedCardsTests(unittest.TestCase):
             with self.subTest(change=change):
                 with self.assertRaises(ValueError):
                     render([("over25",{**original,**change})],"2026-11-19",
-                           crest_provider=lambda _:crest())
+                           crest_provider=lambda t:crest(t))
         with self.assertRaisesRegex(ValueError,"crest"):
             render([("over25",original)],"2026-11-19",
                    crest_provider=lambda _:b"")
@@ -164,7 +167,7 @@ class PremiumVerifiedCardsTests(unittest.TestCase):
     def test_never_silently_drop_a_second_market(self):
         with self.assertRaisesRegex(ValueError,"single-market"):
             render([("over25",tip()),("btts",tip())],"2026-11-19",
-                   crest_provider=lambda _:crest())
+                   crest_provider=lambda t:crest(t))
 
     def test_direct_master_denies_unverified_source(self):
         with self.assertRaises(ValueError):
