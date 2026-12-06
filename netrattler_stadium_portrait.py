@@ -18,6 +18,7 @@ DIGEST = "b240ae8aafd192a2ee4bd39c30add32e6bcccd7aa2110ea9bfb7e42d488cae3b"
 DIMENSIONS = (1122, 1402)
 VERSION = "master-background-20261127"
 ONE_X_TWO_VERSION = "compact-1x2-20261205"
+BTTS_VERSION = "compact-btts-20261206"
 REGULAR = frozenset({"btts", "over25", "btts_ht", "over15_ht", "1x2", "var"})
 TITLES = {"btts":"BTTS", "over25":"OVER 2.5", "btts_ht":"BTTS · 1. HALBZEIT",
           "over15_ht":"OVER 1.5 · 1. HALBZEIT", "1x2":"1X2", "var":"VAR"}
@@ -123,13 +124,13 @@ def _h2h_rows(tip, kickoff, home, away):
 
 
 def regular_card_version(market):
-    return ONE_X_TWO_VERSION if market == "1x2" else VERSION
+    return {"1x2": ONE_X_TWO_VERSION, "btts": BTTS_VERSION}.get(market, VERSION)
 
 
 def can_edit_regular_layout(market, version):
     return market in REGULAR and (
         version == regular_card_version(market) or
-        (market == "1x2" and version == VERSION)
+        (market in {"1x2", "btts"} and version == VERSION)
     )
 
 
@@ -156,6 +157,24 @@ def render_regular(market, selection, tip, home, away, first, second, price, res
                 league=str(tip.get("league") or "").strip() or None,
                 kickoff=kick or None, result=state, stats=[],
                 regular_presentation=(market in {"btts", "over25", "btts_ht", "over15_ht"}))
+    if market == "btts" and not (result is not None and tip.get("card_template_version") == VERSION):
+        from netrattler_one_x_two_card import render_btts
+        from netrattler_premium_live_bridge import _book_price
+        try:
+            checked_price, bookmaker = _book_price(tip)
+        except ValueError:
+            bookmaker = None
+        else:
+            if checked_price != price:
+                bookmaker = None
+        spec["bookmaker"] = bookmaker
+        spec["tip"] = {"YES": "JA · BEIDE TREFFEN", "NO": "NEIN · NICHT BEIDE TREFFEN",
+                       "BTTS YES": "JA · BEIDE TREFFEN", "BTTS NO": "NEIN · NICHT BEIDE TREFFEN"
+                      }.get(str(selection).strip().upper(), selection)
+        ft = re.fullmatch(r"(\d{1,2})\s*[-:–]\s*(\d{1,2})", str((result or {}).get("ft") or "").strip())
+        if ft and state in {"GEWONNEN", "VERLOREN"}:
+            spec["final_score"] = f"{int(ft[1])}:{int(ft[2])}"
+        return render_btts(spec, home, away, first, second)
     if market == "1x2" and not (result is not None and tip.get("card_template_version") == VERSION):
         from netrattler_one_x_two_card import render
         spec["tip"] = {"1": "1 · HEIMSIEG", "X": "X · UNENTSCHIEDEN", "2": "2 · AUSWÄRTSSIEG",

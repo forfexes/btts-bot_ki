@@ -81,11 +81,11 @@ def test_regular_presentation_scope(market, monkeypatch):
         adapter.render([(market,item)],"2026-11-25",crest_provider=_crest_bytes,
                        result={"marks":{"0":"won"},"ft":"2-1"})
     drawn=[(call.args[1], call.args[2]) for call in labels.call_args_list]
-    if market in {"btts", "over25", "btts_ht", "over15_ht"}:
+    if market in {"over25", "btts_ht", "over15_ht"}:
         assert ((561, 562), "25.11.2026 · 19:00") in drawn
         assert ((561, 1304), "@prophunter") in drawn
         assert ((561, 1234), "AUSWERTUNG  GEWONNEN") in drawn
-    elif market != "1x2":
+    elif market not in {"1x2", "btts"}:
         assert ((561, 1304), "NETRATTLER AI") in drawn
 
 def test_unverified_naive_time_never_rendered():
@@ -130,3 +130,32 @@ def test_one_x_two_settlement_keeps_selected_layout(monkeypatch):
     assert not stadium.can_edit_regular_layout("1x2", "unknown")
     assert not stadium.can_edit_regular_layout("over25", stadium.ONE_X_TWO_VERSION)
     assert stadium.can_edit_regular_layout("over25", stadium.VERSION)
+
+
+def test_btts_compact_receipt_and_legacy_settlement(monkeypatch):
+    import netrattler_one_x_two_card as compact
+    import netrattler_master_cards as legacy
+    import netrattler_strict_delivery as gate
+    monkeypatch.setenv("NETRATTLER_BLOCK_OVERPAINTED_MASTERS", "1")
+    tip={**_sample(),"bookmaker":"Pinnacle","oddsYes":2.45,"probability":0.54,
+         "commence_time":"2026-12-07T00:00:00Z","selection":"YES","tip_eligible":True}
+    with patch.object(compact, "_text", wraps=compact._text) as labels:
+        raw=adapter.render([("btts",tip)], "2026-12-07", crest_provider=_crest_bytes)
+    words={str(call.args[2]) for call in labels.call_args_list}
+    assert {"Pinnacle","2.45","JA · BEIDE TREFFEN","07.12.2026 · 01:00","@prophunter","OFFEN"} <= words
+    assert gate.verified_regular_payload(raw)
+    result={"marks":{"0":"won"},"ft":"2-1"}
+    with patch.object(legacy, "render_match", wraps=legacy.render_match) as old_path:
+        legacy_body=adapter.render([("btts",{**tip,"card_template_version":stadium.VERSION})],
+                                   "2026-12-07",crest_provider=_crest_bytes,result=result)
+    assert old_path.call_count==1 and old_path.call_args.args[0]["result"]=="GEWONNEN"
+    with patch.object(compact, "_text", wraps=compact._text) as labels:
+        new_body=adapter.render([("btts",{**tip,"card_template_version":stadium.BTTS_VERSION})],
+                                "2026-12-07",crest_provider=_crest_bytes,result=result)
+    assert "GEWONNEN · 2:1" in {str(call.args[2]) for call in labels.call_args_list}
+    assert legacy_body != new_body
+    assert stadium.regular_card_version("btts")==stadium.BTTS_VERSION
+    assert stadium.can_edit_regular_layout("btts",stadium.VERSION)
+    assert stadium.can_edit_regular_layout("btts",stadium.BTTS_VERSION)
+    assert not stadium.can_edit_regular_layout("btts","unknown")
+    assert not stadium.can_edit_regular_layout("btts_ht",stadium.BTTS_VERSION)

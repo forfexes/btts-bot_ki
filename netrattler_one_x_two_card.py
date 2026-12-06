@@ -187,3 +187,22 @@ def render(spec, home, away, first, second):
     if spec.get("final_score"):
         result = f"{result} · {spec['final_score']}"
     return _finish(im, original, result)
+
+
+def render_btts(spec, home, away, first, second):
+    """Compact BTTS shares the same unchanged owner masthead and floating crests."""
+    im, original = _start("BTTS · BEIDE TEAMS TREFFEN", spec.get("league") or "")
+    _pair(im, home, away, first, second, clock=spec.get("kickoff") or "", contrast=True)
+    _pick(im, 552, spec["tip"], spec["odds"])
+    evidence = []
+    if spec.get("bookmaker"):
+        evidence.append(("Buchmacher", spec["bookmaker"]))
+    prob = spec.get("prob")
+    if prob is not None:
+        ev = (prob / 100.0 * spec["odds"] - 1.0) * 100.0
+        evidence.append(("Modell · Wahrscheinlichkeit / EV", f"{prob:.0f} %   /   {ev:+.1f} %"))
+    _rows(im, 735, "QUOTE UND MODELL", evidence)
+    result = spec.get("result") or "OFFEN"
+    if spec.get("final_score"):
+        result = f"{result} · {spec['final_score']}"
+    return _finish(im, original, result)
