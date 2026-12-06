@@ -1,6 +1,7 @@
 """Fail-closed production card transport. No legacy text fallback."""
 from io import BytesIO
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from PIL import Image, ImageChops
 from netrattler_premium_live_bridge import _split_match, _book_price
 from netrattler_visual_gate import club_same
@@ -47,6 +48,34 @@ def verified_regular_payload(payload):
         return False
 
 
+def _regular_kickoff(row):
+    stamps=[row[k] for k in ("commence_time","kickoff_utc","_kickoff","kickoff","starts","time_utc","time")
+            if _verified_time({"commence_time":row.get(k)})]
+    if not stamps:
+        raise ValueError("unverified kickoff")
+    instants={datetime.fromisoformat(str(s).strip().replace("Z","+00:00")).astimezone(timezone.utc)
+              for s in stamps}
+    if len(instants)!=1:
+        raise ValueError("contradictory kickoff evidence")
+    return stamps[0], next(iter(instants))
+
+
+def regular_tip_day(tip, run_day, window=None):
+    """Resolve the Swiss fixture date, with next-day rollover only within the selected run window."""
+    _, kickoff = _regular_kickoff(tip)
+    base = date.fromisoformat(str(run_day)[:10])
+    swiss_day = kickoff.astimezone(ZoneInfo("Europe/Zurich")).date()
+    if swiss_day == base:
+        return base
+    if swiss_day == base + timedelta(days=1) and window is not None:
+        start, end = window
+        if (isinstance(start, datetime) and isinstance(end, datetime)
+                and start.utcoffset() is not None and end.utcoffset() is not None
+                and start <= kickoff < end):
+            return swiss_day
+    raise ValueError("fixture day differs from target date")
+
+
 def send_regular(cards,token,chat,market,tip,target_date,log=print):
     if not token or not chat or market not in REGULAR:
         log("ORIGINAL_CARD_DEFERRED: unsupported market or missing destination")
@@ -55,22 +84,10 @@ def send_regular(cards,token,chat,market,tip,target_date,log=print):
         row=dict(tip)
         _book_price(row)
         # Never reinterpret an unverified local clock as a real fixture.
-        stamps=[row[k] for k in ("commence_time","kickoff_utc","_kickoff","kickoff","starts","time_utc","time")
-                if _verified_time({"commence_time":row.get(k)})]
-        if not stamps:
-            log("ORIGINAL_CARD_DEFERRED: unverified kickoff")
-            return None
-        instants={datetime.fromisoformat(str(s).strip().replace("Z","+00:00")).astimezone(timezone.utc)
-                  for s in stamps}
-        if len(instants)!=1:
-            log("ORIGINAL_CARD_DEFERRED: contradictory kickoff evidence")
-            return None
-        stamp=stamps[0]
-        kickoff=next(iter(instants))
+        stamp,kickoff=_regular_kickoff(row)
         if kickoff.astimezone(timezone.utc) <= datetime.now(timezone.utc):
             log("ORIGINAL_CARD_DEFERRED: prematch fixture already started")
             return None
-        from zoneinfo import ZoneInfo
         # target_date is the publication's intended Swiss fixture day. Never
         # send a valid but wrong-day fixture from a stale candidate batch.
         if kickoff.astimezone(ZoneInfo("Europe/Zurich")).date().isoformat() != str(target_date)[:10]:

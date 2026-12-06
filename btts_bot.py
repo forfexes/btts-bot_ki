@@ -17600,7 +17600,7 @@ def _auto_void_old_pending():
 # Quoten im ROI, Builder/Over1.5HT/Props-Gruppen) und zeigte inkonsistente ROI-Werte.
 
 
-def send_top_tips(tips_by_market, target_date):
+def send_top_tips(tips_by_market, target_date, *, regular_window=None):
     icons = {
         "YES": "✅",
         "NO": "❌",
@@ -17715,6 +17715,7 @@ def send_top_tips(tips_by_market, target_date):
 
     saved = 0
     prefetch_sent_tips_for_date(target_date)
+    original_only = env("NETRATTLER_ORIGINAL_ONLY", "0") == "1"
 
     for market_id, tips in tips_by_market.items():
         if not tips:
@@ -17730,11 +17731,21 @@ def send_top_tips(tips_by_market, target_date):
             confidence = int(r.get("confidence", 0))
             match_name = r.get("match", "?")
 
-            r["date"] = str(target_date)
-            if not is_valid_tip(r, target_date):
+            tip_day = target_date
+            if original_only:
+                from netrattler_strict_delivery import regular_tip_day
+                try:
+                    tip_day = regular_tip_day(r, target_date, regular_window)
+                except (ValueError, TypeError, OverflowError) as exc:
+                    log(f"ORIGINAL_CARD_DEFERRED: {exc}")
+                    continue
+                if str(tip_day) != str(target_date):
+                    prefetch_sent_tips_for_date(tip_day)
+            r["date"] = str(tip_day)
+            if not is_valid_tip(r, tip_day):
                 continue
 
-            if is_duplicate_tip(match_name, market_id, target_date):
+            if is_duplicate_tip(match_name, market_id, tip_day):
                 _ntr_log_duplicate(f"   ⏭️ Duplikat übersprungen: {match_name} ({market_id})", key=f"{market_id}")
                 continue
 
@@ -17929,17 +17940,17 @@ def send_top_tips(tips_by_market, target_date):
             if best_bookie and best_odds:
                 msg += f"\n🏆 Empfehlung: <b>{best_bookie}</b> · Quote {best_odds}"
 
-            if env("NETRATTLER_ORIGINAL_ONLY", "0") == "1":
+            if original_only:
                 from netrattler_strict_delivery import send_regular
                 import netrattler_stats_match_cards as _cards
                 msg_id = send_regular(_cards, TELEGRAM_TOKEN, target_chat, market_id, r,
-                                      target_date, log)
+                                      tip_day, log)
             else:
                 msg_id = send_telegram(msg, target_chat)
             if msg_id is None:
                 log(f"   ⚠️ Telegram nicht zugestellt — Tipp bleibt ungesendet: {match_name} [{market_id}]", "WARN")
                 continue
-            mark_tip_sent(match_name, market_id, target_date)
+            mark_tip_sent(match_name, market_id, tip_day)
 
             # ============================================================
             # ML Features sammeln (FIX: tip_league + tip_odds aus dem Tipp)
@@ -18014,7 +18025,7 @@ def send_top_tips(tips_by_market, target_date):
                 pass
 
             import time as _ts
-            tip_id = f"{market_id}_{target_date}_{abs(hash(match_name + market_id)) % 100000}"
+            tip_id = f"{market_id}_{tip_day}_{abs(hash(match_name + market_id)) % 100000}"
 
             try:
                 odds_val = float(str(r.get('oddsYes', '1.5')).replace(',', '.'))
@@ -18025,7 +18036,7 @@ def send_top_tips(tips_by_market, target_date):
 
             tip_data = {
                 "tip_id": tip_id,
-                "date": str(target_date),
+                "date": str(tip_day),
                 "market": market_id,
                 "market_name": market_name,
                 "match": match_name,
@@ -28480,7 +28491,7 @@ def main():
 
     _ntr_mark("before_send_top_tips")
     # Main single-market tips are sent only after specialist pipelines.
-    send_top_tips(tips_by_market, target_date)
+    send_top_tips(tips_by_market, target_date, regular_window=(_win_start_utc, _win_end_utc))
 
     # Card context: attach REAL model outputs (Elo-Poisson: expected goals, Elo, 1X2) where the
     # league has rating history. Display-only fields; they never change picks, odds or edges.
