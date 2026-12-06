@@ -115,8 +115,28 @@ def prefer_header():
     return f"resolution={res},return=minimal"
 
 
-class QuotaPaused(Exception):
+class ImportPaused(Exception):
+    def __init__(self, reason, acknowledged):
+        super().__init__(reason)
+        self.acknowledged = acknowledged
+
+
+class ImportFailed(ImportPaused):
     pass
+
+
+def capacity_reason(response):
+    if response.status_code == 402:
+        return "Supabase quota (HTTP 402)"
+    if response.status_code < 300:
+        return ""
+    try:
+        body = response.json()
+    except ValueError:
+        return ""
+    if isinstance(body, dict) and str(body.get("code")) == "53100":
+        return "Supabase storage exhausted (SQLSTATE 53100)"
+    return ""
 
 
 def upsert(rows):
@@ -126,14 +146,16 @@ def upsert(rows):
          "Prefer": prefer_header()}
     n = 0
     for i in range(0, len(rows), 400):
-        r = requests.post(f"{SB}/rest/v1/fplci_player_match?on_conflict=match_id,player_id", headers=h,
-                          json=rows[i:i + 400], timeout=60)
-        if r.status_code == 402:
-            print("PAUSIERT: Supabase-Quota (402) - Import abgebrochen, kein Code-Fehler")
-            raise QuotaPaused()
+        try:
+            r = requests.post(f"{SB}/rest/v1/fplci_player_match?on_conflict=match_id,player_id", headers=h,
+                              json=rows[i:i + 400], timeout=60)
+        except requests.RequestException as exc:
+            raise ImportFailed(f"Supabase request failed ({type(exc).__name__})", n) from exc
+        reason = capacity_reason(r)
+        if reason:
+            raise ImportPaused(reason, n)
         if r.status_code >= 300:
-            print("upsert fehler", r.status_code, r.text[:200])
-            continue
+            raise ImportFailed(f"Supabase import failed (HTTP {r.status_code})", n)
         n += len(rows[i:i + 400])
     return n
 
@@ -141,6 +163,9 @@ def upsert(rows):
 def main():
     total, written = 0, 0
     dry = "--dry" in sys.argv
+    if not dry and not (SB and SK):
+        print("::error::Missing Supabase configuration for FPLCI import")
+        return 2
     for season in SEASONS:
         for gw in range(1, MAX_GW + 1):
             rows = rows_for(season, gw)
@@ -148,18 +173,30 @@ def main():
             if rows and not dry:
                 try:
                     written += upsert(rows)
-                except QuotaPaused:
-                    print({"probe": "fplci_import", "rows": total, "written": written, "quota_paused": True})
-                    return 0
+                except ImportFailed as exc:
+                    print(f"::error::{exc}")
+                    print({"probe": "fplci_import", "rows": total, "written": written + exc.acknowledged,
+                           "status": "failed"})
+                    return 1
+                except ImportPaused as exc:
+                    print(f"::warning::CAPACITY_PAUSED: {exc}")
+                    print({"probe": "fplci_import", "rows": total, "written": written + exc.acknowledged,
+                           "status": "capacity_paused"})
+                    return 75
     print({"probe": "fplci_import", "rows": total, "written": written})
     if SB and SK and not dry:
         try:
-            requests.post(f"{SB}/rest/v1/netrattler_card_diag", timeout=15,
+            diagnostic = requests.post(f"{SB}/rest/v1/netrattler_card_diag", timeout=15,
                           headers={"apikey": SK, "Authorization": f"Bearer {SK}", "Content-Type": "application/json"},
                           json={"info": {"probe": "fplci_import", "rows": total, "written": written}})
+            reason = capacity_reason(diagnostic)
+            if reason:
+                print(f"::warning::CAPACITY_PAUSED: {reason}")
+                return 75
         except Exception:
             pass
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
