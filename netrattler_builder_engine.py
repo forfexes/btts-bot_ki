@@ -475,7 +475,7 @@ def normalize_prop(row: Dict[str, Any]) -> Optional[PropLeg]:
         odds=round(odds, 2),
         probability=round(probability, 4),
         source=quote_source[:80],
-        kickoff=str(row.get("kickoff") or row.get("commence_time") or row.get("_kickoff") or row.get("kickoff_at") or row.get("ko") or "")[:40],
+        kickoff=str(row.get("kickoff") or row.get("commence_time") or row.get("_kickoff") or row.get("kickoff_utc") or row.get("fixture_kickoff") or row.get("kickoff_at") or row.get("ko") or "")[:40],
         hit_rate=as_float(row.get("hit_rate")),
         games=as_int(row.get("games") or row.get("sb_games")),
         quality=quality_score(row),

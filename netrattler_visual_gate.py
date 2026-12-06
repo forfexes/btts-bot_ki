@@ -186,7 +186,22 @@ def _espn_day_fixtures(day):
         return ()
 
 
-def kickoff_for_match(match, day):
+def _iso_swiss_fixture_day(value, day):
+    """Only a zoned timestamp for the intended Swiss fixture day is valid."""
+    from zoneinfo import ZoneInfo
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    try:
+        stamp = dt.datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        if stamp.utcoffset() is None:
+            return ""
+        return (stamp.astimezone(dt.timezone.utc).isoformat()
+                if stamp.astimezone(ZoneInfo("Europe/Zurich")).date().isoformat() == str(day)[:10] else "")
+    except (ValueError, TypeError, OverflowError):
+        return ""
+
+
+def kickoff_for_match(match, day, *, exact_swiss_day=False):
     home, away = _match_teams(match)
     if not (home and away and day):
         return ""
@@ -196,7 +211,7 @@ def kickoff_for_match(match, day):
     rows = []
     try:
         base = dt.date.fromisoformat(day[:10])
-        for off in range(0, 4):
+        for off in ((-1, 0, 1) if exact_swiss_day else range(0, 4)):
             rows.extend(_day_fixtures((base + dt.timedelta(days=off)).isoformat()))
     except ValueError:
         rows = list(_day_fixtures(day[:10]))
@@ -209,7 +224,7 @@ def kickoff_for_match(match, day):
         if not (club_same(home, h) and club_same(away, a)):
             continue
         fixture = x.get("fixture") or {}
-        stamp = _iso_future(fixture.get("date"), day)
+        stamp = (_iso_swiss_fixture_day if exact_swiss_day else _iso_future)(fixture.get("date"), day)
         if stamp:
             possibilities.append(stamp)
     return possibilities[0] if len(set(possibilities)) == 1 else ""
@@ -277,7 +292,8 @@ def validate_builder(pick):
         if not club:
             reasons.add("missing_verified_team")
             continue
-        kickoff = _iso_future(getattr(leg, "kickoff", ""), day) or kickoff_for_match(match, day)
+        kickoff = (_iso_swiss_fixture_day(getattr(leg, "kickoff", ""), day)
+                   or kickoff_for_match(match, day, exact_swiss_day=True))
         if not kickoff:
             reasons.add("missing_confirmed_kickoff")
             continue
