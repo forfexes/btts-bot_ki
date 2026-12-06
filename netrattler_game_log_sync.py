@@ -218,31 +218,56 @@ def plan_writes(out, existing, today=None, refresh_days=None):
     return write, stale
 
 
+def sync_update(write):
+    written = 0
+    for i in range(0, len(write), 800):
+        part = write[i:i + 800]
+        try:
+            w = requests.post(f"{SB}/rest/v1/player_game_log?on_conflict=player_key,event_id",
+                              timeout=60, json=part,
+                              headers={**H, "Content-Type": "application/json",
+                                       "Prefer": "resolution=merge-duplicates,return=minimal"})
+        except requests.RequestException:
+            print(f"WRITE_FAILED: {written}/{len(write)} acknowledged; request failed")
+            return written, 1
+        if not w.ok:
+            try:
+                payload = w.json()
+                code = payload.get("code") if isinstance(payload, dict) else None
+            except ValueError:
+                code = None
+            if code == "53100" or w.status_code == 402:
+                print(f"::warning::CAPACITY_PAUSED: {written}/{len(write)} written; no retries or prune")
+                return written, 75
+            print(f"WRITE_FAILED: {written}/{len(write)} written; HTTP {w.status_code}")
+            return written, 1
+        written += len(part)
+    return written, 0
+
 def main():
     if not SB or not SK:
         print("SUPABASE fehlt"); return 1
     try:
         rows = fetch_all()
     except QuotaPaused as e:
-        print(f"PAUSIERT: {e} - kein Code-Fehler, naechster Lauf versucht es erneut"); return 0
+        print(f"::warning::CAPACITY_PAUSED: {e}"); return 75
     out = trim_rows(build_canonical(rows), int(os.getenv('GAME_LOG_MAX_GAMES', '25')), int(os.getenv('GAME_LOG_ACTIVE_DAYS', '60')))
-    existing = fetch_existing_keys() if len(out) > 1000 else None
+    if not out:
+        print("NO_CANDIDATES: no player history to sync")
+        return 0
+    existing = fetch_existing_keys()
+    if existing is None:
+        print("READ_FAILED: no existing-key inventory; refusing bulk writes and prune")
+        return 1
     write, stale = plan_writes(out, existing)
     run_start = datetime.now(timezone.utc).isoformat()
     for o in write:
         o["updated_at"] = run_start
-    ok = 0
-    for i in range(0, len(write), 800):
-        part = write[i:i + 800]
-        w = requests.post(f"{SB}/rest/v1/player_game_log?on_conflict=player_key,event_id", timeout=60, json=part,
-                          headers={**H, "Content-Type": "application/json",
-                                   "Prefer": "resolution=merge-duplicates,return=minimal"})
-        if w.ok:
-            ok += len(part)
-        else:
-            print("schreiben fehlgeschlagen", w.status_code, w.text[:200])
+    ok, status = sync_update(write)
     print(f"player_game_log: {ok}/{len(write)} Zeilen geschrieben (Soll gesamt {len(out)}, "
           f"unveraendert uebersprungen {len(out) - len(write)})")
+    if status:
+        return status
     if existing is not None and ok == len(write) and len(out) > 1000 and os.getenv("GAME_LOG_PRUNE_OLD", "1") == "1":
         # Nicht mehr benoetigte Zeilen (abgeleitete Tabelle, neu aufbaubar) gezielt per event_id entfernen.
         removed_calls = bad = 0
