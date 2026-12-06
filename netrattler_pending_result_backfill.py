@@ -154,7 +154,7 @@ def pending_tips(since_days: int = None, until_days: float = None) -> List[Dict[
     return tips + builders
 
 
-def plan(tips: List[Dict[str, Any]]):
+def plan(tips: List[Dict[str, Any]], offsets=(0, 1, -1)):
     """Return {day: [(home, away, needs_ht)]} including adjacent days."""
     by_day: Dict[str, List[Tuple[str, str, bool]]] = {}
     expanded = []
@@ -175,7 +175,7 @@ def plan(tips: List[Dict[str, Any]]):
             base = datetime.fromisoformat(d).date()
         except ValueError:
             continue
-        for off in (0, 1, -1):
+        for off in offsets:
             by_day.setdefault((base + timedelta(days=off)).isoformat(), []).append((pair[0], pair[1], needs_ht))
     return by_day
 
@@ -282,7 +282,15 @@ def run() -> Dict[str, int]:
         return stats
     today = datetime.now(timezone.utc).date().isoformat()
     try:
-        by_day = plan(pending_tips())
+        recent_tips = pending_tips()
+        by_day = plan(recent_tips)
+        # Today may already have completed matches. Do not reuse yesterday’s
+        # or tomorrow’s tip pair on today’s card through a date offset.
+        exact_today = plan(recent_tips, offsets=(0,)).get(today)
+        if exact_today:
+            by_day[today] = exact_today
+        else:
+            by_day.pop(today, None)
         deep_by_day = plan(pending_tips(DEEP_DAYS, MAX_DAYS)) if DEEP_MAX_DAYS > 0 and DEEP_DAYS > MAX_DAYS else {}
     except QuotaThrottled as exc:
         print(f"WARN pending backfill uebersprungen (Supabase-Quota): {exc}")
@@ -302,7 +310,7 @@ def run() -> Dict[str, int]:
     apif_budget = APIF_MAX_DAYS
     rapid_budget = RAPID_MAX_DAYS
     for day in sorted(by_day):
-        if day >= today:
+        if day > today or (day == today and not exact_today):
             continue
         payload = None
         compact = day.replace("-", "")
@@ -367,3 +375,4 @@ def run() -> Dict[str, int]:
 
 if __name__ == "__main__":
     run()
+

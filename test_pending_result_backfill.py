@@ -60,6 +60,44 @@ class T(unittest.TestCase):
         self.assertEqual(len(sel), 1)
         self.assertTrue(sel[0][1])
 
+    def test_same_day_final_only_without_adjacent_day_reuse(self):
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+        class Now(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2026, 12, 6, 23, 20, tzinfo=timezone.utc)
+        today = '2026-12-06'
+        tips = [
+            {'match': 'Genoa vs Torino', 'date': today, 'market': 'btts'},
+            {'match': 'Osasuna vs Elche', 'date': today, 'market': 'btts'},
+            {'match': 'Arsenal vs Leeds United', 'date': '2026-12-05', 'market': 'btts'},
+            {'match': 'Chelsea vs Fulham', 'date': '2026-12-07', 'market': 'btts'},
+            {'match': 'Mainz vs Bayern', 'date': today, 'market': 'btts'},
+        ]
+        def row(eid, home, away, finished, h=2, a=2):
+            return {'id': eid, 'home': {'name': home, 'score': h},
+                    'away': {'name': away, 'score': a}, 'status': {'finished': finished}}
+        fixtures = [row(1, 'Genoa', 'Torino', True), row(2, 'Osasuna', 'Elche', True, 2, 0),
+                    row(3, 'Arsenal', 'Leeds United', True), row(4, 'Chelsea', 'Fulham', True),
+                    row(5, 'Mainz', 'Bayern', False)]
+        fetched, saved = [], []
+        def feed(url, params):
+            fetched.append(params['date'])
+            return {'matches': fixtures} if params['date'] == '20261206' else {}
+        with patch.multiple(m, SB='https://x', SK='k', datetime=Now, APIF_MAX_DAYS=0,
+                            RAPID_MAX_DAYS=0, ESPN_FALLBACK=False,
+                            pending_tips=lambda *args: [] if args else tips), \
+             patch.object(m.fr, '_fetch_json', side_effect=feed), \
+             patch.object(m.fr, 'persist', side_effect=lambda rows: saved.extend(rows) or len(rows)), \
+             patch.object(m.time, 'sleep'), patch.object(m.requests, 'post'):
+            stats = m.run()
+        self.assertEqual([(r['event_id'], r['home_score'], r['away_score']) for r in saved],
+                         [('1', 2, 2), ('2', 2, 0)])
+        self.assertEqual(stats['saved'], 2)
+        self.assertNotIn('20261207', fetched)
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -156,3 +194,4 @@ class DeepWindowAndEspnTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
