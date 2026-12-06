@@ -206,3 +206,28 @@ def render_btts(spec, home, away, first, second):
     if spec.get("final_score"):
         result = f"{result} · {spec['final_score']}"
     return _finish(im, original, result)
+
+
+def render_regular_market(market, spec, home, away, first, second):
+    """Compact regular markets, with wording keyed by the validated market."""
+    title, pick = {
+        "over25": ("OVER 2.5 · SPIEL", "ÜBER 2.5 TORE"),
+        "btts_ht": ("BTTS · 1. HALBZEIT", "JA · BEIDE TREFFEN IN HZ 1"),
+        "over15_ht": ("OVER 1.5 · 1. HALBZEIT", "ÜBER 1.5 TORE IN HZ 1"),
+        "var": ("VAR · EINGRIFF", "JA · VAR-EINGRIFF"),
+    }[market]
+    im, original = _start(title, spec.get("league") or "")
+    _pair(im, home, away, first, second, clock=spec.get("kickoff") or "", contrast=True)
+    _pick(im, 552, pick, spec["odds"])
+    evidence = []
+    if spec.get("bookmaker"):
+        evidence.append(("Buchmacher", spec["bookmaker"]))
+    prob = spec.get("prob")
+    if prob is not None:
+        ev = (prob / 100.0 * spec["odds"] - 1.0) * 100.0
+        evidence.append(("Modell · Wahrscheinlichkeit / EV", f"{prob:.0f} %   /   {ev:+.1f} %"))
+    _rows(im, 735, "QUOTE UND MODELL", evidence)
+    result = spec.get("result") or "OFFEN"
+    if spec.get("final_score"):
+        result = f"{result} · {spec['final_score']}"
+    return _finish(im, original, result)

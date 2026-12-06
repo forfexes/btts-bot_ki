@@ -19,6 +19,8 @@ DIMENSIONS = (1122, 1402)
 VERSION = "master-background-20261127"
 ONE_X_TWO_VERSION = "compact-1x2-20261205"
 BTTS_VERSION = "compact-btts-20261206"
+COMPACT_EXTRA = {"over25": "compact-over25-20261206", "btts_ht": "compact-btts-ht-20261206",
+                 "over15_ht": "compact-over15-ht-20261206", "var": "compact-var-20261206"}
 REGULAR = frozenset({"btts", "over25", "btts_ht", "over15_ht", "1x2", "var"})
 TITLES = {"btts":"BTTS", "over25":"OVER 2.5", "btts_ht":"BTTS · 1. HALBZEIT",
           "over15_ht":"OVER 1.5 · 1. HALBZEIT", "1x2":"1X2", "var":"VAR"}
@@ -124,13 +126,13 @@ def _h2h_rows(tip, kickoff, home, away):
 
 
 def regular_card_version(market):
-    return {"1x2": ONE_X_TWO_VERSION, "btts": BTTS_VERSION}.get(market, VERSION)
+    return {"1x2": ONE_X_TWO_VERSION, "btts": BTTS_VERSION, **COMPACT_EXTRA}.get(market, VERSION)
 
 
 def can_edit_regular_layout(market, version):
     return market in REGULAR and (
         version == regular_card_version(market) or
-        (market in {"1x2", "btts"} and version == VERSION)
+        version == VERSION
     )
 
 
@@ -185,4 +187,28 @@ def render_regular(market, selection, tip, home, away, first, second, price, res
         if ft and state in {"GEWONNEN", "VERLOREN"}:
             spec["final_score"] = f"{int(ft[1])}:{int(ft[2])}"
         return render(spec, home, away, first, second)
+    if market in COMPACT_EXTRA and not (result is not None and tip.get("card_template_version") == VERSION):
+        from netrattler_one_x_two_card import render_regular_market
+        from netrattler_premium_live_bridge import _book_price
+        try:
+            checked_price, bookmaker = _book_price(tip)
+        except ValueError:
+            bookmaker = None
+        else:
+            if checked_price != price:
+                bookmaker = None
+        # Only timezone-aware evidence accepted by the strict single send gate.
+        stamps = [tip.get(key) for key in ("commence_time", "kickoff_utc", "_kickoff",
+                           "kickoff", "starts", "time_utc", "time")
+                  if _verified_time({"commence_time": tip.get(key)})]
+        parsed = {datetime.fromisoformat(str(value).strip().replace("Z", "+00:00")) for value in stamps}
+        spec["kickoff"] = (_verified_time({"commence_time": stamps[0]}).replace(" Uhr", "")
+                           if len(parsed) == 1 else None)
+        spec["bookmaker"] = bookmaker
+        score_key = {"over25": "ft", "btts_ht": "ht", "over15_ht": "ht"}.get(market)
+        score = re.fullmatch(r"(\d{1,2})\s*[-:–]\s*(\d{1,2})", str((result or {}).get(score_key) or "").strip())
+        if score_key and score and state in {"GEWONNEN", "VERLOREN"}:
+            prefix = "HZ " if score_key == "ht" else ""
+            spec["final_score"] = f"{prefix}{int(score[1])}:{int(score[2])}"
+        return render_regular_market(market, spec, home, away, first, second)
     return M.render_match(spec, home, away, first, second)

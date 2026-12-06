@@ -77,15 +77,16 @@ def test_regular_presentation_scope(market, monkeypatch):
     monkeypatch.setenv("NETRATTLER_BLOCK_OVERPAINTED_MASTERS", "1")
     item={**_sample(),"selection":"1" if market=="1x2" else "YES",
           "tip_eligible":True,"settlement_rule_verified":True}
+    item["card_template_version"] = stadium.VERSION
     with patch.object(master, "_text", wraps=master._text) as labels:
         adapter.render([(market,item)],"2026-11-25",crest_provider=_crest_bytes,
                        result={"marks":{"0":"won"},"ft":"2-1"})
     drawn=[(call.args[1], call.args[2]) for call in labels.call_args_list]
-    if market in {"over25", "btts_ht", "over15_ht"}:
+    if market in {"btts", "over25", "btts_ht", "over15_ht"}:
         assert ((561, 562), "25.11.2026 · 19:00") in drawn
         assert ((561, 1304), "@prophunter") in drawn
         assert ((561, 1234), "AUSWERTUNG  GEWONNEN") in drawn
-    elif market not in {"1x2", "btts"}:
+    else:
         assert ((561, 1304), "NETRATTLER AI") in drawn
 
 def test_unverified_naive_time_never_rendered():
@@ -159,3 +160,41 @@ def test_btts_compact_receipt_and_legacy_settlement(monkeypatch):
     assert stadium.can_edit_regular_layout("btts",stadium.BTTS_VERSION)
     assert not stadium.can_edit_regular_layout("btts","unknown")
     assert not stadium.can_edit_regular_layout("btts_ht",stadium.BTTS_VERSION)
+
+
+@pytest.mark.parametrize("market,title,pick,settled", [
+    ("over25","OVER 2.5 · SPIEL","ÜBER 2.5 TORE","GEWONNEN · 2:1"),
+    ("btts_ht","BTTS · 1. HALBZEIT","JA · BEIDE TREFFEN IN HZ 1","GEWONNEN · HZ 1:1"),
+    ("over15_ht","OVER 1.5 · 1. HALBZEIT","ÜBER 1.5 TORE IN HZ 1","GEWONNEN · HZ 1:1"),
+    ("var","VAR · EINGRIFF","JA · VAR-EINGRIFF","GEWONNEN")])
+def test_new_regular_markets_keep_quote_and_legacy(market,title,pick,settled,monkeypatch):
+    import netrattler_one_x_two_card as compact
+    import netrattler_master_cards as legacy
+    import netrattler_strict_delivery as gate
+    monkeypatch.setenv("NETRATTLER_BLOCK_OVERPAINTED_MASTERS","1")
+    item={**_sample(),"bookmaker":"Pinnacle","tip_eligible":True,"settlement_rule_verified":True,
+          "selection":"YES","card_template_version":stadium.regular_card_version(market)}
+    if market != "var":
+        item["_kickoff"] = item.pop("commence_time")  # actual Stats gallery receipt field
+    result={"marks":{"0":"won"},"ft":"2-1","ht":"1-1"}
+    with patch.object(compact,"_text",wraps=compact._text) as labels:
+        raw=adapter.render([(market,item)],"2026-11-25",crest_provider=_crest_bytes,result=result)
+    words={str(call.args[2]) for call in labels.call_args_list}
+    assert {title,pick,settled,"Pinnacle","1.80","25.11.2026 · 19:00","@prophunter"} <= words
+    assert gate.verified_regular_payload(raw)
+    with patch.object(legacy,"render_match",wraps=legacy.render_match) as old:
+        legacy_raw=adapter.render([(market,{**item,"card_template_version":stadium.VERSION})],
+                                  "2026-11-25",crest_provider=_crest_bytes,result=result)
+    assert old.call_count == 1 and legacy_raw != raw
+    assert stadium.can_edit_regular_layout(market,stadium.VERSION)
+    assert not stadium.can_edit_regular_layout(market,stadium.BTTS_VERSION)
+
+
+def test_new_regular_var_and_quote_gates_unchanged(monkeypatch):
+    monkeypatch.setenv("NETRATTLER_BLOCK_OVERPAINTED_MASTERS","1")
+    with pytest.raises(ValueError):
+        adapter.render([("var",{**_sample(),"selection":"YES","tip_eligible":True})],
+                       "2026-11-25",crest_provider=_crest_bytes)
+    with pytest.raises(ValueError):
+        adapter.render([("over25",{**_sample(),"bookmaker":"", "odds_observed":False})],
+                       "2026-11-25",crest_provider=_crest_bytes)
