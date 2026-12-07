@@ -120,12 +120,18 @@ def supabase_rows():
 
 
 def fetch_days(days, key):
-    out, calls = [], 0
+    out, calls, errors = [], 0, defaultdict(int)
     for day in sorted(days):
         r = requests.get(f"{BASE}/fixtures", headers={"x-apisports-key": key}, params={"date": day}, timeout=60)
         calls += 1
         r.raise_for_status()
-        out += r.json().get("response") or []
+        body = r.json()
+        err = body.get("errors")
+        if err:
+            errors[json.dumps(err, sort_keys=True)[:200]] += 1
+        out += body.get("response") or []
+    for message, count in errors.items():
+        print(f"API-Football error x{count}: {message}")
     return out, calls
 
 
