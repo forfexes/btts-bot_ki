@@ -2136,9 +2136,9 @@ def settle_score_market(tip: Dict[str, Any], result: Dict[str, Any]) -> Tuple[st
 
     # 1X2 / Match Result
     if category == "result" or group_of(tip) == "1x2" or "1x2" in low or "match result" in low:
-        home_tokens = {"1", "home", "home win", "heim", "heim sieg"}
+        home_tokens = {"1", "home", "home win", "heim", "heim sieg", "heimsieg"}
         draw_tokens = {"x", "draw", "unentschieden"}
-        away_tokens = {"2", "away", "away win", "auswarts", "auswärtssieg", "away team"}
+        away_tokens = {"2", "away", "away win", "auswarts", "auswärtssieg", "auswartssieg", "auswärts sieg", "away team"}
         actual = "1" if hs > aw else "2" if aw > hs else "x"
         wanted = "1" if selection in home_tokens else "x" if selection in draw_tokens else "2" if selection in away_tokens else ""
         if not wanted:
@@ -2654,6 +2654,17 @@ def _writes_to_source(settlement: Dict[str, Any]) -> bool:
     return (settlement.get("status") in {"win", "loss"}
             or _confirmed_all_void(settlement)
             or _confirmed_scorer_no_appearance(settlement))
+
+
+def source_tips_behind(settled: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Settlement is already win/loss but the source row is still pending.
+
+    edit_updates only fires on a status change, so a source row whose earlier write
+    failed (or never happened) stayed pending forever. Only current sporting
+    evidence from this run is written; no Telegram message is sent or edited."""
+    return [row for row in settled or ()
+            if row.get("status") in {"win", "loss"}
+            and normalized_status((row.get("tip_payload") or {}).get("status")) == "pending"]
 
 
 def update_source_tip(settlement: Dict[str, Any]) -> None:
@@ -3412,6 +3423,12 @@ def main() -> None:
         edited = edit_original_tip(row)
         edited_count += bool(edited)
         _save_tip_edit_receipt(row, edited)
+    edited_ids = {str(row.get("tip_id")) for row in edit_updates}
+    behind = [row for row in source_tips_behind(settled) if str(row.get("tip_id")) not in edited_ids]
+    for row in behind:
+        update_source_tip(row)
+    if behind:
+        log(f"Quelltipps an bestehendes Settlement angeglichen: {len(behind)}")
     if edit_updates:
         log(f"Original-Tipps direkt editiert: {edited_count}/{len(edit_updates)}")
     retry_unedited_originals(existing, edit_updates)

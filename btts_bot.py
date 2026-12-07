@@ -17198,123 +17198,80 @@ def save_to_supabase(tip):
         return False
 
 
+def _ntr_overall_stats_from_rows(rows, today):
+    """Gesamt-Statistik auf derselben Basis wie Settlement/Daily-Report.
+
+    win/loss und Altbestand won/lost zaehlen; Units nur aus echten Quoten
+    (nie eine angenommene Ersatzquote); "Monat" = rollierende 30 Tage."""
+    def state(t):
+        return _NTR_STATUS_NORM.get(str(t.get("status") or "").lower())
+
+    settled = [t for t in rows if state(t) in {"won", "lost"}]
+    if not settled:
+        return None
+
+    def calc(items):
+        return _ntr_calc_stats_from_rows(items)
+
+    def units(items):
+        return round(float(calc(items)["profit"]), 2)
+
+    overall = calc(settled)
+    total = overall["w"] + overall["l"]
+    by_market = {}
+    for market in ("btts", "over25", "combo", "btts_ht", "over15_ht"):
+        items = [t for t in settled if t.get("market") == market]
+        st = calc(items)
+        by_market[market] = {"w": st["w"], "l": st["l"], "units": units(items)}
+    start = (today - timedelta(days=29)).isoformat()
+    recent = [t for t in settled if start <= str(t.get("date") or "")[:10] <= today.isoformat()]
+    month = calc(recent)
+    month_total = month["w"] + month["l"]
+    leagues = {}
+    for t in settled:
+        leagues.setdefault(t.get("league") or "?", []).append(t)
+    top_leagues = []
+    for league, items in leagues.items():
+        st = calc(items)
+        n = st["w"] + st["l"]
+        if n >= 2 and st["priced"] > 0:
+            top_leagues.append((league, st["w"], n, round(st["w"] / n * 100), units(items)))
+    top_leagues.sort(key=lambda x: (-x[4], -x[3]))
+    return {
+        "won": overall["w"], "lost": overall["l"],
+        "pending": sum(1 for t in rows if str(t.get("status") or "").lower() == "pending"),
+        "total": total, "quote_pct": round(overall["w"] / total * 100) if total else 0,
+        "roi_units": units(settled), "priced": overall["priced"],
+        "by_market": by_market,
+        "month": {"name": "Letzte 30 Tage", "won": month["w"], "lost": month["l"],
+                  "total": month_total,
+                  "pct": round(month["w"] / month_total * 100) if month_total else 0,
+                  "units": units(recent)},
+        "top_leagues": top_leagues[:10],
+    }
+
+
 def get_overall_stats():
     if not SUPABASE_URL or not SUPABASE_KEY:
         return None
     try:
-        r = requests.get(
-            f"{SUPABASE_URL}/rest/v1/tips",
-            headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}"},
-            params={"select": "*", "order": "date.desc,id.desc"},
-            timeout=15,
-        )
-        if not r.ok:
-            return None
-        tips = r.json()
-        won = [t for t in tips if t.get("status") == "won"]
-        lost = [t for t in tips if t.get("status") == "lost"]
-        pending = [t for t in tips if t.get("status") == "pending"]
-        if not won and not lost:
-            return None
-        total = len(won) + len(lost)
-        quote_pct = round(len(won) / total * 100) if total else 0
-
-        units_won = 0.0
-        units_lost = 0.0
-        for t in won:
-            try:
-                u = float(t.get("units", 1.0) or 1.0)
-                odds = float(str(t.get("odds", "1")).replace(",", "."))
-                units_won += u * (odds - 1)
-            except:
-                units_won += 1.0
-        for t in lost:
-            try:
-                units_lost += float(t.get("units", 1.0) or 1.0)
-            except:
-                units_lost += 1.0
-        roi_units = round(units_won - units_lost, 2)
-
-        by_market = {
-            "btts": {"w": 0, "l": 0, "units": 0.0},
-            "over25": {"w": 0, "l": 0, "units": 0.0},
-            "combo": {"w": 0, "l": 0, "units": 0.0},
-            "btts_ht": {"w": 0, "l": 0, "units": 0.0},
-            "over15_ht": {"w": 0, "l": 0, "units": 0.0},
-        }
-        for t in won + lost:
-            m = t.get("market", "")
-            if m not in by_market:
-                continue
-            u = float(t.get("units", 1.0) or 1.0)
-            if t.get("status") == "won":
-                by_market[m]["w"] += 1
-                try:
-                    by_market[m]["units"] += u * (float(str(t.get("odds","1")).replace(",",".")) - 1)
-                except:
-                    pass
-            else:
-                by_market[m]["l"] += 1
-                by_market[m]["units"] -= u
-
-        from datetime import date as date_cls
-        today = date_cls.today()
-        month_start = today.replace(day=1).isoformat()
-        month_won = [t for t in won if t.get("date","") >= month_start]
-        month_lost = [t for t in lost if t.get("date","") >= month_start]
-        month_total = len(month_won) + len(month_lost)
-        month_pct = round(len(month_won)/month_total*100) if month_total else 0
-        month_units = 0.0
-        for t in month_won:
-            try:
-                u = float(t.get("units",1.0) or 1.0)
-                month_units += u * (float(str(t.get("odds","1")).replace(",",".")) - 1)
-            except:
-                month_units += 1.0
-        for t in month_lost:
-            try:
-                month_units -= float(t.get("units",1.0) or 1.0)
-            except:
-                month_units -= 1.0
-        month_names = ["","Januar","Februar","März","April","Mai","Juni",
-                       "Juli","August","September","Oktober","November","Dezember"]
-        month_name = month_names[today.month]
-
-        by_league = {}
-        for t in won + lost:
-            lg = t.get("league","?")
-            if lg not in by_league:
-                by_league[lg] = {"w":0,"l":0,"units":0.0}
-            u = float(t.get("units",1.0) or 1.0)
-            if t.get("status") == "won":
-                by_league[lg]["w"] += 1
-                try:
-                    by_league[lg]["units"] += u * (float(str(t.get("odds","1")).replace(",",".")) - 1)
-                except:
-                    by_league[lg]["units"] += 1.0
-            else:
-                by_league[lg]["l"] += 1
-                by_league[lg]["units"] -= u
-
-        top_leagues = []
-        for lg, s in by_league.items():
-            tot = s["w"] + s["l"]
-            if tot >= 2:
-                pct = round(s["w"]/tot*100)
-                top_leagues.append((lg, s["w"], tot, pct, round(s["units"],2)))
-        top_leagues.sort(key=lambda x: (-x[4], -x[3]))
-
-        return {
-            "won": len(won), "lost": len(lost), "pending": len(pending),
-            "total": total, "quote_pct": quote_pct,
-            "roi_units": roi_units,
-            "by_market": by_market,
-            "month": {
-                "name": month_name, "won": len(month_won), "lost": len(month_lost),
-                "total": month_total, "pct": month_pct, "units": round(month_units,2)
-            },
-            "top_leagues": top_leagues[:10],
-        }
+        rows = []
+        for page in range(60):  # PostgREST liefert max. 1000 Zeilen je Antwort
+            r = requests.get(
+                f"{SUPABASE_URL}/rest/v1/tips",
+                headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}"},
+                params={"select": "date,market,league,status,odds,odds_taken,units,profit_units",
+                        "status": "in.(win,loss,won,lost,pending)", "order": "id.desc",
+                        "limit": "1000", "offset": str(page * 1000)},
+                timeout=15,
+            )
+            if not r.ok:
+                return None  # lieber keine Statistik als eine abgeschnittene
+            data = r.json()
+            rows.extend(data)
+            if len(data) < 1000:
+                break
+        return _ntr_overall_stats_from_rows(rows, datetime.now(timezone.utc).date())
     except Exception:
         return None
 
