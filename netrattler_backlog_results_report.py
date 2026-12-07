@@ -119,25 +119,19 @@ def supabase_rows():
         start += 1000
 
 
-SOFA = "https://api.sofascore.com/api/v1/sport/football/scheduled-events/{day}"
+def fotmob_fixtures(day):
+    """Keyless fallback: the bot's existing FotMob daily feed in API-Football's fixture shape.
 
-
-def sofascore_fixtures(day):
-    """Keyless fallback: scheduled events of one day converted to API-Football's fixture shape."""
-    r = requests.get(SOFA.format(day=day), timeout=60, headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"})
-    r.raise_for_status()
+    Half-time scores are only available for a limited number of matches, so HT markets may be skipped.
+    """
+    import netrattler_fotmob_results as fm
+    os.environ.setdefault("FOTMOB_HT", "0")
     out = []
-    for ev in r.json().get("events") or []:
-        if ((ev.get("status") or {}).get("type") or "") != "finished":
-            continue
-        hs, as_ = ev.get("homeScore") or {}, ev.get("awayScore") or {}
-        if hs.get("normal") is None or as_.get("normal") is None:
-            continue
-        stamp = datetime.fromtimestamp(int(ev.get("startTimestamp") or 0), timezone.utc).isoformat()
-        half = {"home": hs.get("period1"), "away": as_.get("period1")}
-        out.append({"fixture": {"date": stamp, "status": {"short": "FT"}},
-                    "teams": {"home": {"name": (ev.get("homeTeam") or {}).get("name")}, "away": {"name": (ev.get("awayTeam") or {}).get("name")}},
-                    "score": {"fulltime": {"home": hs["normal"], "away": as_["normal"]}, "halftime": half}})
+    for row in fm.fetch_results(day):
+        half = {"home": row.get("ht_home"), "away": row.get("ht_away")}
+        out.append({"fixture": {"date": f"{day}T12:00:00+00:00", "status": {"short": "FT"}},
+                    "teams": {"home": {"name": row["home_team"]}, "away": {"name": row["away_team"]}},
+                    "score": {"fulltime": {"home": row["home_score"], "away": row["away_score"]}, "halftime": half}})
     return out
 
 
@@ -158,10 +152,11 @@ def fetch_days(days, keys):
             break
         else:
             try:
-                out += sofascore_fixtures(day)
-                errors["fallback: sofascore used"] += 1
-            except (requests.RequestException, ValueError) as exc:
-                errors[f"sofascore failed: {type(exc).__name__} {str(exc)[:80]}"] += 1
+                got = fotmob_fixtures(day)
+                out += got
+                errors["fallback: fotmob used" if got else "fallback: fotmob returned nothing"] += 1
+            except Exception as exc:  # network/parse problems must not stop the report
+                errors[f"fotmob failed: {type(exc).__name__} {str(exc)[:80]}"] += 1
     for message, count in errors.items():
         print(f"API-Football error x{count}: {message}")
     return out, calls

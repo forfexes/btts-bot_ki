@@ -31,17 +31,16 @@ class BacklogTests(unittest.TestCase):
         self.assertEqual(R.resolve({"match": "A vs B", "date": "2026-11-08"}, idx)[1], "ambiguous fixture match")
 
 
-class SofaShape(unittest.TestCase):
-    def test_sofascore_shape(self):
+class FotmobShape(unittest.TestCase):
+    def test_fotmob_shape(self):
         import unittest.mock as m
-        ev = {"status": {"type": "finished"}, "startTimestamp": 1794000000, "homeTeam": {"name": "A"}, "awayTeam": {"name": "B"},
-              "homeScore": {"normal": 2, "period1": 1}, "awayScore": {"normal": 1, "period1": 0}}
-        resp = m.Mock(); resp.json.return_value = {"events": [ev, {"status": {"type": "notstarted"}}]}; resp.raise_for_status = lambda: None
-        with m.patch.object(R.requests, "get", return_value=resp):
-            fx_ = R.sofascore_fixtures("2026-11-08")
-        self.assertEqual(len(fx_), 1)
+        import netrattler_fotmob_results as fm
+        rows = [{"home_team": "A", "away_team": "B", "home_score": 2, "away_score": 1, "ht_home": None, "ht_away": None}]
+        with m.patch.object(fm, "fetch_results", return_value=rows):
+            fx_ = R.fotmob_fixtures("2026-11-08")
         idx = R.build_index(fx_)
-        self.assertEqual(list(idx.values())[0][0][1:], ((2, 1), (1, 0)))
+        self.assertEqual(list(idx.values())[0][0][1], (2, 1))
+        self.assertIsNone(list(idx.values())[0][0][2])
 
 
 if __name__ == "__main__":
