@@ -8,7 +8,9 @@ from netrattler_apif_response import checked_response
 from netrattler_var import normalize_var_events
 
 BASE = 'https://v3.football.api-sports.io'
-LEAGUES = (39, 140, 135, 78, 61, 94, 2, 3, 848)
+# Includes the Swiss Super League (207) in addition to the existing
+# domestic and European competitions. Coverage is still verified per season.
+LEAGUES = (39, 140, 135, 78, 61, 94, 207, 2, 3, 848)
 MAX_FIXTURES = 36
 MAX_CALLS = 2 * len(LEAGUES) + MAX_FIXTURES
 
