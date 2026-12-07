@@ -1,0 +1,33 @@
+name: NETRATTLER Backlog Results Report (READ ONLY)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -q requests pytest
+      - run: python -m pytest -q test_netrattler_backlog_results_report.py
+      - name: Build report (no database writes, no Telegram)
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          API_FOOTBALL_KEYS: ${{ secrets.API_FOOTBALL_KEYS }}
+          BACKLOG_MAX_CALLS: "260"
+        run: python netrattler_backlog_results_report.py | tee backlog_summary.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: backlog-report
+          path: |
+            backlog_report.csv
+            backlog_summary.json
