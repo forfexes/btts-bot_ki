@@ -1,0 +1,41 @@
+name: NETRATTLER Player Side Backfill (dry-run by default)
+
+on:
+  workflow_dispatch:
+    inputs:
+      since:
+        description: 'From date YYYY-MM-DD (default: 60 days back)'
+        required: false
+        type: string
+      write:
+        description: 'Actually patch player_game_log home_team/away_team (only where NULL)'
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      SINCE: ${{ inputs.since }}
+      WRITE: ${{ inputs.write }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -q requests pytest
+      - run: python -m pytest -q test_netrattler_player_side_backfill.py
+      - name: Run
+        run: |
+          args=""
+          [ -n "$SINCE" ] && args="$args --since $SINCE"
+          [ "$WRITE" = "true" ] && args="$args --write"
+          python netrattler_player_side_backfill.py $args
