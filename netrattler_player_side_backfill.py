@@ -104,7 +104,7 @@ def main():
     p.add_argument("--since", default=(date.today() - timedelta(days=60)).isoformat())
     p.add_argument("--until", default=date.today().isoformat())
     p.add_argument("--write", action="store_true", help="actually PATCH player_game_log (default: dry run)")
-    p.add_argument("--max-updates", type=int, default=5000)
+    p.add_argument("--max-updates", type=int, default=100000)
     a = p.parse_args()
     rows = _fetch("player_game_log", {"select": "event_id,team,match_date,home_team,away_team", "home_team": "is.null",
                                       "match_date": f"gte.{a.since}", "and": f"(match_date.lte.{a.until})", "order": "match_date"})
