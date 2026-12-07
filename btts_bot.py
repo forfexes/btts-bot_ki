@@ -6969,6 +6969,31 @@ def log_tip_for_ml(tip: dict, market: str) -> bool:
         return False  # silent fail
 
 
+def _fill_form_fields(r, match_name, league_name):
+    """Fill missing homeForm/awayForm with observed W/D/L letters (oldest->newest, up to 15).
+
+    L5/L10/L15 are the last 5/10/15 letters. Existing values (e.g. from API-Football) are kept.
+    """
+    try:
+        if str(r.get("homeForm") or "").strip() and str(r.get("awayForm") or "").strip():
+            return
+        if " vs " not in str(match_name):
+            return
+        home, away = [x.strip() for x in str(match_name).split(" vs ", 1)]
+        rows = _fd_co_uk_load_csv(league_name) if league_name else []
+        if not rows:
+            return
+        from netrattler_match_form import form_letters
+        day = r.get("date") or r.get("matchDate")
+        if not str(r.get("homeForm") or "").strip():
+            r["homeForm"] = form_letters(rows, home, normalize_team_name, day)
+        if not str(r.get("awayForm") or "").strip():
+            r["awayForm"] = form_letters(rows, away, normalize_team_name, day)
+    except Exception:
+        pass
+
+
+
 def save_to_supabase(tip):
     if not SUPABASE_URL or not SUPABASE_KEY:
         return False
@@ -8242,6 +8267,7 @@ def send_top_tips(tips_by_market, target_date):
             except:
                 tip_units = 1.0
 
+            _fill_form_fields(r, match_name, r.get("league", ""))
             tip_data = {
                 "tip_id": tip_id,
                 "date": str(target_date),
@@ -17996,6 +18022,7 @@ def send_top_tips(tips_by_market, target_date, *, regular_window=None):
             except:
                 tip_units = 1.0
 
+            _fill_form_fields(r, match_name, r.get("league", ""))
             tip_data = {
                 "tip_id": tip_id,
                 "date": str(tip_day),
