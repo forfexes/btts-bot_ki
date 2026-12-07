@@ -21568,8 +21568,9 @@ def run_corners_and_scorer_bots(target_date, active_leagues, odds_data_cache, fi
                     "tip_id": f"scorer_{tip.get('player','?')}_{tip.get('match','?')}_{target_date}".replace(" ","_"),
                     "date": str(target_date), "market": "scorer", "status": "pending",
                     "group_key": "scorer", "pick_type": "scorer",
-                    "player_name":tip.get("player"),"player_team":tip.get("team"),
-                    "prop_market":"score","prop_line":0.5,"prop_side":"over",
+                    **__import__("netrattler_scorer_fields").scorer_fields(
+                        tip, tip_id=f"scorer_{tip.get('player','?')}_{tip.get('match','?')}_{target_date}".replace(" ", "_"),
+                        message_text=_smsg),
                     "telegram_chat_id": _telegram_actual_chat(group_late, _smid),
                     "telegram_msg_id": _smid if _smid is not True else None, "message_text": _smsg[:3500],
                 })
