@@ -119,6 +119,28 @@ def supabase_rows():
         start += 1000
 
 
+SOFA = "https://api.sofascore.com/api/v1/sport/football/scheduled-events/{day}"
+
+
+def sofascore_fixtures(day):
+    """Keyless fallback: scheduled events of one day converted to API-Football's fixture shape."""
+    r = requests.get(SOFA.format(day=day), timeout=60, headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"})
+    r.raise_for_status()
+    out = []
+    for ev in r.json().get("events") or []:
+        if ((ev.get("status") or {}).get("type") or "") != "finished":
+            continue
+        hs, as_ = ev.get("homeScore") or {}, ev.get("awayScore") or {}
+        if hs.get("normal") is None or as_.get("normal") is None:
+            continue
+        stamp = datetime.fromtimestamp(int(ev.get("startTimestamp") or 0), timezone.utc).isoformat()
+        half = {"home": hs.get("period1"), "away": as_.get("period1")}
+        out.append({"fixture": {"date": stamp, "status": {"short": "FT"}},
+                    "teams": {"home": {"name": (ev.get("homeTeam") or {}).get("name")}, "away": {"name": (ev.get("awayTeam") or {}).get("name")}},
+                    "score": {"fulltime": {"home": hs["normal"], "away": as_["normal"]}, "halftime": half}})
+    return out
+
+
 def fetch_days(days, keys):
     """Try every configured key per day (a key on the free plan cannot read old dates)."""
     out, calls, errors = [], 0, defaultdict(int)
@@ -134,6 +156,12 @@ def fetch_days(days, keys):
                 continue
             out += body.get("response") or []
             break
+        else:
+            try:
+                out += sofascore_fixtures(day)
+                errors["fallback: sofascore used"] += 1
+            except (requests.RequestException, ValueError) as exc:
+                errors[f"sofascore failed: {type(exc).__name__} {str(exc)[:80]}"] += 1
     for message, count in errors.items():
         print(f"API-Football error x{count}: {message}")
     return out, calls
