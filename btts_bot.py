@@ -6366,13 +6366,12 @@ def _ntr_market_stats_from_settlements(market_id):
     m_total=int(month.get("bets") or 0) if month else 0
     m_won=int(month.get("wins") or 0) if month else 0
     m_lost=int(month.get("losses") or 0) if month else 0
-    month_names = ["","Januar","Februar","März","April","Mai","Juni","Juli","August","September","Oktober","November","Dezember"]
-    today = datetime.now(timezone.utc).date()
     return {
         "won": won, "lost": lost, "total": total,
         "pct": round(won/total*100) if total else 0,
         "roi": round(_ntr_float(year.get("profit"), 0), 1),
-        "month_name": month_names[today.month],
+        # Die Quelle ist ein rollierendes 30-Tage-Fenster, nie mit dem Kalendermonat beschriften.
+        "month_name": "Letzte 30 Tage",
         "month_won": m_won, "month_lost": m_lost,
         "month_total": m_total,
         "month_pct": round(m_won/m_total*100) if m_total else 0,
@@ -7633,7 +7632,10 @@ def _send_daily_auswertung_to_all_groups(stats=None):
             if ms.get("priced") is not None and int(ms.get("priced") or 0) <= 0:
                 msg += f"<i>Nicht im ROI (keine echte Gesamtquote)</i>{nl}"
             else:
-                msg += f"{roi_e} Profit: <b>{roi_s} Units</b>{nl}"
+                _p = ms.get("priced")
+                _basis = (f" (Basis {int(_p)}/{ms['total']} mit echter Quote)"
+                          if _p is not None and int(_p) < ms["total"] else "")
+                msg += f"{roi_e} Profit: <b>{roi_s} Units</b>{_basis}{nl}"
             msg += f"📋 Gesamt: {ms['total']} ausgewertete Tipps{nl}"
 
             # Monat
@@ -7644,7 +7646,10 @@ def _send_daily_auswertung_to_all_groups(stats=None):
                 else:
                     m_roi_e = "🟢" if ms["month_roi"] >= 0 else "🔴"
                     m_roi_s = f"+{ms['month_roi']}" if ms["month_roi"] >= 0 else str(ms["month_roi"])
-                    msg += f"{ms['month_won']}/{ms['month_total']} Tipps · {ms['month_pct']}% · {m_roi_s}U {m_roi_e}{nl}"
+                    _mp = ms.get("month_priced")
+                    _mbasis = (f" (Basis {int(_mp)}/{ms['month_total']})"
+                               if _mp is not None and int(_mp) < ms["month_total"] else "")
+                    msg += f"{ms['month_won']}/{ms['month_total']} Tipps · {ms['month_pct']}% · {m_roi_s}U {m_roi_e}{_mbasis}{nl}"
 
             # Top 3 Ligen
             if ms.get("top_leagues"):

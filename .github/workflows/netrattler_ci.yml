@@ -146,7 +146,7 @@ jobs:
       - name: Disabled legacy builder fast path regression
         run: python -m unittest -v test_netrattler_legacy_builder_speed.py
       - name: Navy visual cards, H2H authentication and photo delivery regression
-        run: python -m pytest -q test_netrattler_crest_identity.py test_netrattler_visual_cards.py
+        run: python -m pytest -q test_netrattler_crest_identity.py test_netrattler_visual_cards.py test_netrattler_card_result_edit_crests.py test_group_auswertung_single_def.py
       - name: NETRATTLER AI group-only image regression
         run: python -m pytest -q test_netrattler_ai_match_card_design.py
       - name: Uploaded season profiles and reference-image identity regression

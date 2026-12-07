@@ -72,6 +72,22 @@ class GroupAuswertungTests(unittest.TestCase):
         self.assertIn("+1.2U", msg)
         self.assertNotIn("Nicht im ROI", msg)
 
+    def test_partial_quote_coverage_names_its_basis(self):
+        sent = []
+        g = _load({"builder": _ms(total=95, priced=12, month_total=95, month_priced=12)}, sent)
+        g["_send_daily_auswertung_to_all_groups"]()
+        msg = dict(sent)["c_b"]
+        self.assertIn("Basis 12/95 mit echter Quote", msg)
+        self.assertIn("(Basis 12/95)", msg)
+
+    def test_rolling_window_is_not_labelled_as_calendar_month(self):
+        nodes = _defs("_ntr_market_stats_from_settlements")
+        row = {"bets": 10, "wins": 6, "losses": 4, "profit": 1.0, "priced": 10}
+        g = {"_ntr_get_group_perf": lambda m: {"year": row, "month": row},
+             "_ntr_float": lambda v, d=0.0: float(v if v is not None else d)}
+        exec(compile(ast.Module(nodes, []), "ms", "exec"), g)
+        self.assertEqual(g["_ntr_market_stats_from_settlements"]("builder")["month_name"], "Letzte 30 Tage")
+
 
 if __name__ == "__main__":
     unittest.main()
