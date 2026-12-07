@@ -119,25 +119,29 @@ def supabase_rows():
         start += 1000
 
 
-def fetch_days(days, key):
+def fetch_days(days, keys):
+    """Try every configured key per day (a key on the free plan cannot read old dates)."""
     out, calls, errors = [], 0, defaultdict(int)
     for day in sorted(days):
-        r = requests.get(f"{BASE}/fixtures", headers={"x-apisports-key": key}, params={"date": day}, timeout=60)
-        calls += 1
-        r.raise_for_status()
-        body = r.json()
-        err = body.get("errors")
-        if err:
-            errors[json.dumps(err, sort_keys=True)[:200]] += 1
-        out += body.get("response") or []
+        for key in keys:
+            r = requests.get(f"{BASE}/fixtures", headers={"x-apisports-key": key}, params={"date": day}, timeout=60)
+            calls += 1
+            r.raise_for_status()
+            body = r.json()
+            err = body.get("errors")
+            if err:
+                errors[json.dumps(err, sort_keys=True)[:200]] += 1
+                continue
+            out += body.get("response") or []
+            break
     for message, count in errors.items():
         print(f"API-Football error x{count}: {message}")
     return out, calls
 
 
 def main():
-    key = next((k.strip() for k in (os.getenv("API_FOOTBALL_KEYS") or "").replace("\n", ",").split(",") if k.strip()), "")
-    if not key:
+    keys = [k.strip() for k in (os.getenv("API_FOOTBALL_KEYS") or "").replace("\n", ",").split(",") if k.strip()]
+    if not keys:
         sys.exit("API_FOOTBALL_KEYS missing")
     tips = supabase_rows()
     days = set()
@@ -147,7 +151,7 @@ def main():
     max_calls = int(os.getenv("BACKLOG_MAX_CALLS", "260"))
     if len(days) > max_calls:
         sys.exit(f"{len(days)} days exceed BACKLOG_MAX_CALLS={max_calls}")
-    fixtures, calls = fetch_days(days, key)
+    fixtures, calls = fetch_days(days, keys)
     index = build_index(fixtures)
     report, stats = [], defaultdict(int)
     for t in tips:
