@@ -175,7 +175,8 @@ def render(spec, home, away, first, second):
     """The production 1X2 layout. The master header remains pixel-exact."""
     im, original = _start("1X2 · SPIELAUSGANG", spec.get("league") or "")
     _pair(im, home, away, first, second, clock=spec.get("kickoff") or "", contrast=True)
-    _pick(im, 552, spec["tip"], spec["odds"])
+    book = spec.get("bookmaker")
+    _pick(im, 552, spec["tip"], spec["odds"], quote_label=f"QUOTE · {book}" if book else "QUOTE")
     evidence = []
     prob = spec.get("prob")
     if prob is not None:

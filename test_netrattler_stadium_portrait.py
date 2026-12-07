@@ -198,3 +198,45 @@ def test_new_regular_var_and_quote_gates_unchanged(monkeypatch):
     with pytest.raises(ValueError):
         adapter.render([("over25",{**_sample(),"bookmaker":"", "odds_observed":False})],
                        "2026-11-25",crest_provider=_crest_bytes)
+
+
+def _visible_words(market, item, result=None):
+    import netrattler_one_x_two_card as compact
+    import netrattler_stats_match_cards as cards
+    import netrattler_strict_delivery as gate
+
+    with patch.dict("os.environ", {"NETRATTLER_BLOCK_OVERPAINTED_MASTERS": "1"}), \
+         patch.object(cards, "_badge_bytes", side_effect=_crest_bytes), \
+         patch.object(compact, "_text", wraps=compact._text) as labels:
+        raw = cards.render_card([(market, item)], "2026-12-07", result=result)
+    assert gate.verified_regular_payload(raw)
+    return {str(call.args[2]) for call in labels.call_args_list}
+
+
+def test_stats_btts_uses_verified_kickoff_alias_but_no_aggregate_h2h():
+    tip = {**_sample(), "selection": "YES", "bookmaker": "Pinnacle",
+           "_kickoff": "2026-12-07T15:15:00+00:00", "time": "16:15",
+           "h2h_btts": "4/4", "h2h_avg_goals": 3, "h2h_matches": 4}
+    tip.pop("commence_time")
+    assert {"07.12.2026 · 16:15", "Pinnacle"} <= _visible_words("btts", tip)
+    assert not any("H2H" in text or "4/4" in text for text in _visible_words("btts", tip))
+    assert "07.12.2026 · 16:15" in _visible_words("btts", {
+        **tip, "commence_time": "2026-12-07T16:15:00+01:00"})
+    assert not any("07.12.2026" in text for text in _visible_words("btts", {
+        **tip, "commence_time": "2026-12-07T16:30:00+01:00"}))
+    assert not any("07.12.2026" in text for text in _visible_words("btts", {
+        **tip, "_kickoff": "2026-12-07T16:15:00"}))
+
+
+def test_stats_one_x_two_renders_verified_bookmaker_and_preserves_old_compact():
+    tip = {**_sample(), "selection": "1", "bookmaker": "Pinnacle", "oddsYes": 1.66,
+           "commence_time": "2026-12-07T17:30:00+00:00"}
+    assert {"QUOTE · Pinnacle", "1.66", "07.12.2026 · 18:30"} <= _visible_words("1x2", tip)
+    result = {"marks": {"0": "won"}, "ft": "2-1"}
+    old = {**tip, "card_template_version": stadium.PREVIOUS_COMPACT["1x2"]}
+    assert {"QUOTE", "GEWONNEN · 2:1"} <= _visible_words("1x2", old, result=result)
+    assert "QUOTE · Pinnacle" not in _visible_words("1x2", old, result=result)
+    assert stadium.can_edit_regular_layout("1x2", stadium.PREVIOUS_COMPACT["1x2"])
+    assert not stadium.can_edit_regular_layout("btts", stadium.PREVIOUS_COMPACT["1x2"])
+    with pytest.raises(ValueError, match="Unverified"):
+        _visible_words("1x2", {**tip, "odds_observed": False})

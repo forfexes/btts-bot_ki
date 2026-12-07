@@ -17,8 +17,9 @@ MASTER = Path(__file__).resolve().parent / "assets/premium_master/netrattler_mas
 DIGEST = "b240ae8aafd192a2ee4bd39c30add32e6bcccd7aa2110ea9bfb7e42d488cae3b"
 DIMENSIONS = (1122, 1402)
 VERSION = "master-background-20261127"
-ONE_X_TWO_VERSION = "compact-1x2-20261205"
-BTTS_VERSION = "compact-btts-20261206"
+PREVIOUS_COMPACT = {"1x2": "compact-1x2-20261205", "btts": "compact-btts-20261206"}
+ONE_X_TWO_VERSION = "compact-1x2-20261207"
+BTTS_VERSION = "compact-btts-20261207"
 COMPACT_EXTRA = {"over25": "compact-over25-20261206", "btts_ht": "compact-btts-ht-20261206",
                  "over15_ht": "compact-over15-ht-20261206", "var": "compact-var-20261206"}
 REGULAR = frozenset({"btts", "over25", "btts_ht", "over15_ht", "1x2", "var"})
@@ -91,6 +92,25 @@ def _verified_time(tip):
     except (ValueError,TypeError,OverflowError):
         return ""
 
+def _verified_regular_time(tip):
+    """Read the same zoned kickoff fields as strict original-card transport."""
+    stamps = [tip.get(key) for key in ("commence_time", "kickoff_utc", "_kickoff",
+              "kickoff", "starts", "time_utc", "time")
+              if _verified_time({"commence_time": tip.get(key)})]
+    parsed = {datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+              for value in stamps}
+    return (_verified_time({"commence_time": stamps[0]}) if len(parsed) == 1 else "")
+
+
+def _observed_bookmaker(tip, price):
+    from netrattler_premium_live_bridge import _book_price
+    try:
+        checked_price, bookmaker = _book_price(tip)
+    except ValueError:
+        return None
+    return bookmaker if checked_price == price else None
+
+
 def _h2h_rows(tip, kickoff, home, away):
     """Only trusted, confirmed prior score rows; no inferred model aggregates."""
     if tip.get("h2h_source") not in {"verified_history", "api_football"} or not kickoff:
@@ -132,7 +152,8 @@ def regular_card_version(market):
 def can_edit_regular_layout(market, version):
     return market in REGULAR and (
         version == regular_card_version(market) or
-        version == VERSION
+        version == VERSION or
+        (market in PREVIOUS_COMPACT and version == PREVIOUS_COMPACT[market])
     )
 
 
@@ -154,22 +175,18 @@ def render_regular(market, selection, tip, home, away, first, second, price, res
     marks = (result or {}).get("marks") or {}
     state = {"win": "GEWONNEN", "won": "GEWONNEN", "loss": "VERLOREN", "lost": "VERLOREN",
              "void": "VOID", "push": "PUSH"}.get(str(marks.get("0") or "").lower(), "OFFEN")
-    kick = _verified_time(tip).replace(" Uhr", "")
+    historical_version = tip.get("card_template_version") if result is not None else None
+    previous_compact = market in PREVIOUS_COMPACT and historical_version == PREVIOUS_COMPACT[market]
+    historical = historical_version == VERSION
+    kickoff_reader = _verified_time if historical or previous_compact else _verified_regular_time
+    kick = kickoff_reader(tip).replace(" Uhr", "")
     spec = dict(title=TITLES[market], tip=selection, odds=price, prob=prob, optional_prob=True,
                 league=str(tip.get("league") or "").strip() or None,
                 kickoff=kick or None, result=state, stats=[],
                 regular_presentation=(market in {"btts", "over25", "btts_ht", "over15_ht"}))
     if market == "btts" and not (result is not None and tip.get("card_template_version") == VERSION):
         from netrattler_one_x_two_card import render_btts
-        from netrattler_premium_live_bridge import _book_price
-        try:
-            checked_price, bookmaker = _book_price(tip)
-        except ValueError:
-            bookmaker = None
-        else:
-            if checked_price != price:
-                bookmaker = None
-        spec["bookmaker"] = bookmaker
+        spec["bookmaker"] = _observed_bookmaker(tip, price)
         spec["tip"] = {"YES": "JA · BEIDE TREFFEN", "NO": "NEIN · NICHT BEIDE TREFFEN",
                        "BTTS YES": "JA · BEIDE TREFFEN", "BTTS NO": "NEIN · NICHT BEIDE TREFFEN"
                       }.get(str(selection).strip().upper(), selection)
@@ -182,6 +199,8 @@ def render_regular(market, selection, tip, home, away, first, second, price, res
         spec["tip"] = {"1": "1 · HEIMSIEG", "X": "X · UNENTSCHIEDEN", "2": "2 · AUSWÄRTSSIEG",
                        "1X": "1X · HEIMSIEG ODER REMIS", "X2": "X2 · REMIS ODER AUSWÄRTSSIEG",
                        "12": "12 · HEIM- ODER AUSWÄRTSSIEG"}.get(selection, selection)
+        if not previous_compact:
+            spec["bookmaker"] = _observed_bookmaker(tip, price)
         spec["h2h"] = _h2h_rows(tip, kick, home, away)
         ft = re.fullmatch(r"(\d{1,2})\s*[-:–]\s*(\d{1,2})", str((result or {}).get("ft") or "").strip())
         if ft and state in {"GEWONNEN", "VERLOREN"}:
@@ -189,22 +208,7 @@ def render_regular(market, selection, tip, home, away, first, second, price, res
         return render(spec, home, away, first, second)
     if market in COMPACT_EXTRA and not (result is not None and tip.get("card_template_version") == VERSION):
         from netrattler_one_x_two_card import render_regular_market
-        from netrattler_premium_live_bridge import _book_price
-        try:
-            checked_price, bookmaker = _book_price(tip)
-        except ValueError:
-            bookmaker = None
-        else:
-            if checked_price != price:
-                bookmaker = None
-        # Only timezone-aware evidence accepted by the strict single send gate.
-        stamps = [tip.get(key) for key in ("commence_time", "kickoff_utc", "_kickoff",
-                           "kickoff", "starts", "time_utc", "time")
-                  if _verified_time({"commence_time": tip.get(key)})]
-        parsed = {datetime.fromisoformat(str(value).strip().replace("Z", "+00:00")) for value in stamps}
-        spec["kickoff"] = (_verified_time({"commence_time": stamps[0]}).replace(" Uhr", "")
-                           if len(parsed) == 1 else None)
-        spec["bookmaker"] = bookmaker
+        spec["bookmaker"] = _observed_bookmaker(tip, price)
         score_key = {"over25": "ft", "btts_ht": "ht", "over15_ht": "ht"}.get(market)
         score = re.fullmatch(r"(\d{1,2})\s*[-:–]\s*(\d{1,2})", str((result or {}).get(score_key) or "").strip())
         if score_key and score and state in {"GEWONNEN", "VERLOREN"}:
