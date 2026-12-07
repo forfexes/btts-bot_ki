@@ -23491,6 +23491,7 @@ def _live_status(n_keys: int, probe) -> str:
     if not n_keys:
         return "❌ kein Key"
     ok, bad, note = 0, 0, ""
+    why = []  # Fehlergrund (HTTP-Status/Exception-Typ), nie Key-Werte
     for i in range(min(n_keys, 6)):
         try:
             res = probe(i)
@@ -23501,28 +23502,30 @@ def _live_status(n_keys: int, probe) -> str:
             note = res[1] or note
         else:
             bad += 1
+            if res[1] and res[1] not in why and not res[1].startswith("Rest "):
+                why.append(res[1])
     checked = min(n_keys, 6)
     sign = "✅" if ok else "❌"
     if ok and note.strip() == "Rest 0":
         sign = "⚠️"
         note = "Kontingent leer (Rest 0)"
-    return f"{sign} {ok}/{checked} geprueft antworten (von {n_keys}){(' · ' + note) if note else ''}" + (f" · {bad} fehlerhaft" if bad else "")
+    return f"{sign} {ok}/{checked} geprueft antworten (von {n_keys}){(' · ' + note) if note else ''}" + (f" · {bad} fehlerhaft" if bad else "") + (f" ({', '.join(why)})" if why else "")
 
 
 def key_live_check() -> dict:
     out = {}
     def odds(i):
         r = requests.get("https://api.the-odds-api.com/v4/sports", params={"apiKey": ODDS_API_KEYS[i]}, timeout=8)
-        return r.status_code == 200, f"Rest {r.headers.get('x-requests-remaining', '?')}"
+        return r.status_code == 200, f"Rest {r.headers.get('x-requests-remaining', '?')}" if r.status_code == 200 else f"HTTP {r.status_code}"
     def fd(i):
         r = requests.get("https://api.football-data.org/v4/competitions/PL", headers={"X-Auth-Token": FOOTBALL_DATA_API_KEYS[i]}, timeout=8)
-        return r.status_code == 200, ""
+        return r.status_code == 200, "" if r.status_code == 200 else f"HTTP {r.status_code}"
     def gem(i):
         r = requests.get("https://generativelanguage.googleapis.com/v1beta/models", params={"key": GEMINI_API_KEYS[i], "pageSize": 1}, timeout=8)
-        return r.status_code == 200, ""
+        return r.status_code == 200, "" if r.status_code == 200 else f"HTTP {r.status_code}"
     def groq(i):
         r = requests.get("https://api.groq.com/openai/v1/models", headers={"Authorization": f"Bearer {GROQ_API_KEYS[i]}"}, timeout=8)
-        return r.status_code == 200, ""
+        return r.status_code == 200, "" if r.status_code == 200 else f"HTTP {r.status_code}"
     out["odds_api"] = _live_status(len(ODDS_API_KEYS), odds)
     out["football_data"] = _live_status(len(FOOTBALL_DATA_API_KEYS), fd)
     out["gemini"] = _live_status(len(GEMINI_API_KEYS), gem)
