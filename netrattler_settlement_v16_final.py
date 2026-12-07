@@ -512,7 +512,9 @@ def repair_legacy_false_voids(existing: List[Dict[str, Any]]) -> int:
         if normalized_status(row.get("status")) != "void":
             continue
         reason = row.get("reason")
-        if _genuine_void_reason(reason):
+        # Builder/Combo: der DNP-Beleg steht je Bein, nicht in der Sammelbegruendung
+        # ("0/2 Legs gewonnen ... 2 void"). Solche Voids sind echt und bleiben.
+        if _genuine_void_reason(reason) or _confirmed_all_void(row):
             continue
         tid = str(row.get("tip_id") or "")
         if not tid or tid in seen_tips:
@@ -548,6 +550,41 @@ def repair_legacy_false_voids(existing: List[Dict[str, Any]]) -> int:
         row["settled_at"] = None
     log(f"Legacy-False-VOID Self-Heal: candidates={len(candidates)} tips={changed_tips} settlements={changed_settlements}")
     return len(candidates)
+
+
+def restore_confirmed_voids(existing: List[Dict[str, Any]]) -> int:
+    """Re-close builder/combo rows that the former self-heal wrongly reopened.
+
+    Only rows whose stored legs ALL carry the evidenced non-appearance VOID are
+    touched. Status only: no deletion, no Telegram message or edit."""
+    priced: List[Dict[str, Any]] = []
+    unpriced: List[Dict[str, Any]] = []
+    for row in existing:
+        if normalized_status(row.get("status")) != "pending" or not row.get("settlement_id"):
+            continue
+        legs = row.get("legs_payload")
+        if not isinstance(legs, list) or len(legs) < as_int(row.get("leg_count"), 0):
+            continue
+        if not _confirmed_all_void(dict(row, status="void")):
+            continue
+        (priced if as_float(row.get("stake"), 0.0) > 0 else unpriced).append(row)
+    restored = 0
+    for rows, profit in ((priced, 0.0), (unpriced, None)):
+        if not rows:
+            continue
+        payload = {"status": "void", "result_label": "↩️ VOID", "profit": profit,
+                   "profit_units": profit, "settled_at": NOW.isoformat()}
+        changed = sb_patch_in("netrattler_settlements", "settlement_id",
+                              [r["settlement_id"] for r in rows], payload)
+        if changed < len(rows):
+            log(f"Void-Wiederherstellung unvollstaendig: {changed}/{len(rows)}", "WARN")
+            continue
+        for row in rows:
+            row.update(payload)
+        restored += len(rows)
+    if restored:
+        log(f"Belegte Alle-Beine-VOIDs wiederhergestellt: {restored}")
+    return restored
 
 
 def telegram(chat_id: str, text: str) -> bool:
@@ -3340,6 +3377,7 @@ def main() -> None:
 
     existing = existing_settlements()
     repaired_voids = repair_legacy_false_voids(existing)
+    restore_confirmed_voids(existing)
     try:
         reconciled = reconcile_pending_with_void_sources(existing)
         reconciled += reconcile_unpublished_builders(existing)
