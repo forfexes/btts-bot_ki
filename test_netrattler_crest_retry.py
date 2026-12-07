@@ -45,3 +45,125 @@ def test_total_failure_is_not_cached(monkeypatch):
     assert cards._badge_bytes("QA Club")==b""
     assert not cards._BADGE_CACHE and not cards._LOGO_CACHE
     assert cards._badge_bytes("QA Club")==good
+
+
+def _synthetic_image(color):
+    im = Image.new("RGBA", (80, 80))
+    ImageDraw.Draw(im).polygon([(40, 8), (71, 40), (40, 71), (8, 40)], fill=color)
+    result = BytesIO()
+    im.save(result, format="PNG")
+    return result.getvalue()
+
+
+def _configure_exact_fixture(monkeypatch, rows, picture_map):
+    setup(monkeypatch)
+    monkeypatch.setattr(cards, "_TEAM_LEAGUE", {})
+    monkeypatch.setattr(cards, "_EXACT_CREST_CACHE_CHECKED", set())
+    monkeypatch.setattr(cards, "_sb", lambda: ("https://qa.invalid/rest/v1/netrattler_match_cards", {"not-a-credential": "test"}))
+    calls = []
+    def get(url, **kw):
+        calls.append((url, kw.get("params")))
+        if url.endswith("/netrattler_crest_cache"):
+            return SimpleNamespace(ok=True, json=lambda: rows)
+        if url in picture_map:
+            return SimpleNamespace(ok=True, content=picture_map[url])
+        raise AssertionError(f"unexpected source request {url}")
+    monkeypatch.setattr(cards.requests, "get", get)
+    monkeypatch.setenv("NETRATTLER_BLOCK_OVERPAINTED_MASTERS", "1")
+    return calls
+
+
+def _test_cache_asset(name):
+    return f"https://assets.football-logos.cc/logos/spain/700x700/{name}.abcd1234.png"
+
+
+def _receipt_row(key, team, url):
+    return {"team_key": f"v2:{key}", "team": team, "url": url}
+
+
+def _regular_fixture(match, league):
+    return {"match": match, "league": league, "bookmaker": "QA ONLY", "oddsYes": 1.8,
+            "odds_observed": True, "selection": "YES", "commence_time": "2099-12-07T15:15:00Z"}
+
+
+def test_strict_send_primes_exact_persistent_badges_and_uses_live_renderer(monkeypatch):
+    from netrattler_strict_delivery import send_regular
+    home, away = _test_cache_asset("burgos"), _test_cache_asset("cadiz")
+    calls = _configure_exact_fixture(monkeypatch, [
+        _receipt_row("burgos", "Burgos", home), _receipt_row("cadiz", "Cádiz", away),
+    ], {home: _synthetic_image((50, 60, 240, 255)), away: _synthetic_image((240, 60, 50, 255))})
+    deliveries, receipts = [], []
+    monkeypatch.setattr(cards, "_send_photo", lambda token, chat, caption, png, log: deliveries.append((chat, png)) or 42)
+    monkeypatch.setattr(cards, "save_card", lambda *args: receipts.append(args))
+    row = _regular_fixture("Burgos vs Cadiz", "Spain - LaLiga 2")
+    assert send_regular(cards, "mock-token", "mock-chat", "btts", row, "2099-12-07") == 42
+    assert len(deliveries) == len(receipts) == 1
+    assert deliveries[0][0] == "mock-chat"
+    assert calls[0][1] == {"select": "team_key,team,url", "team_key": "in.(v2:burgos,v2:cadiz)", "limit": 2}
+    assert [call[0] for call in calls[1:]] == [home, away]
+    assert cards._TEAM_LEAGUE == {"burgos": "Spain - LaLiga 2", "cadiz": "Spain - LaLiga 2"}
+
+
+def test_strict_send_rejects_wrong_or_opaque_cache_no_placeholder(monkeypatch):
+    from netrattler_strict_delivery import send_regular
+    calls = _configure_exact_fixture(monkeypatch, [
+        _receipt_row("udleiria", "UD Leiria", _test_cache_asset("chaves")),
+        _receipt_row("chaves", "Chaves", "https://media.api-sports.io/football/teams/100.png"),
+    ], {})
+    logs = []
+    def no_send(*args, **kwargs):
+        raise AssertionError("must not reach Telegram")
+    monkeypatch.setattr(cards, "_send_photo", no_send)
+    monkeypatch.setattr(cards, "save_card", no_send)
+    row = _regular_fixture("UD Leiria vs Chaves", "Portugal - Liga 2")
+    assert send_regular(cards, "mock-token", "mock-chat", "btts", row, "2099-12-07", logs.append) is None
+    assert len(calls) == 1
+    assert "Real team crest missing: UD Leiria" in logs[0]
+    assert not cards._LOGO_CACHE
+
+
+def test_configured_catalogue_off_also_rejects_existing_cached_urls(monkeypatch):
+    from netrattler_strict_delivery import send_regular
+    home, away = _test_cache_asset("burgos"), _test_cache_asset("cadiz")
+    calls = _configure_exact_fixture(monkeypatch, [
+        _receipt_row("burgos", "Burgos", home), _receipt_row("cadiz", "Cadiz", away),
+    ], {})
+    monkeypatch.setenv("ENABLE_FOOTBALL_LOGOS_CC", "false")
+    row = _regular_fixture("Burgos vs Cadiz", "Spain - LaLiga 2")
+    assert send_regular(cards, "mock-token", "mock-chat", "btts", row, "2099-12-07") is None
+    assert len(calls) == 1
+
+
+def test_catalogue_checks_every_known_candidate_instead_of_first_opponent(monkeypatch):
+    monkeypatch.setenv("ENABLE_FOOTBALL_LOGOS_CC", "true")
+    wrong = "https://assets.football-logos.cc/logos/portugal/700x700/chaves.abcd1234.png"
+    right = "https://assets.football-logos.cc/logos/portugal/700x700/leiria.abcd1234.png"
+    monkeypatch.setattr(cards, "_fl_country_slugs", lambda _: [])
+    monkeypatch.setattr(cards, "_fl_get", lambda url: f'<img src="{wrong}"><img src="{right}">')
+    assert cards._fl_logo("UD Leiria", "Portugal - Liga 2") == right
+
+
+def test_exact_cache_retries_transient_error_then_marks_confirmed_read(monkeypatch):
+    home = _test_cache_asset("burgos")
+    _configure_exact_fixture(monkeypatch, [], {})
+    responses = iter([
+        cards.requests.Timeout("offline QA timeout"),
+        SimpleNamespace(ok=False, status_code=403),
+        SimpleNamespace(ok=True, json=lambda: {"not": "a row list"}),
+        SimpleNamespace(ok=True, json=lambda: [_receipt_row("burgos", "Burgos", home)]),
+    ])
+    def get(*args, **kwargs):
+        response = next(responses)
+        if isinstance(response, Exception):
+            raise response
+        return response
+    monkeypatch.setattr(cards.requests, "get", get)
+    for _ in range(3):
+        cards._prime_exact_crest_cache(("Burgos", "Cádiz"))
+        assert not cards._EXACT_CREST_CACHE_CHECKED
+        assert not cards._LOGO_CACHE
+    cards._prime_exact_crest_cache(("Burgos", "Cádiz"))
+    assert cards._EXACT_CREST_CACHE_CHECKED == {"burgos", "cadiz"}
+    assert cards._LOGO_CACHE == {"burgos": home}
+    # Repeated cards with the same clubs do not reread successful cache results.
+    cards._prime_exact_crest_cache(("Burgos", "Cádiz"))

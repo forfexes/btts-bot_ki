@@ -18,6 +18,11 @@ ALIASES = {
     'deportivo la coruna':'deportivo a coruna',
     'rc deportivo la coruna':'deportivo a coruna',
     'rc deportivo a coruna':'deportivo a coruna',
+    # Exact senior club names on the official Liga Portugal team profiles
+    # /equipa/311/u.-leiria and /equipa/173/gd-chaves.
+    'leiria':'uniao de leiria', 'ud leiria':'uniao de leiria', 'u leiria':'uniao de leiria',
+    'gd chaves':'chaves', 'grupo desportivo de chaves':'chaves',
+
 }
 STOP = {'fc','cf','afc','sc','fk','football','club','futbol','futebol','clube'}
 

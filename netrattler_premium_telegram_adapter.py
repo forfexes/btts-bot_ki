@@ -103,6 +103,20 @@ def _fit(draw, text, maxwidth, size=26):
     raise ValueError("Team text would overflow approved premium layout")
 
 
+def verified_match_clubs(tip):
+    """Club names used by the renderer, also used to load exact crest receipts."""
+    name = str(tip.get("match") or "")
+    if " vs " in name:
+        home, away = [p.strip() for p in name.split(" vs ",1)]
+    elif " - " in name:
+        home, away = [p.strip() for p in name.split(" - ",1)]
+    else:
+        raise ValueError("Two verified club names required")
+    if not home or not away or home == away:
+        raise ValueError("Invalid verified club pairing")
+    return name, home, away
+
+
 def render(entries, target_date, *, crest_provider, result=None):
     # Central direct-call guard: SVG skeletons and patched owner screenshots
     # are not equivalent to visually accepted user-original Telegram masters.
@@ -118,15 +132,7 @@ def render(entries, target_date, *, crest_provider, result=None):
         raise ValueError("Premium market not mapped: " + str(market))
     if not isinstance(tip, dict) or tip.get("_no_real_odds") or tip.get("synthetic") or tip.get("estimated_odds"):
         raise ValueError("Unverified odds or tip cannot be rendered")
-    name = str(tip.get("match") or "")
-    if " vs " in name:
-        home, away = [p.strip() for p in name.split(" vs ",1)]
-    elif " - " in name:
-        home, away = [p.strip() for p in name.split(" - ",1)]
-    else:
-        raise ValueError("Two verified club names required")
-    if not home or not away or home == away:
-        raise ValueError("Invalid verified club pairing")
+    name, home, away = verified_match_clubs(tip)
     # Real bookmaker/source evidence must exist in the original guarded tip.
     provenance = (tip.get("bookmaker") or tip.get("odds_source")
                   or tip.get("_source") or tip.get("source"))
@@ -194,7 +200,13 @@ def render(entries, target_date, *, crest_provider, result=None):
         from netrattler_crest_identity import same_club
         if same_club(home, away):
             raise ValueError("Duplicate club identity in verified fixture")
-        first, second = _crest(crest_provider(home)), _crest(crest_provider(away))
+        def verified_team_crest(team):
+            raw = crest_provider(team)
+            if not raw:
+                raise ValueError(f"Real team crest missing: {' '.join(team.split())[:64]} (no placeholders allowed)")
+            return _crest(raw)
+
+        first, second = verified_team_crest(home), verified_team_crest(away)
         # Compare visible emblems, not file names or provider URLs. A provider
         # may return the same club image for both different fixture teams.
         def fingerprint(crest):
