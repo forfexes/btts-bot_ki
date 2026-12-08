@@ -1098,6 +1098,9 @@ def send_cards(tips_by_market, target_date, token, stats_chat, log=print):
                     log("Corner-Sniper Pixelcheck fehlgeschlagen: " + ",".join(issues))
                     continue
             else:
+                if len(entries) == 1 and str(entries[0][0]) == "1x2":
+                    from netrattler_reviewed_h2h import attach
+                    entries = [("1x2", attach(entries[0][1]))]
                 payload = render_card(entries, target_date)
             seen_sig.add(sig)
             mid = _send_photo(token, stats_chat, "", payload, log)
