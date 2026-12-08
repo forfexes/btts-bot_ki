@@ -259,7 +259,7 @@ def main():
     if existing is None:
         print("READ_FAILED: no existing-key inventory; refusing bulk writes and prune")
         return 1
-    write, stale = plan_writes(out, existing)
+    write, _ = plan_writes(out, existing)
     run_start = datetime.now(timezone.utc).isoformat()
     for o in write:
         o["updated_at"] = run_start
@@ -268,17 +268,7 @@ def main():
           f"unveraendert uebersprungen {len(out) - len(write)})")
     if status:
         return status
-    if existing is not None and ok == len(write) and len(out) > 1000 and os.getenv("GAME_LOG_PRUNE_OLD", "1") == "1":
-        # Nicht mehr benoetigte Zeilen (abgeleitete Tabelle, neu aufbaubar) gezielt per event_id entfernen.
-        removed_calls = bad = 0
-        for i in range(0, len(stale), 60):
-            chunk = stale[i:i + 60]
-            inlist = ",".join('"' + k.replace('"', "") + '"' for k in chunk)
-            d = requests.delete(f"{SB}/rest/v1/player_game_log", timeout=120, headers={**H, "Prefer": "return=minimal"},
-                                params={"event_id": f"in.({inlist})"})
-            removed_calls += 1
-            bad += 0 if d.ok else 1
-        print(f"veraltete Zeilen: {len(stale)}, Loesch-Pakete: {removed_calls}, Fehler: {bad}")
+    # Older keys are not deleted without a verified archive/restore.
     return 0
 
 
