@@ -48,6 +48,7 @@ def test_first_strict_send_prints_reviewed_serie_b_rows_and_settlement_keeps_the
         return 12
     with patch.dict("os.environ", {"NETRATTLER_BLOCK_OVERPAINTED_MASTERS":"1"}), \
             patch.object(cards,"_badge_bytes",side_effect=_crest), \
+            patch.object(cards,"_prime_exact_crest_cache"), \
             patch.object(cards,"_send_photo",side_effect=send), \
             patch.object(cards,"_sb",return_value=("https://offline.invalid",{})), \
             patch.object(cards.requests,"post",side_effect=save), \
@@ -55,21 +56,27 @@ def test_first_strict_send_prints_reviewed_serie_b_rows_and_settlement_keeps_the
             patch.object(compact,"_text",wraps=compact._text) as labels:
         assert gate.send_regular(cards,"OFFLINE","OFFLINE","1x2",_tip(),"2026-12-08") == 12
         first_words = {str(c.args[2]) for c in labels.call_args_list}
-        assert {"07.02.2020","2:2","21.09.2019","5:1"} <= first_words
+        assert {"07.02.2020","2:2","21.09.2019","5:1","16.03.2013","1:1"} <= first_words
         assert any("SERIE B" in s and "H2H" in s for s in first_words)
+        assert "05.08.2017" not in first_words
+        day_y = {str(c.args[2]):c.args[1][1] for c in labels.call_args_list
+                 if str(c.args[2]) in {"07.02.2020","21.09.2019","16.03.2013"}}
+        # All three date rows are distinct and above the settlement panel.
+        assert 865 < day_y["07.02.2020"] < day_y["21.09.2019"] < day_y["16.03.2013"] <= 1190
+        assert all(b - a >= 39 for a,b in zip(sorted(day_y.values()), sorted(day_y.values())[1:]))
         assert len(sent) == len(stored) == 1
         persisted = stored[0]["entries"]
         state = persisted[0][1][reviewed.FIELD]
-        assert isinstance(state, str) and json.loads(state)["source"] == "Lega B"
+        assert isinstance(state, str) and json.loads(state)["source"] == "Lega B / La Gazzetta dello Sport"
         labels.reset_mock()
         settled = cards.render_card(persisted,"2026-12-08",result={"marks":{"0":"win"},"ft":"1-0"})
         assert gate.verified_regular_payload(settled)
-        assert {"2:2","5:1","GEWONNEN · 1:0"} <= {str(c.args[2]) for c in labels.call_args_list}
+        assert {"2:2","5:1","1:1","GEWONNEN · 1:0"} <= {str(c.args[2]) for c in labels.call_args_list}
 
 
 def test_receipt_rejects_wrong_clubs_wrong_league_wrong_clock_and_tampering():
     tip = reviewed.attach(_tip())
-    assert reviewed.visible(tip,"Ascoli","Juve Stabia")[1] == [("07.02.2020","2:2"),("21.09.2019","5:1")]
+    assert reviewed.visible(tip,"Ascoli","Juve Stabia")[1] == [("07.02.2020","2:2"),("21.09.2019","5:1"),("16.03.2013","1:1")]
     assert reviewed.visible(tip,"Juve Stabia","Ascoli") is None
     for changed in (
         _tip(match="Ascoli U19 vs Juve Stabia"),
@@ -87,6 +94,30 @@ def test_existing_unsnapshotted_card_is_not_rewritten_by_settlement():
     item = _tip(h2h_btts="6/6",h2h_matches=6)
     with patch.dict("os.environ", {"NETRATTLER_BLOCK_OVERPAINTED_MASTERS":"1"}), \
             patch.object(cards,"_badge_bytes",side_effect=_crest), \
+            patch.object(cards,"_prime_exact_crest_cache"), \
             patch.object(compact,"_text",wraps=compact._text) as labels:
         cards.render_card([("1x2",item)],"2026-12-08",result={"marks":{"0":"win"},"ft":"1-0"})
     assert not any("H2H" in str(c.args[2]) for c in labels.call_args_list)
+
+
+def test_published_two_row_receipt_retains_exact_proof_after_source_expands():
+    # Reproduce the old serialized receipt, independent of the legacy switch.
+    new = reviewed.attach(_tip())
+    legacy = json.loads(new[reviewed.FIELD])
+    assert len(legacy["games"]) == 3
+    legacy["games"].pop()
+    legacy["source"] = "Lega B"
+    old = {**new, reviewed.FIELD:json.dumps(legacy,separators=(",",":"),ensure_ascii=True)}
+    assert reviewed.visible(old,"Ascoli","Juve Stabia")[1] == [("07.02.2020","2:2"),("21.09.2019","5:1")]
+    with patch.dict("os.environ", {"NETRATTLER_BLOCK_OVERPAINTED_MASTERS":"1"}), \
+            patch.object(cards,"_badge_bytes",side_effect=_crest), \
+            patch.object(cards,"_prime_exact_crest_cache"), \
+            patch.object(compact,"_text",wraps=compact._text) as labels:
+        settled = cards.render_card([("1x2",old)],"2026-12-08",result={"marks":{"0":"win"},"ft":"1-0"})
+    assert gate.verified_regular_payload(settled)
+    words = {str(c.args[2]) for c in labels.call_args_list}
+    assert {"2:2","5:1","GEWONNEN · 1:0"} <= words
+    assert "16.03.2013" not in words
+    legacy["games"][1][3] = 4
+    old[reviewed.FIELD] = json.dumps(legacy,separators=(",",":"),ensure_ascii=True)
+    assert reviewed.visible(old,"Ascoli","Juve Stabia") is None
