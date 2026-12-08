@@ -264,6 +264,30 @@ RECEIPT_FIELDS=("fixture_id","home_id","away_id","player_id","player_team_id",
 def receipt_fields(row):
     return {k:row[k] for k in RECEIPT_FIELDS if k in row and row[k] is not None}
 
+def combo_leg_has_source_proof(tip, *, now=None):
+    """Cheap necessary proof before ranking: no images, release or network I/O."""
+    from netrattler_builder_engine import is_bookmaker_source
+    from netrattler_five_owner_dynamic_qa import _observed
+    try:
+        row = dict(tip)
+        if not all(str(row.get(key) or "").strip()
+                   for key in ("fixture_id", "home_id", "away_id", "quote_id", "quote_observed_at")):
+            return False
+        if str(row["home_id"]) == str(row["away_id"]):
+            return False
+        if not any(row.get(k) for k in ("bookmaker", "book", "bookie", "odds_source")):
+            row["bookmaker"] = row.get("_source") or row.get("source")
+        _, book = _book_price(row)
+        if not is_bookmaker_source(book):
+            return False
+        row["bookmaker"] = book
+        row["kickoff"] = row.get("kickoff") or row.get("commence_time") or row.get("_kickoff")
+        _observed(row, _stamp(now or datetime.now(timezone.utc)))
+        return True
+    except (TypeError, ValueError, KeyError, OverflowError):
+        return False
+
+
 def combo_record(cards,combo,ticket_id,target_date,*,now=None):
     if not isinstance(combo,dict) or not str(ticket_id or "").strip():
         raise ValueError("Original combination identity required")
