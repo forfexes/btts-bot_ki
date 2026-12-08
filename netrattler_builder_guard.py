@@ -533,6 +533,17 @@ def _install_multi_combo_guard(bot) -> None:
         pool: List[Dict[str, Any]] = [dict(x) for x in (all_tips or []) if isinstance(x, dict)]
         pool.extend(_player_prop_combo_candidates(bot))
 
+        strict_combo = os.getenv("NETRATTLER_ORIGINAL_ONLY", "0") == "1"
+        if strict_combo:
+            from datetime import datetime, timezone
+            from netrattler_candidate_dispatch import combo_leg_has_source_proof
+            clock = datetime.now(timezone.utc)
+            counted = len(pool)
+            pool = [row for row in pool if combo_leg_has_source_proof(row, now=clock)]
+            if len(pool) < counted:
+                bot.log(f"COMBO_SOURCE_PROOF: {counted-len(pool)} excluded before ranking; {len(pool)} with source proof")
+
+
         # Deduplicate exact selections while retaining the strongest version.
         best: Dict[tuple, Dict[str, Any]] = {}
         for row in pool:
@@ -575,7 +586,7 @@ def _install_multi_combo_guard(bot) -> None:
         pool = list(best.values())
         if len(pool) < n:
             if os.getenv("NETRATTLER_COMBO_ALLOW_UNFILTERED_FALLBACK", "0") == "1":
-                return original_generate(all_tips, num_tips=n)
+                return original_generate(pool if strict_combo else all_tips, num_tips=n)
             return None
 
         by_group: Dict[str, List[Dict[str, Any]]] = {}
