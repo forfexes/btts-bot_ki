@@ -140,3 +140,13 @@ def test_bundesliga_short_names_resolve_exact_pinned_crests():
     for distinct in ["Hoffenheim II", "Hoffenheim Women", "TSG Hoffenheim U19", "Freiburg II"]:
         assert not same_club(distinct, "Hoffenheim")
         assert not same_club(distinct, "Freiburg")
+
+
+def test_verified_portugal_club_aliases_do_not_accept_reserve_or_other_clubs():
+    assert same_club("UD Leiria", "União de Leiria")
+    assert same_club("U. Leiria", "União de Leiria")
+    assert same_club("Chaves", "Grupo Desportivo de Chaves")
+    assert same_club("Chaves", "GD Chaves")
+    assert not same_club("Chaves", "Chaves B")
+    assert not same_club("UD Leiria", "União de Leiria U23")
+    assert not same_club("UD Leiria", "Marrazes Leiria")

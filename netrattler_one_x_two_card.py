@@ -183,7 +183,8 @@ def render(spec, home, away, first, second):
         ev = (prob / 100.0 * spec["odds"] - 1.0) * 100.0
         evidence.append(("Modell · Wahrscheinlichkeit / EV", f"{prob:.0f} %   /   {ev:+.1f} %"))
     _rows(im, 710, "MODELL", evidence, bottom=855)
-    _rows(im, 865, "VERIFIZIERTES H2H · OBIGE TEAMREIHENFOLGE", spec.get("h2h") or ())
+    _rows(im, 865, spec.get("h2h_title") or "VERIFIZIERTES H2H · OBIGE TEAMREIHENFOLGE",
+          spec.get("h2h") or ())
     result = spec.get("result") or "OFFEN"
     if spec.get("final_score"):
         result = f"{result} · {spec['final_score']}"

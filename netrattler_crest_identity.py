@@ -25,6 +25,11 @@ ALIASES = {
     'fiorentina':'acf fiorentina', 'lecce':'us lecce', 'como':'como 1907',
     'monza':'ac monza', 'celta vigo':'celta de vigo', 'le havre':'le havre ac',
     '1 cologne':'1 koln',
+    # Exact senior club names on the official Liga Portugal team profiles
+    # /equipa/311/u.-leiria and /equipa/173/gd-chaves.
+    'leiria':'uniao de leiria', 'ud leiria':'uniao de leiria', 'u leiria':'uniao de leiria',
+    'gd chaves':'chaves', 'grupo desportivo de chaves':'chaves',
+
 }
 STOP = {'fc','cf','afc','sc','fk','football','club','futbol','futebol','clube'}
 

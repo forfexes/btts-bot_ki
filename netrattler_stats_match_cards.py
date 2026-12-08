@@ -249,8 +249,8 @@ def _fl_logo(team, league):
         cands.insert(0 if best_score >= 0.99 else 1, best)
     for sl in cands[:3]:
         html = _fl_get(f"https://football-logos.cc/{country}/{sl}/")
-        m = re.search(r"https://assets\.football-logos\.cc/logos/[a-z0-9-]+/(?:700x700|512x512|256x256)/([a-z0-9-]+)\.[0-9a-f]+\.png", html)
-        if m:
+        matches = re.finditer(r"https://assets\.football-logos\.cc/logos/[a-z0-9-]+/(?:700x700|512x512|256x256)/([a-z0-9-]+)\.[0-9a-f]+\.png", html)
+        for m in matches:
             # Directory pages can return another club's image; validate the
             # actual image filename before placing a crest in a premium card.
             from netrattler_crest_identity import same_club
@@ -321,6 +321,9 @@ def _logo_url(team, accept=None):
         if not url or url in seen:
             return False
         seen.add(url)
+        if (url.startswith("https://assets.football-logos.cc/")
+                and os.getenv("ENABLE_FOOTBALL_LOGOS_CC", "true").lower() not in ("1", "true", "yes", "on")):
+            return False
         if accept is not None and not accept(url):
             return False
         _LOGO_CACHE[key] = url
@@ -594,8 +597,27 @@ def render_card(entries, target_date, result=None):
     if os.getenv("NETRATTLER_BLOCK_OVERPAINTED_MASTERS", "1") != "0":
         from netrattler_stadium_portrait import REGULAR, master_ready
         if len(entries)==1 and entries[0][0] in REGULAR and master_ready():
-            from netrattler_premium_telegram_adapter import render as render_premium
-            return render_premium(entries,target_date,crest_provider=_badge_bytes,result=result)
+            from netrattler_premium_telegram_adapter import render as render_premium, verified_match_clubs
+            # Single-market sends do not pass through the bulk crest prefetch.
+            # Prepare exact cache/league context only after the adapter asks for
+            # an asset, so a rejected quote/fixture makes no new reads.
+            tip = entries[0][1]
+            primed = False
+
+            def crest_provider(team):
+                nonlocal primed
+                if not primed:
+                    primed = True
+                    _, home, away = verified_match_clubs(tip)
+                    teams = (home, away)
+                    league = str(tip.get("league") or "").strip()
+                    if league:
+                        for name in teams:
+                            _TEAM_LEAGUE[_norm(name)] = league
+                    _prime_exact_crest_cache(teams)
+                return _badge_bytes(team)
+
+            return render_premium(entries,target_date,crest_provider=crest_provider,result=result)
         raise ValueError("premium_owner_original_still_overpainted_no_telegram")
     from PIL import Image, ImageDraw, ImageFont
 
@@ -1098,6 +1120,9 @@ def send_cards(tips_by_market, target_date, token, stats_chat, log=print):
                     log("Corner-Sniper Pixelcheck fehlgeschlagen: " + ",".join(issues))
                     continue
             else:
+                if len(entries) == 1 and str(entries[0][0]) == "1x2":
+                    from netrattler_reviewed_h2h import attach
+                    entries = [("1x2", attach(entries[0][1]))]
                 payload = render_card(entries, target_date)
             seen_sig.add(sig)
             mid = _send_photo(token, stats_chat, "", payload, log)
@@ -1816,6 +1841,55 @@ def send_scorer_card(token, chat, tip, target_date, log=print, return_id=False):
     if mid and mid is not True:
         save_card(chat, mid, [("scorer", tip)], target_date, log)
     return (mid or None) if return_id else bool(mid)
+
+
+_EXACT_CREST_CACHE_CHECKED = set()
+
+
+def _prime_exact_crest_cache(teams):
+    """Read at most two missing v2 bookings, with exact URL identity only."""
+    from netrattler_crest_identity import named_crest_url_matches_club
+    wanted = {_norm(t): t for t in teams if _norm(t)}
+    wanted = {k: v for k, v in wanted.items() if k not in _EXACT_CREST_CACHE_CHECKED
+              and k not in _LOGO_CACHE and k not in _BADGE_CACHE}
+    if not 0 < len(wanted) <= 2:
+        return
+    base, headers = _sb()
+    if not base or not headers:
+        return
+    try:
+        response = requests.get(
+            base.replace("netrattler_match_cards", "netrattler_crest_cache"),
+            headers=headers, timeout=4, params={
+                "select": "team_key,team,url",
+                "team_key": "in.(" + ",".join("v2:" + k for k in sorted(wanted)) + ")",
+                "limit": len(wanted),
+            },
+        )
+        if not response.ok:
+            _stat("crest_exact_cache_unavailable")
+            return
+        rows = response.json()
+        if not isinstance(rows, list):
+            _stat("crest_exact_cache_unavailable")
+            return
+        _EXACT_CREST_CACHE_CHECKED.update(wanted)
+        for key, team in wanted.items():
+            matches = [r for r in rows if isinstance(r, dict) and r.get("team_key") == "v2:" + key]
+            if len(matches) != 1:
+                continue
+            row = matches[0]
+            u = row.get("url")
+            if _norm(row.get("team")) != key or not isinstance(u, str):
+                continue
+            # A 200 or a transparent PNG is not evidence that this is the
+            # requested club. Opaque CDN IDs require a separate ID receipt.
+            if named_crest_url_matches_club(team, u) is not True:
+                continue
+            _LOGO_CACHE.setdefault(key, u)
+            _stat("crest_exact_cache_hit")
+    except (requests.RequestException, ValueError):
+        _stat("crest_exact_cache_unavailable")
 
 
 def _crest_cache_load():
