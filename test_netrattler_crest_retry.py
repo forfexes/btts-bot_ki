@@ -1,6 +1,7 @@
 from io import BytesIO
 from types import SimpleNamespace
 from PIL import Image, ImageDraw
+import pytest
 import netrattler_stats_match_cards as cards
 import netrattler_flags
 
@@ -86,22 +87,38 @@ def _regular_fixture(match, league):
             "odds_observed": True, "selection": "YES", "commence_time": "2099-12-07T15:15:00Z"}
 
 
-def test_strict_send_primes_exact_persistent_badges_and_uses_live_renderer(monkeypatch):
+@pytest.mark.parametrize("market, home_name, away_name, league, country, selection, kickoff, day", [
+    ("btts", "Burgos", "Cádiz", "Spain - LaLiga 2", "spain", "YES", "2099-12-07T15:15:00Z", "2099-12-07"),
+    ("1x2", "Ascoli", "Juve Stabia", "Italy - Serie B", "italy", "1", "2026-12-08T16:15:00Z", "2026-12-08"),
+])
+def test_strict_send_primes_exact_persistent_badges_and_uses_live_renderer(
+        monkeypatch, market, home_name, away_name, league, country, selection, kickoff, day):
+    from datetime import datetime, timezone
+    import netrattler_strict_delivery
+    class BeforeFixture(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 8, 0, 30, tzinfo=timezone.utc).astimezone(tz)
+    monkeypatch.setattr(netrattler_strict_delivery, "datetime", BeforeFixture)
     from netrattler_strict_delivery import send_regular
-    home, away = _test_cache_asset("burgos"), _test_cache_asset("cadiz")
+    hkey, akey = cards._norm(home_name), cards._norm(away_name)
+    home, away = [_test_cache_asset(slug).replace("/spain/", f"/{country}/")
+                  for slug in (hkey, "juve-stabia" if akey == "juvestabia" else akey)]
     calls = _configure_exact_fixture(monkeypatch, [
-        _receipt_row("burgos", "Burgos", home), _receipt_row("cadiz", "Cádiz", away),
+        _receipt_row(hkey, home_name, home), _receipt_row(akey, away_name, away),
     ], {home: _synthetic_image((50, 60, 240, 255)), away: _synthetic_image((240, 60, 50, 255))})
     deliveries, receipts = [], []
     monkeypatch.setattr(cards, "_send_photo", lambda token, chat, caption, png, log: deliveries.append((chat, png)) or 42)
     monkeypatch.setattr(cards, "save_card", lambda *args: receipts.append(args))
-    row = _regular_fixture("Burgos vs Cadiz", "Spain - LaLiga 2")
-    assert send_regular(cards, "mock-token", "mock-chat", "btts", row, "2099-12-07") == 42
+    row = _regular_fixture(f"{home_name} vs {away_name}", league)
+    row.update(selection=selection, commence_time=kickoff, bookmaker_odds=1.8)
+    assert send_regular(cards, "mock-token", "mock-chat", market, row, day) == 42
     assert len(deliveries) == len(receipts) == 1
     assert deliveries[0][0] == "mock-chat"
-    assert calls[0][1] == {"select": "team_key,team,url", "team_key": "in.(v2:burgos,v2:cadiz)", "limit": 2}
+    keys = ",".join(f"v2:{key}" for key in sorted((hkey, akey)))
+    assert calls[0][1] == {"select": "team_key,team,url", "team_key": f"in.({keys})", "limit": 2}
     assert [call[0] for call in calls[1:]] == [home, away]
-    assert cards._TEAM_LEAGUE == {"burgos": "Spain - LaLiga 2", "cadiz": "Spain - LaLiga 2"}
+    assert cards._TEAM_LEAGUE == {hkey: league, akey: league}
 
 
 def test_strict_send_rejects_wrong_or_opaque_cache_no_placeholder(monkeypatch):

@@ -18,6 +18,13 @@ ALIASES = {
     'deportivo la coruna':'deportivo a coruna',
     'rc deportivo la coruna':'deportivo a coruna',
     'rc deportivo a coruna':'deportivo a coruna',
+    # Short feed names that blocked real cards (2026-12-07), same pinned index.
+    'roma':'as roma', 'parma':'parma calcio 1913', 'bologna':'bologna 1909',
+    'genoa':'genoa cfc', 'napoli':'ssc napoli', 'lazio':'ss lazio',
+    'udinese':'udinese calcio', 'cagliari':'cagliari calcio',
+    'fiorentina':'acf fiorentina', 'lecce':'us lecce', 'como':'como 1907',
+    'monza':'ac monza', 'celta vigo':'celta de vigo', 'le havre':'le havre ac',
+    '1 cologne':'1 koln',
     # Exact senior club names on the official Liga Portugal team profiles
     # /equipa/311/u.-leiria and /equipa/173/gd-chaves.
     'leiria':'uniao de leiria', 'ud leiria':'uniao de leiria', 'u leiria':'uniao de leiria',

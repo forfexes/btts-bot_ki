@@ -1354,6 +1354,10 @@ def update_cards_with_results(token, results, log=print):
     for res in results:
         by_key[match_key(res.get("match", ""))].append(res)
     done = 0
+    # The settlement process starts with empty crest caches. Without the
+    # persistent verified cache a card that was published fine cannot be
+    # re-rendered ("Real team crest missing") and never shows its result.
+    _crest_cache_load()
     for mk, res_list in by_key.items():
         try:
             r = requests.get(url, headers=hdr, timeout=20,
@@ -1375,6 +1379,12 @@ def update_cards_with_results(token, results, log=print):
                 entries = [(m, t) for m, t in (card.get("entries") or [])]
                 if not entries:
                     continue
+                # Country-scoped crest providers need the stored league.
+                for _m, t in entries:
+                    if isinstance(t, dict) and t.get("league"):
+                        for team in _teams(t.get("match", "")):
+                            if _norm(team):
+                                _TEAM_LEAGUE.setdefault(_norm(team), str(t.get("league")))
                 if strict:
                     # Never migrate a historical image to this new layout implicitly.
                     if len(entries)!=1 or not can_edit_regular_layout(
@@ -1427,8 +1437,13 @@ def update_cards_with_results(token, results, log=print):
                     diag["unchanged"] = diag.get("unchanged", 0) + 1
                     continue
                 diag["marked"] += 1
-                payload = render_card(entries, card.get("card_date") or "",
-                                      {"marks": marks, "ft": ft, "ht": ht})
+                try:
+                    payload = render_card(entries, card.get("card_date") or "",
+                                          {"marks": marks, "ft": ft, "ht": ht})
+                except ValueError as exc:
+                    diag["err"] = f"{type(exc).__name__}: {str(exc)[:80]} | {str(card.get('match'))[:60]}"
+                    log(f"Card-Result nicht renderbar: {str(card.get('match'))[:60]}")
+                    continue
                 if _edit_photo(token, card["chat_id"], card["message_id"], payload, log, caption=caption):
                     diag["edit_ok"] += 1
                     done += 1

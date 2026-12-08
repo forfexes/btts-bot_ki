@@ -1,6 +1,9 @@
 """Spieler-pro-Spiel-Stats aus der oeffentlichen ESPN-Site-API (ohne Key) -> fplci_player_match (source='espn').
 Liefert Schuesse, Schuesse aufs Tor, Tore, Assists, Fouls (begangen/erlitten), Gelb/Rot, Paraden fuer MLS,
-Champions League und weitere Wettbewerbe. KEINE Tackles. Nur abgeschlossene Spiele, nur Spieler mit Einsatz.
+Champions League und weitere Wettbewerbe sowie ABGELEITETE Spielminuten (Startelf/Einwechslung/Auswechslung/Rot).
+Live-Probe 2026-12-07 (eng.1, usa.1, arg.1, ger.2): Roster-Eintraege tragen starter/subbedIn/subbedOut und plays mit
+Spielminute; das Boxscore enthaelt nur Teamwerte. ESPN liefert KEINE Tackles/Interceptions pro Spieler.
+Nur abgeschlossene Spiele, nur Spieler mit Einsatz.
 Wenige Requests (ESPN_DAYS Tage zurueck), Pause zwischen Aufrufen, bei 403/429 Abbruch ohne Umgehung."""
 import os, sys, time, requests
 from datetime import date, timedelta
@@ -38,6 +41,64 @@ class Blocked(Exception):
     pass
 
 
+def _clock_minute(value):
+    """'61\'' -> 61, '90\'+3\'' -> 93; None if unreadable."""
+    import re
+    text = str(value or "")
+    m = re.match(r"\s*(\d+)'?(?:\s*\+\s*(\d+))?", text)
+    if not m:
+        return None
+    return int(m.group(1)) + int(m.group(2) or 0)
+
+
+def match_end_minute(js):
+    """Final whistle minute: at least 90, extended by the latest event clock (stoppage time)."""
+    end = 90
+    for ev in (js or {}).get("keyEvents") or []:
+        clock = ev.get("clock") or {}
+        mins = None
+        if clock.get("value") is not None:
+            try:
+                mins = int(float(clock["value"]) // 60) + (1 if float(clock["value"]) % 60 else 0)
+            except (TypeError, ValueError):
+                mins = None
+        if mins is None:
+            mins = _clock_minute(clock.get("displayValue"))
+        if mins and mins <= 130:
+            end = max(end, mins)
+    return end
+
+
+def minutes_from_entry(entry, end_minute):
+    """Minutes played from ESPN roster flags/plays; None when it cannot be derived exactly."""
+    starter = bool(entry.get("starter"))
+    sub_in, sub_out = bool(entry.get("subbedIn")), bool(entry.get("subbedOut"))
+    plays = entry.get("plays") or []
+    sub_minutes = [_clock_minute((p.get("clock") or {}).get("displayValue")) for p in plays if p.get("substitution")]
+    sub_minutes = [m for m in sub_minutes if m is not None]
+    red_minutes = [_clock_minute((p.get("clock") or {}).get("displayValue")) for p in plays if p.get("redCard")]
+    red_minutes = [m for m in red_minutes if m is not None]
+    if starter:
+        start = 0
+    elif sub_in:
+        if not sub_minutes:
+            return None
+        start = min(sub_minutes)
+    else:
+        return None
+    stop = end_minute
+    if sub_out:
+        if starter and sub_minutes:
+            stop = max(sub_minutes)
+        elif sub_in and len(sub_minutes) >= 2:
+            stop = max(sub_minutes)
+        else:
+            return None
+    if red_minutes:
+        stop = min(stop, min(red_minutes))
+    return max(0, min(stop, end_minute) - start)
+
+
 def get_json(url, params=None):
     r = None
     for _ in range(2):  # ein Timeout/Verbindungsfehler bricht nicht den ganzen Lauf ab
@@ -63,6 +124,7 @@ def rows_from_summary(js, event, league_name):
     rosters = (js or {}).get("rosters") or []
     names = [((r.get("team") or {}).get("displayName") or "") for r in rosters]
     day = str((event.get("date") or ""))[:10]
+    end_minute = match_end_minute(js)
     for i, ros in enumerate(rosters):
         team = names[i]
         opp = names[1 - i] if len(names) == 2 else None
@@ -81,6 +143,9 @@ def rows_from_summary(js, event, league_name):
             for k, col in STAT_MAP.items():
                 if k in stats and stats[k] is not None:
                     row[col] = int(round(float(stats[k])))
+            minutes = minutes_from_entry(p, end_minute)
+            if minutes is not None:
+                row["minutes"] = minutes
             out.append(row)
     return out
 
@@ -93,14 +158,17 @@ def upsert(rows):
     n = 0
     for i in range(0, len(rows), 400):
         part = rows[i:i + 400]
-        # PostgREST verlangt gleiche Schluessel je Zeile
-        keys = set().union(*[r.keys() for r in part])
-        part = [{k: r.get(k) for k in keys} for r in part]
-        r = requests.post(f"{SB}/rest/v1/fplci_player_match?on_conflict=match_id,player_id", headers=h, json=part, timeout=60)
-        if r.status_code >= 300:
-            print("upsert fehler", r.status_code, r.text[:200])
-            continue
-        n += len(part)
+        # PostgREST verlangt gleiche Schluessel je Zeile; nach Schluesselmenge gruppieren, damit fehlende Spalten
+        # (z. B. minutes) nie als NULL ueber vorhandene Werte geschrieben werden.
+        groups = {}
+        for row in part:
+            groups.setdefault(tuple(sorted(row.keys())), []).append(row)
+        for batch in groups.values():
+            r = requests.post(f"{SB}/rest/v1/fplci_player_match?on_conflict=match_id,player_id", headers=h, json=batch, timeout=60)
+            if r.status_code >= 300:
+                print("upsert fehler", r.status_code, r.text[:200])
+                continue
+            n += len(batch)
     return n
 
 

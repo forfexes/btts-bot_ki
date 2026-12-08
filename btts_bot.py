@@ -6366,13 +6366,12 @@ def _ntr_market_stats_from_settlements(market_id):
     m_total=int(month.get("bets") or 0) if month else 0
     m_won=int(month.get("wins") or 0) if month else 0
     m_lost=int(month.get("losses") or 0) if month else 0
-    month_names = ["","Januar","Februar","März","April","Mai","Juni","Juli","August","September","Oktober","November","Dezember"]
-    today = datetime.now(timezone.utc).date()
     return {
         "won": won, "lost": lost, "total": total,
         "pct": round(won/total*100) if total else 0,
         "roi": round(_ntr_float(year.get("profit"), 0), 1),
-        "month_name": month_names[today.month],
+        # Die Quelle ist ein rollierendes 30-Tage-Fenster, nie mit dem Kalendermonat beschriften.
+        "month_name": "Letzte 30 Tage",
         "month_won": m_won, "month_lost": m_lost,
         "month_total": m_total,
         "month_pct": round(m_won/m_total*100) if m_total else 0,
@@ -6968,6 +6967,31 @@ def log_tip_for_ml(tip: dict, market: str) -> bool:
         return r.ok
     except Exception:
         return False  # silent fail
+
+
+def _fill_form_fields(r, match_name, league_name):
+    """Fill missing homeForm/awayForm with observed W/D/L letters (oldest->newest, up to 15).
+
+    L5/L10/L15 are the last 5/10/15 letters. Existing values (e.g. from API-Football) are kept.
+    """
+    try:
+        if str(r.get("homeForm") or "").strip() and str(r.get("awayForm") or "").strip():
+            return
+        if " vs " not in str(match_name):
+            return
+        home, away = [x.strip() for x in str(match_name).split(" vs ", 1)]
+        rows = _fd_co_uk_load_csv(league_name) if league_name else []
+        if not rows:
+            return
+        from netrattler_match_form import form_letters
+        day = r.get("date") or r.get("matchDate")
+        if not str(r.get("homeForm") or "").strip():
+            r["homeForm"] = form_letters(rows, home, normalize_team_name, day)
+        if not str(r.get("awayForm") or "").strip():
+            r["awayForm"] = form_letters(rows, away, normalize_team_name, day)
+    except Exception:
+        pass
+
 
 
 def save_to_supabase(tip):
@@ -7633,7 +7657,10 @@ def _send_daily_auswertung_to_all_groups(stats=None):
             if ms.get("priced") is not None and int(ms.get("priced") or 0) <= 0:
                 msg += f"<i>Nicht im ROI (keine echte Gesamtquote)</i>{nl}"
             else:
-                msg += f"{roi_e} Profit: <b>{roi_s} Units</b>{nl}"
+                _p = ms.get("priced")
+                _basis = (f" (Basis {int(_p)}/{ms['total']} mit echter Quote)"
+                          if _p is not None and int(_p) < ms["total"] else "")
+                msg += f"{roi_e} Profit: <b>{roi_s} Units</b>{_basis}{nl}"
             msg += f"📋 Gesamt: {ms['total']} ausgewertete Tipps{nl}"
 
             # Monat
@@ -7644,7 +7671,10 @@ def _send_daily_auswertung_to_all_groups(stats=None):
                 else:
                     m_roi_e = "🟢" if ms["month_roi"] >= 0 else "🔴"
                     m_roi_s = f"+{ms['month_roi']}" if ms["month_roi"] >= 0 else str(ms["month_roi"])
-                    msg += f"{ms['month_won']}/{ms['month_total']} Tipps · {ms['month_pct']}% · {m_roi_s}U {m_roi_e}{nl}"
+                    _mp = ms.get("month_priced")
+                    _mbasis = (f" (Basis {int(_mp)}/{ms['month_total']})"
+                               if _mp is not None and int(_mp) < ms["month_total"] else "")
+                    msg += f"{ms['month_won']}/{ms['month_total']} Tipps · {ms['month_pct']}% · {m_roi_s}U {m_roi_e}{_mbasis}{nl}"
 
             # Top 3 Ligen
             if ms.get("top_leagues"):
@@ -8237,6 +8267,7 @@ def send_top_tips(tips_by_market, target_date):
             except:
                 tip_units = 1.0
 
+            _fill_form_fields(r, match_name, r.get("league", ""))
             tip_data = {
                 "tip_id": tip_id,
                 "date": str(target_date),
@@ -17991,6 +18022,7 @@ def send_top_tips(tips_by_market, target_date, *, regular_window=None):
             except:
                 tip_units = 1.0
 
+            _fill_form_fields(r, match_name, r.get("league", ""))
             tip_data = {
                 "tip_id": tip_id,
                 "date": str(tip_day),
@@ -21536,8 +21568,9 @@ def run_corners_and_scorer_bots(target_date, active_leagues, odds_data_cache, fi
                     "tip_id": f"scorer_{tip.get('player','?')}_{tip.get('match','?')}_{target_date}".replace(" ","_"),
                     "date": str(target_date), "market": "scorer", "status": "pending",
                     "group_key": "scorer", "pick_type": "scorer",
-                    "player_name":tip.get("player"),"player_team":tip.get("team"),
-                    "prop_market":"score","prop_line":0.5,"prop_side":"over",
+                    **__import__("netrattler_scorer_fields").scorer_fields(
+                        tip, tip_id=f"scorer_{tip.get('player','?')}_{tip.get('match','?')}_{target_date}".replace(" ", "_"),
+                        message_text=_smsg),
                     "telegram_chat_id": _telegram_actual_chat(group_late, _smid),
                     "telegram_msg_id": _smid if _smid is not True else None, "message_text": _smsg[:3500],
                 })
@@ -23458,6 +23491,7 @@ def _live_status(n_keys: int, probe) -> str:
     if not n_keys:
         return "❌ kein Key"
     ok, bad, note = 0, 0, ""
+    why = []  # Fehlergrund (HTTP-Status/Exception-Typ), nie Key-Werte
     for i in range(min(n_keys, 6)):
         try:
             res = probe(i)
@@ -23468,28 +23502,30 @@ def _live_status(n_keys: int, probe) -> str:
             note = res[1] or note
         else:
             bad += 1
+            if res[1] and res[1] not in why and not res[1].startswith("Rest "):
+                why.append(res[1])
     checked = min(n_keys, 6)
     sign = "✅" if ok else "❌"
     if ok and note.strip() == "Rest 0":
         sign = "⚠️"
         note = "Kontingent leer (Rest 0)"
-    return f"{sign} {ok}/{checked} geprueft antworten (von {n_keys}){(' · ' + note) if note else ''}" + (f" · {bad} fehlerhaft" if bad else "")
+    return f"{sign} {ok}/{checked} geprueft antworten (von {n_keys}){(' · ' + note) if note else ''}" + (f" · {bad} fehlerhaft" if bad else "") + (f" ({', '.join(why)})" if why else "")
 
 
 def key_live_check() -> dict:
     out = {}
     def odds(i):
         r = requests.get("https://api.the-odds-api.com/v4/sports", params={"apiKey": ODDS_API_KEYS[i]}, timeout=8)
-        return r.status_code == 200, f"Rest {r.headers.get('x-requests-remaining', '?')}"
+        return r.status_code == 200, f"Rest {r.headers.get('x-requests-remaining', '?')}" if r.status_code == 200 else f"HTTP {r.status_code}"
     def fd(i):
         r = requests.get("https://api.football-data.org/v4/competitions/PL", headers={"X-Auth-Token": FOOTBALL_DATA_API_KEYS[i]}, timeout=8)
-        return r.status_code == 200, ""
+        return r.status_code == 200, "" if r.status_code == 200 else f"HTTP {r.status_code}"
     def gem(i):
         r = requests.get("https://generativelanguage.googleapis.com/v1beta/models", params={"key": GEMINI_API_KEYS[i], "pageSize": 1}, timeout=8)
-        return r.status_code == 200, ""
+        return r.status_code == 200, "" if r.status_code == 200 else f"HTTP {r.status_code}"
     def groq(i):
         r = requests.get("https://api.groq.com/openai/v1/models", headers={"Authorization": f"Bearer {GROQ_API_KEYS[i]}"}, timeout=8)
-        return r.status_code == 200, ""
+        return r.status_code == 200, "" if r.status_code == 200 else f"HTTP {r.status_code}"
     out["odds_api"] = _live_status(len(ODDS_API_KEYS), odds)
     out["football_data"] = _live_status(len(FOOTBALL_DATA_API_KEYS), fd)
     out["gemini"] = _live_status(len(GEMINI_API_KEYS), gem)

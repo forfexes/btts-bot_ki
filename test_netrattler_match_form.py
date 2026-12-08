@@ -53,3 +53,17 @@ def test_real_ml_path_receives_measured_form_features():
     output=ctx['get_ml_prediction']('Home','Away','League')
     assert output['over15_ht_pct']==50
     assert captured[0][0]==[1,3,1,1]
+
+
+def test_form_letters_last_15_oldest_first_and_min_games():
+    from netrattler_match_form import form_letters
+    norm = lambda s: str(s).strip().lower()
+    rows = []
+    for i in range(1, 17):
+        rows.append({"Date": f"2026-10-{i:02d}", "HomeTeam": "Alpha", "AwayTeam": f"Opp{i}", "FTHG": 2 if i % 3 else 0, "FTAG": 1})
+    letters = form_letters(rows, "Alpha", norm, "2026-11-01")
+    assert len(letters) == 15 and set(letters) <= set("WDL")
+    assert letters[-5:] == form_letters(rows, "Alpha", norm, "2026-11-01", n=5)
+    assert form_letters(rows[:2], "Alpha", norm, "2026-11-01") == ""
+    assert form_letters(rows, "Nobody", norm, "2026-11-01") == ""
+    assert form_letters(rows, "Alpha", norm, "2026-10-05") == "WWL"[:0] or len(form_letters(rows, "Alpha", norm, "2026-10-05")) == 4
