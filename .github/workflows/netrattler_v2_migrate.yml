@@ -1,23 +1,29 @@
 name: NETRATTLER V2 migrate (copy only)
 on:
   schedule:
-    - cron: "30 3 * * *"  # 05:30 CH — daily odds_history rotation (archive older-than-3-days rows to V2, then delete from main)
+    - cron: "30 3 * * *"  # 05:30 CH — daily copy of older odds_history rows; source is retained
   workflow_dispatch:
     inputs:
       mode:
-        description: check | schema | copy | verify
+        description: Non-destructive operation
+        type: choice
+        options: [check, schema, copy, verify, missing, size, rest, rotate]
         default: check
       tables:
         description: comma list
         default: player_game_log,player_match_stats,odds_history
       target:
-        description: v2, v3 or v4
+        description: Archive destination
+        type: choice
+        options: [v2, v3, v4]
         default: v2
       dry_run:
-        description: true or false (rotate only)
+        description: "Rotate only: report counts without writing"
+        type: choice
+        options: ["true", "false"]
         default: "true"
       hot_days:
-        description: Tage im Hauptspeicher behalten
+        description: Copy odds captured before this many days ago
         default: "1"
       start_offset:
         default: "0"
@@ -34,6 +40,8 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install requests psycopg2-binary
+      - name: Verify source-retention guards offline
+        run: python -m unittest -q test_netrattler_v2_migrate.py
       - name: Run
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}

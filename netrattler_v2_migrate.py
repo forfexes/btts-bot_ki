@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Copy big archive tables from the main Supabase project (REST) to the V2 project (Postgres).
 Copy only - never deletes in the source. Secrets are read from env and never printed.
-MODE=check|schema|copy|verify   TABLES=comma list"""
-import os, sys, json, time
+MODE=check|schema|copy|verify|missing|size|rest|rotate   TABLES=comma list"""
+import json
+import os
+import sys
+import time
 import requests
 
 SRC_URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
@@ -14,6 +17,8 @@ for _k in ("V2_SUPABASE_URL", "V2_SUPABASE_SERVICE_KEY"):  # tolerate a postgres
 MODE = os.environ.get("MODE", "check")
 TABLES = [t for t in os.environ.get("TABLES", "player_game_log,player_match_stats,odds_history").split(",") if t]
 PAGE = 1000
+SAFE_MODES = frozenset({'check', 'schema', 'copy', 'verify', 'missing', 'size', 'rest', 'rotate'})
+MIB = 1024 * 1024
 
 DDL = {
 "odds_history": """create table if not exists odds_history (source text, match_id text, market text, bookmaker text,
@@ -77,7 +82,8 @@ def H(extra=None):
 
 def src_count(t):
     r = requests.get(f"{SRC_URL}/rest/v1/{t}?select=*&limit=1", headers=H({"Prefer": "count=exact", "Range": "0-0"}), timeout=60)
-    return int(r.headers.get("content-range", "*/0").split("/")[-1])
+    r.raise_for_status()
+    return int(r.headers["content-range"].split("/")[-1])
 
 if os.environ.get("TARGET", "v2") == "v3" and os.environ.get("V3_DATABASE_URL", "").startswith("postgres"):
     DST_DSN = os.environ["V3_DATABASE_URL"]
@@ -170,26 +176,44 @@ def pick_archive(sizes_mb, max_mb):
     return min(ok, key=lambda x: x[1])[0]
 
 
+def max_archive_bytes():
+    # A caller can lower the ceiling, not raise it past the operational limit.
+    return min(425, int(os.environ.get("ROTATE_MAX_MB", "425"))) * MIB
+
+
+def database_size_bytes(cur):
+    cur.execute("select pg_database_size(current_database())")
+    return int(cur.fetchone()[0])
+
+
+def guarded_page(cur, rows, limit):
+    # Leave headroom for page overhead/index growth; the destination capacity
+    # guard remains authoritative and an insert rejection fails the job.
+    payload = len(json.dumps(rows, ensure_ascii=False).encode("utf-8"))
+    reserve = max(MIB, payload * 4)
+    if database_size_bytes(cur) + reserve > limit:
+        raise RuntimeError("archive capacity guard: copy stopped; source retained")
+
+
 def rotate_dst():
     """Connect to the first archive DB that still has room. The archives carry a capacity guard
     (bulk inserts are refused at ~440 MiB), so a full archive must not block the daily rotation."""
     global DST_DSN
-    max_mb = int(os.environ.get("ROTATE_MAX_MB", "425"))
+    max_bytes = max_archive_bytes()
     sizes, conns = [], {}
     for name, dsn in archive_candidates():
         DST_DSN = dsn
         os.environ["V2_REGION"] = os.environ.get(f"{name.upper()}_REGION", os.environ.get("V2_REGION", "eu-west-2"))
         try:
             c = dst(); cur = c.cursor()
-            cur.execute("select pg_database_size(current_database())/1024/1024")
-            mb = int(cur.fetchone()[0]); c.commit()
+            size = database_size_bytes(cur); c.commit()
         except Exception as e:
             print("archive", name, "unreachable:", type(e).__name__); sizes.append((name, None)); continue
-        print("archive", name, "size_mb", mb)
-        sizes.append((name, mb)); conns[name] = (c, cur, dsn)
-        if mb < max_mb and len(sizes) == 1:
+        print("archive", name, "size_mib", round(size / MIB, 2))
+        sizes.append((name, size)); conns[name] = (c, cur, dsn)
+        if size < max_bytes and len(sizes) == 1:
             break  # configured target still has room
-    chosen = pick_archive(sizes, max_mb)
+    chosen = pick_archive(sizes, max_bytes)
     for name, (c, _cur, _d) in conns.items():
         if name != chosen:
             try: c.close()
@@ -198,81 +222,82 @@ def rotate_dst():
         print("ALL ARCHIVES FULL:", sizes); return None, None
     c, cur, DST_DSN = conns[chosen]
     print("archive target:", chosen)
-    for stmt in DDL["odds_history"].split(";"):
-        if stmt.strip():
-            cur.execute(stmt)
-    c.commit()
     return c, cur
 
 
 def rotate():
-    """Archive-rotation for odds_history: keep HOT days in the main project, archive closing-ish rows
-    (captured on/after match_date-1) into the archive DB, then remove old harvester rows from the main project.
-    football_data_co_uk history stays in the main project (used by training). DRY_RUN=true only counts."""
+    """Copy old non-training odds idempotently; never modify the source."""
     import datetime as dt
-    from psycopg2.extras import execute_values, Json
+
     hot = int(os.environ.get("HOT_DAYS", "3"))
+    if hot < 1:
+        raise ValueError("HOT_DAYS must be at least 1")
     dry = os.environ.get("DRY_RUN", "true").lower() != "false"
     cutoff = (dt.date.today() - dt.timedelta(days=hot)).isoformat()
-    cols = COLS["odds_history"].split(",")
     base = f"{SRC_URL}/rest/v1/odds_history"
-    f_old = f"captured_date=lt.{cutoff}&source=neq.football_data_co_uk"
-    r = requests.get(f"{base}?select=source&{f_old}&limit=1", headers=H({"Prefer": "count=exact", "Range": "0-0"}), timeout=120)
-    old_total = int(r.headers.get("content-range", "*/0").split("/")[-1])
-    print("cutoff", cutoff, "old harvester rows in main:", old_total, "dry_run:", dry)
+    filters = f"captured_date=lt.{cutoff}&source=neq.football_data_co_uk"
+    response = requests.get(
+        f"{base}?select=source&{filters}&limit=1",
+        headers=H({"Prefer": "count=exact", "Range": "0-0"}),
+        timeout=120,
+    )
+    response.raise_for_status()
+    source_count = int(response.headers["content-range"].split("/")[-1])
+    print("copy-only odds cutoff", cutoff, "source rows observed:", source_count, "dry_run:", dry)
+    if dry or not source_count:
+        print("no rows written; source retained")
+        return
+
+    from psycopg2.extras import execute_values
+
+    limit = max_archive_bytes()
     c, cur = rotate_dst()
     if c is None:
-        raise RuntimeError("no archive target below ROTATE_MAX_MB")
-    first = requests.get(f"{base}?select=captured_date&{f_old}&order=captured_date.asc&limit=1", headers=H(), timeout=120).json()
-    days = []
-    if first:
-        d0 = dt.date.fromisoformat(first[0]["captured_date"])
-        while d0.isoformat() < cutoff:
-            days.append(d0.isoformat()); d0 += dt.timedelta(days=1)
-    print("days to rotate:", days)
-    deleted = 0
-    diag = []
-    import time as _t
-    for d in days:
-        # copy this day into the archive first (idempotent: on conflict do nothing), then compare counts
-        if not dry:
-            off, t0 = 0, _t.time()
-            while _t.time() - t0 < 600:
-                rr0 = requests.get(f"{base}?select={COLS['odds_history']}&captured_date=eq.{d}&source=neq.football_data_co_uk&order={ORDER['odds_history']}&limit={PAGE}&offset={off}",
-                                   headers=H(), timeout=120)
-                if rr0.status_code == 429:
-                    _t.sleep(5); continue
-                rr0.raise_for_status(); got = rr0.json()
-                if not got:
-                    break
-                execute_values(cur, f"insert into odds_history ({','.join(cols)}) values %s on conflict do nothing",
-                               [tuple(Json(x.get(k)) if k in {"raw"} and x.get(k) is not None else x.get(k) for k in cols) for x in got])
-                c.commit(); off += len(got)
-            print("copied day", d, off)
-        r1 = requests.get(f"{base}?select=source&captured_date=eq.{d}&source=neq.football_data_co_uk&limit=1",
-                          headers=H({"Prefer": "count=exact", "Range": "0-0"}), timeout=120)
-        n1 = int(r1.headers.get("content-range", "*/0").split("/")[-1])
-        cur.execute("select count(*) from odds_history where captured_date=%s and source<>'football_data_co_uk'", (d,))
-        n2 = cur.fetchone()[0]
-        ok = n2 >= n1 and n1 > 0
-        print("day", d, "main", n1, "archive", n2, "ok_to_delete", ok)
-        diag.append({"d": d, "main": n1, "archive": n2, "ok": ok})
-        if ok and not dry:
-            rr = requests.delete(f"{base}?captured_date=eq.{d}&source=neq.football_data_co_uk", headers=H({"Prefer": "return=minimal"}), timeout=300)
-            print("delete", d, rr.status_code); deleted += 1 if rr.ok else 0
-    print("days_deleted", deleted)
+        raise RuntimeError("no archive target below capacity limit; source retained")
+    cols = COLS["odds_history"].split(",")
+    offset, inserted = 0, 0
+    started = time.monotonic()
     try:
-        info = {"probe": "odds_rotate", "cutoff": cutoff, "hot": hot, "dry": dry, "days": diag, "deleted": deleted}
-        requests.post(f"{SRC_URL}/rest/v1/netrattler_card_diag", json={"info": info}, timeout=30,
-                      headers={"apikey": SRC_KEY, "Authorization": f"Bearer {SRC_KEY}", "Content-Type": "application/json"})
-    except Exception:
-        pass
+        guarded_page(cur, [], limit)
+        for stmt in DDL["odds_history"].split(";"):
+            if stmt.strip():
+                cur.execute(stmt)
+        c.commit()
+        while time.monotonic() - started < float(os.environ.get("MAX_SECONDS", "1800")):
+            response = requests.get(
+                f"{base}?select={COLS['odds_history']}&{filters}&order={ORDER['odds_history']}&limit={PAGE}&offset={offset}",
+                headers=H(), timeout=120,
+            )
+            response.raise_for_status()
+            rows = response.json()
+            if not rows:
+                if offset != source_count:
+                    raise RuntimeError("source count changed during copy; source retained")
+                print("copy finished: rows read", offset, "rows newly inserted", inserted,
+                      "source retained; no restore verification performed")
+                return
+            guarded_page(cur, rows, limit)
+            ids = execute_values(
+                cur, f"insert into odds_history ({','.join(cols)}) values %s on conflict do nothing returning 1",
+                [tuple(row[k] for k in cols) for row in rows], page_size=PAGE, fetch=True,
+            )
+            c.commit()
+            offset += len(rows)
+            inserted += len(ids)
+            print("copy progress: rows read", offset, "rows newly inserted", inserted)
+        raise RuntimeError("copy time limit reached; source retained")
+    finally:
+        c.close()
 
 
 def main():
+    if MODE not in SAFE_MODES:
+        raise ValueError("unsupported copy-only mode")
     print("secrets present: src_url=%s src_key=%s v2_dsn=%s" % (bool(SRC_URL), bool(SRC_KEY), bool(DST_DSN)))
-    if not (SRC_URL and SRC_KEY and DST_DSN):
+    if not (SRC_URL and SRC_KEY and (DST_DSN or MODE == "rotate")):
         print("MISSING SECRET(S) - stop"); sys.exit(1)
+    if MODE == "rotate":
+        rotate(); return
     c = dst(); cur = c.cursor(); cur.execute("select current_database(), pg_size_pretty(pg_database_size(current_database()))")
     print("v2 reachable:", cur.fetchone()); c.commit()
     if MODE == "rest":
@@ -284,20 +309,6 @@ def main():
                 print("rest", t, r.status_code, r.headers.get("content-range"), r.text[:120] if not r.ok else "")
             except Exception as e:
                 print("rest", t, type(e).__name__)
-        return
-    if MODE == "rotate":
-        rotate(); return
-    if MODE == "drop_dup":
-        # Entfernt eine nicht mehr genutzte Kopie im Ziel NUR, wenn die Quelle (MAIN) mindestens so viele Zeilen hat.
-        c = dst(); cur = c.cursor()
-        for t in TABLES:
-            if t not in ("player_game_log",):
-                print("drop_dup nicht erlaubt fuer", t); continue
-            cur.execute(f"select count(*) from {t}"); n_dst = cur.fetchone()[0]
-            n_src = src_count(t)
-            print("drop_dup", t, "src", n_src, "dst", n_dst)
-            if n_src >= n_dst and os.environ.get("DRY_RUN", "true").lower() == "false":
-                cur.execute(f"drop table if exists {t}"); c.commit(); print("dropped", t)
         return
     if MODE == "size":
         cur.execute("select pg_size_pretty(pg_database_size(current_database())), pg_database_size(current_database())/1024/1024")
@@ -312,7 +323,7 @@ def main():
             for stmt in DDL[t].split(";"):
                 if stmt.strip(): cur.execute(stmt)
             cur.execute(f"alter table {t} enable row level security")
-            cur.execute(f"grant select, insert, update, delete on {t} to service_role")
+            cur.execute(f"grant select, insert on {t} to service_role")
             cur.execute(f"revoke all on {t} from anon, authenticated")
             print("schema ok", t)
         extra = []
@@ -320,16 +331,6 @@ def main():
             extra += [
                 "create unique index if not exists pms_data_hash_key on player_match_stats (data_hash)",
                 "create index if not exists pms_league_date on player_match_stats (league, match_date)",
-            ]
-        if "player_game_log" in TABLES:
-            extra += [
-                """create or replace function public.prune_player_game_log(keep_games integer default 20) returns bigint
-                   language sql security definer set search_path to 'public' as $f$
-                   with d as (delete from public.player_game_log where ctid in (select ctid from (select ctid,
-                   row_number() over (partition by player_key order by match_date desc nulls last, event_id desc) rn
-                   from public.player_game_log) r where rn > keep_games) returning 1) select count(*) from d; $f$""",
-                "revoke all on function public.prune_player_game_log(integer) from public, anon, authenticated",
-                "grant execute on function public.prune_player_game_log(integer) to service_role",
             ]
         for stmt in extra:
             cur.execute(stmt)
@@ -353,26 +354,18 @@ def main():
             print("missing", t, "checked", seen, "missing_in_target", miss); continue
         if MODE == "verify":
             cur.execute(f"select count(*) from {t}"); print("verify", t, "src", src_count(t), "v2", cur.fetchone()[0]); continue
-        off, total = int(os.environ.get("START_OFFSET", "0")), 0
+        off, total = int(os.environ.get("START_OFFSET") or "0"), 0
         t0 = time.time()
         while time.time() - t0 < float(os.environ.get("MAX_SECONDS", "1500")):
             r = requests.get(f"{SRC_URL}/rest/v1/{t}?select={COLS[t]}&order={ORDER[t]}&limit={PAGE}&offset={off}", headers=H(), timeout=120)
             if r.status_code == 429: time.sleep(5); continue
             r.raise_for_status(); rows = r.json()
             if not rows: print("done", t, "offset", off); break
+            guarded_page(cur, rows, max_archive_bytes())
             execute_values(cur, f"insert into {t} ({','.join(cols)}) values %s on conflict do nothing",
                            [tuple(Json(x.get(k)) if k in jcols and x.get(k) is not None else x.get(k) for k in cols) for x in rows])
             c.commit(); off += len(rows); total += len(rows)
         print("copied", t, total, "next_offset", off)
-
-def _report(info):
-    try:
-        if SRC_URL and SRC_KEY:
-            requests.post(f"{SRC_URL}/rest/v1/netrattler_card_diag", headers=H({"Content-Type": "application/json", "Prefer": "return=minimal"}),
-                          data=json.dumps({"info": dict(info, probe="v2_migrate", mode=MODE)}), timeout=30)
-    except Exception:
-        pass
-
 
 if __name__ == "__main__":
     import io, contextlib
@@ -388,9 +381,6 @@ if __name__ == "__main__":
         status = f"{type(e).__name__}: {msg[:160]}"
     out = buf.getvalue()
     print(out)
-    # The failure reason used to reach only netrattler_card_diag; the Actions
-    # log ended with a bare exit code (2026-12-04 04:38 DiskFull guard).
     print("status:", status)
-    _report({"status": status, "output": out[-1500:]})
     if status != "ok":
         sys.exit(1)
