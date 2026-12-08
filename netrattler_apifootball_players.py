@@ -112,6 +112,21 @@ def is_quota_exhausted(e):
     return "fields: requests" in str(e)
 
 
+def is_suspended(e):
+    """Anbieter hat das Konto gesperrt: nur der Kontoinhaber kann das klaeren. Kein Key-Wechsel."""
+    return "account suspended" in str(e)
+
+
+def report_suspended():
+    """Sichtbar vermerken (Actions-Warnung + netrattler_card_diag) statt taeglich rot ohne Aktion."""
+    print("::warning::API-Football account suspended - player import skipped (rows=0); check provider dashboard")
+    try:
+        requests.post(f"{SB}/rest/v1/netrattler_card_diag", headers=_sb({"Prefer": "return=minimal"}), timeout=20,
+                      json={"info": {"probe": "apif_players", "skipped": "account_suspended", "rows": 0}})
+    except requests.RequestException as exc:
+        print(f"diag not saved: {type(exc).__name__}")
+
+
 def fetch_players(H, fixture_id, wait=65):
     """Spielerdaten holen; bei rateLimit (Minutenkontingent) einmal warten und wiederholen."""
     import time
@@ -152,6 +167,9 @@ def run():
     except RuntimeError as e:
         if is_quota_exhausted(e):
             print("QUOTA: API-Football-Tageskontingent erschoepft, Spieler-Import ausgesetzt (rows=0)")
+            return 0
+        if is_suspended(e):
+            report_suspended()
             return 0
         raise
     ids = [str(x["fixture"]["id"]) for x in resp]

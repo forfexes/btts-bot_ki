@@ -25,6 +25,7 @@ SUPABASE_URL=...
 SUPABASE_KEY=...
 """
 
+import functools
 import os
 import re
 import sys
@@ -22327,6 +22328,11 @@ def _ntr_extract_player_raw(description, selection=""):
     return selected[:100] if selected else desc[:100]
 
 
+@functools.lru_cache(maxsize=65536)
+def _ntr_pool_norm(name):
+    return normalize_team_name(name)
+
+
 def _ntr_collect_prop(player, team, match_name, league, market, category=None,
                       line=None, odds=0, probability=0, source="unknown",
                       kickoff="", hit_rate=0, games=0, source_receipt=None):
@@ -22351,20 +22357,15 @@ def _ntr_collect_prop(player, team, match_name, league, market, category=None,
         "games": int(games or 0),
         **receipt_fields(source_receipt or {}),
     }
-    key = (
-        normalize_team_name(row["match"]),
-        normalize_team_name(row["player"]),
-        row["category"],
-        row["line"],
-    )
+    match_key = _ntr_pool_norm(row["match"])
+    player_key = _ntr_pool_norm(row["player"])
     for old in _NTR_BUILDER_PROP_POOL:
-        old_key = (
-            normalize_team_name(old.get("match")),
-            normalize_team_name(old.get("player")),
-            old.get("category"),
-            float(old.get("line", 0)),
-        )
-        if old_key == key:
+        # Cheap fields first, names via cache: this scan runs once per observed
+        # quote against the whole pool (~9000 rows), uncached it cost minutes.
+        if (old.get("category") == row["category"]
+                and float(old.get("line", 0)) == row["line"]
+                and _ntr_pool_norm(old.get("match")) == match_key
+                and _ntr_pool_norm(old.get("player")) == player_key):
             # Do not merge homonymous players with conflicting club evidence.
             if old.get("team") and row.get("team"):
                 from netrattler_visual_gate import club_same

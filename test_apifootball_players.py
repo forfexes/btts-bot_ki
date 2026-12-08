@@ -57,3 +57,27 @@ def test_daily_quota_is_graceful_stop_not_crash(monkeypatch):
     monkeypatch.setattr(m, "checked_response", lambda r: (_ for _ in ()).throw(err))
     monkeypatch.setattr(m.requests, "get", lambda *a, **k: None)
     assert m.run() == 0
+
+
+def test_suspended_account_is_reported_not_crashed(monkeypatch, capsys):
+    """Gesperrtes Konto: Lauf endet sauber, mit Warnung und Diagnosezeile, ohne weitere Anfragen."""
+    import netrattler_apifootball_players as m
+
+    class R:
+        ok = True
+
+        def json(self):
+            return {"errors": {"access": "Your account is suspended"}, "response": []}
+
+    gets, posts = [], []
+    monkeypatch.setattr(m, "KEYS", ["k1", "k2"])
+    monkeypatch.setattr(m, "SB", "https://sb.invalid")
+    monkeypatch.setattr(m, "SK", "x")
+    monkeypatch.setattr(m, "db_paused", lambda: False)
+    monkeypatch.setattr(m.requests, "get", lambda *a, **k: gets.append(a) or R())
+    monkeypatch.setattr(m.requests, "post", lambda url, **k: posts.append((url, k["json"])))
+    assert m.run() == 0
+    assert len(gets) == 1
+    assert posts[0][0].endswith("/netrattler_card_diag")
+    assert posts[0][1]["info"]["skipped"] == "account_suspended"
+    assert "::warning::" in capsys.readouterr().out

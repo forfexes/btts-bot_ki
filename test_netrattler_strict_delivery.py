@@ -111,10 +111,11 @@ def test_builder_pool_keeps_complete_quote_and_club_evidence():
     from pathlib import Path
     source = Path("btts_bot.py").read_text()
     tree = ast.parse(source)
-    node = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
-                and n.name == "_ntr_collect_prop")
-    ns = {"_NTR_BUILDER_PROP_POOL": [], "normalize_team_name": lambda x: str(x or "").lower()}
-    exec(compile(ast.Module(body=[node], type_ignores=[]), "<pool>", "exec"), ns)
+    nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef)
+             and n.name in {"_ntr_pool_norm", "_ntr_collect_prop"}]
+    ns = {"_NTR_BUILDER_PROP_POOL": [], "normalize_team_name": lambda x: str(x or "").lower(),
+          "functools": __import__("functools")}
+    exec(compile(ast.Module(body=nodes, type_ignores=[]), "<pool>", "exec"), ns)
     collect = ns["_ntr_collect_prop"]
     evidence = dict(fixture_id="f1", home_id="h1", away_id="a1",
                     player_id="p1", player_team_id="h1", quote_id="q1",
