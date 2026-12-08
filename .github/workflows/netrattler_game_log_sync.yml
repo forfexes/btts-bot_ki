@@ -1,6 +1,10 @@
 name: NETRATTLER Spielerhistorie Sync
 on:
   workflow_dispatch:
+    inputs:
+      refresh_days:
+        description: 'Wie viele Tage zurueck bestehende Zeilen neu geschrieben werden (Standard 7)'
+        default: '7'
   schedule:
     - cron: "55 4,10,16,22 * * *"
 permissions:
@@ -22,4 +26,5 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          GAME_LOG_REFRESH_DAYS: ${{ inputs.refresh_days || '7' }}
         run: python netrattler_game_log_sync.py
