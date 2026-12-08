@@ -330,54 +330,16 @@ def _long_to_wide(rows: list) -> list:
 
 
 def write_player_game_log(rows: list) -> int:
-    """Schreibt breite Spieler-Spiel-Zeilen in die zweite DB und kappt auf L20 Spiele."""
+    """Schreibt breite Spieler-Spiel-Zeilen in die zweite DB ohne alte Zeilen zu löschen."""
     if not PLAYERS_DB_URL or not PLAYERS_DB_KEY:
         print("  ℹ️  Zweite DB (SUPABASE_PLAYERS_URL/_SERVICE_KEY) nicht gesetzt — übersprungen")
         return 0
     wide = _long_to_wide(rows)
     saved = _sb_post("player_game_log", wide, conflict="player_key,event_id",
                      base_url=PLAYERS_DB_URL, api_key=PLAYERS_DB_KEY)
-    try:
-        r = requests.post(
-            f"{PLAYERS_DB_URL.rstrip('/')}/rest/v1/rpc/prune_player_game_log",
-            headers={"apikey": PLAYERS_DB_KEY, "Authorization": f"Bearer {PLAYERS_DB_KEY}",
-                     "Content-Type": "application/json"},
-            json={"keep_games": PLAYER_LOG_KEEP_GAMES}, timeout=120,
-        )
-        print(f"  🧹 player_game_log L{PLAYER_LOG_KEEP_GAMES}-Prune: "
-              f"{'ok, gelöscht=' + r.text.strip() if r.ok else 'HTTP ' + str(r.status_code)}")
-    except requests.RequestException as exc:
-        print(f"  ⚠️ player_game_log Prune: {str(exc)[:120]}")
+    # Historical rows are retained until an exact archive/restore is verified.
     print(f"  💾 player_game_log: {saved} Spieler-Spiel-Zeilen")
     return saved
-
-def prune_player_history_l15() -> bool:
-    """Keep detailed raw EAV rows only for each player's latest 15 distinct matches.
-
-    Season/365d aggregates live separately; this function only controls detailed
-    match history growth. It is best-effort so a cleanup outage never breaks the
-    daily collector.
-    """
-    if not SUPABASE_URL or not SUPABASE_KEY:
-        return False
-    headers = {
-        "apikey": SUPABASE_KEY,
-        "Authorization": f"Bearer {SUPABASE_KEY}",
-        "Content-Type": "application/json",
-    }
-    # RPC is installed separately in Supabase. Keeping the call here makes L15
-    # retention automatic as soon as the DB has enough room to accept cleanup.
-    endpoint = f"{SUPABASE_URL.rstrip('/')}/rest/v1/rpc/netrattler_prune_player_history_l15"
-    try:
-        r = requests.post(endpoint, headers=headers, json={}, timeout=120)
-        if r.ok:
-            print("  🧹 L15 player-history retention applied")
-            return True
-        print(f"  ⚠️ L15 retention unavailable {r.status_code}: {r.text[:180]}")
-    except requests.RequestException as exc:
-        print(f"  ⚠️ L15 retention deferred: {str(exc)[:160]}")
-    return False
-
 
 # ── Telegram ──────────────────────────────────────────────────────────────────
 
@@ -2382,7 +2344,7 @@ def main():
     print(f"🚀 NETRATTLER Scraper — {date_str}")
 
     if args.days and args.days > 1:
-        # Backfill: nur Player Stats, älteste zuerst (neueste Werte gewinnen beim Upsert/Prune).
+        # Backfill: nur Player Stats, älteste zuerst (neueste Werte gewinnen beim Upsert).
         if not (PLAYERS_DB_URL and PLAYERS_DB_KEY):
             # Ohne zweite DB würde der Backfill die (fast volle) alte EAV-Tabelle fluten.
             print("❌ Backfill abgebrochen: SUPABASE_PLAYERS_URL / SUPABASE_PLAYERS_SERVICE_KEY fehlen")
@@ -2420,8 +2382,6 @@ def main():
         f"Ergebnisse: <b>{results_saved}</b>\n"
         f"Player Stats: <b>{stats_saved}</b>"
     )
-    if stats_saved:
-        prune_player_history_l15()
     send_telegram(report)
     print(f"\n✅ Fertig — {results_saved} Ergebnisse, {stats_saved} Stats")
 
