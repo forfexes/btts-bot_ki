@@ -57,6 +57,36 @@ class Lenient(unittest.TestCase):
         self.assertIsNone(r)
 
 
+class SisterRowHalfTime(unittest.TestCase):
+    def test_same_day_duplicate_keeps_ht(self):
+        keep = res("A", "B", 1, 1, "2026-10-05", src="espn")
+        keep["ht_home"] = keep["ht_away"] = None
+        other = dict(res("A", "B", 1, 1, "2026-10-05"), ht_home=0, ht_away=1)
+        mod._merge_halftime(keep, other)
+        self.assertEqual((keep["ht_home"], keep["ht_away"]), (0, 1))
+
+    def rows(self, ht_ft=(1, 1), league="Liga Profesional", ht=(1, 0)):
+        late = res("Banfield", "Rosario Central", ht_ft[0], ht_ft[1], "2026-10-06", league)
+        late["ht_home"], late["ht_away"] = ht
+        return [res("Banfield", "Rosario Central", 1, 1, "2026-10-05", "torneo-clausura", "espn"), late]
+
+    def ht(self, rows):
+        r = mod.find_result(tip("Banfield vs Rosario Central", "2026-10-05", "Argentina - Liga Pro"), rows)
+        return (r["home_score_ht"], r["away_score_ht"])
+
+    def test_next_day_row_supplies_ht(self):
+        self.assertEqual(self.ht(self.rows()), (1, 0))
+
+    def test_different_fulltime_never_lends_ht(self):
+        self.assertEqual(self.ht(self.rows(ht_ft=(2, 1))), (None, None))
+
+    def test_implausible_ht_ignored(self):
+        self.assertEqual(self.ht(self.rows(ht=(2, 0))), (None, None))
+
+    def test_other_category_never_lends_ht(self):
+        self.assertEqual(self.ht(self.rows(league="Liga Profesional Women")), (None, None))
+
+
 class HalfTime(unittest.TestCase):
     TIP = {"market": "over15_ht", "market_name": "Over 1.5 HT", "tip": "Over 1.5 Tore HT", "match": "A vs B", "date": "2026-10-10"}
 

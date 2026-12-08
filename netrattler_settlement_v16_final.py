@@ -1586,6 +1586,20 @@ def _merge_corners(keep: Dict[str, Any], other: Dict[str, Any]) -> None:
     keep["raw"] = raw_keep
 
 
+_HT_HOME_KEYS = ["home_score_ht", "ht_home", "halftime_home", "HTHG", "intHomeScoreHT"]
+_HT_AWAY_KEYS = ["away_score_ht", "ht_away", "halftime_away", "HTAG", "intAwayScoreHT"]
+
+
+def _merge_halftime(keep: Dict[str, Any], other: Dict[str, Any]) -> None:
+    """Duplicate result row without HT receives the sister source's measured HT score."""
+    k, o = unpack(keep), unpack(other)
+    if anyv(k, _HT_HOME_KEYS, None) is not None and anyv(k, _HT_AWAY_KEYS, None) is not None:
+        return
+    h, a = anyv(o, _HT_HOME_KEYS, None), anyv(o, _HT_AWAY_KEYS, None)
+    if h is not None and a is not None:
+        keep["ht_home"], keep["ht_away"] = h, a
+
+
 def _uncovered_pairs(pairs: Sequence[Tuple[str, str]], rows: Sequence[Dict[str, Any]]) -> int:
     """Number of wanted (home, away) fixtures without any DB result row."""
     have = []
@@ -1690,6 +1704,7 @@ def load_results(dates: Sequence[str], tips: Optional[Sequence[Dict[str, Any]]] 
             clean.append(row)
         else:
             _merge_corners(seen[key], row)
+            _merge_halftime(seen[key], row)
     log(f"Result candidates mit Score: {len(clean)}")
     return clean
 
@@ -2035,8 +2050,49 @@ def _find_result_core(tip: Dict[str, Any], results: Sequence[Dict[str, Any]]) ->
         if _category_flags(tip.get("league"), tip_home, tip_away) != \
                 _category_flags(raw.get("league"), strict.get("home"), strict.get("away")):
             return None
-        return strict
-    return _lenient_find_result(tip, results)
+        return _borrow_halftime(tip, strict, results)
+    return _borrow_halftime(tip, _lenient_find_result(tip, results), results)
+
+
+def _borrow_halftime(tip: Dict[str, Any], res: Optional[Dict[str, Any]],
+                     results: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Take a missing half-time score from a sister row of the SAME fixture.
+
+    Feeds date late kick-offs differently (ESPN local day without HT, FotMob UTC
+    next day with HT). The exact-day row won, so HT tips stayed pending although
+    the half-time score was stored. Accepted only within +-1 day with both team
+    identities, equal full-time score, equal category and one agreeing HT pair."""
+    if res is None or (res.get("home_score_ht") is not None and res.get("away_score_ht") is not None):
+        return res
+    tip_home, tip_away, _ = match_parts(tip)
+    try:
+        base = date.fromisoformat(row_date(tip))
+    except ValueError:
+        return res
+    tip_flags = _category_flags(tip.get("league"), tip_home, tip_away)
+    by_day = _results_by_day(results)
+    found = set()
+    for off in (-1, 0, 1):
+        for row in by_day.get((base + timedelta(days=off)).isoformat(), []):
+            if _malformed_result_row(row):
+                continue
+            home, away, hs, aw = score_row(row)
+            if (hs, aw) != (res.get("home_score"), res.get("away_score")):
+                continue
+            if not ((_strict_team_match(tip_home, home) or _contained_team_match(tip_home, home))
+                    and (_strict_team_match(tip_away, away) or _contained_team_match(tip_away, away))):
+                continue
+            raw = unpack(row)
+            if _category_flags(raw.get("league"), home, away) != tip_flags:
+                continue
+            h = as_int(anyv(raw, ["home_score_ht", "ht_home", "halftime_home", "HTHG", "intHomeScoreHT"], None), -1)
+            a = as_int(anyv(raw, ["away_score_ht", "ht_away", "halftime_away", "HTAG", "intAwayScoreHT"], None), -1)
+            if 0 <= h <= hs and 0 <= a <= aw:
+                found.add((h, a))
+    if len(found) != 1:
+        return res
+    h, a = next(iter(found))
+    return {**res, "home_score_ht": h, "away_score_ht": a}
 
 
 def player_name(row: Dict[str, Any]) -> str:
