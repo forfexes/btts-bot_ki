@@ -1542,6 +1542,39 @@ def _uncovered_pairs(pairs: Sequence[Tuple[str, str]], rows: Sequence[Dict[str, 
     return missing
 
 
+def _adjacent_db_results(dates: Sequence[str], wanted: Dict[str, List[Tuple[str, str]]]) -> List[Dict[str, Any]]:
+    """Stored results of the day before/after a day with open fixtures.
+
+    find_result() accepts a +-1 day hit (kick-off after midnight UTC), but only
+    days that themselves carried open tips were ever loaded, so e.g. a
+    2026-10-01 tip with its stored result on 2026-10-02 stayed pending forever.
+    DB reads only; no public/API calls."""
+    loaded = {str(d)[:10] for d in dates}
+    extra = set()
+    for day in wanted:
+        try:
+            base = date.fromisoformat(str(day)[:10])
+        except ValueError:
+            continue
+        for off in (-1, 1):
+            other = (base + timedelta(days=off)).isoformat()
+            if other not in loaded and other <= TODAY_S:
+                extra.add(other)
+    rows_out: List[Dict[str, Any]] = []
+    for day in sorted(extra):
+        for table, columns in RESULT_TABLES.items():
+            for column in columns:
+                rows = sb_get_paged(table, {"select": "*", column: f"eq.{day}"}, max_rows=4000, quiet=True)
+                if rows:
+                    for row in rows:
+                        row["_result_table"] = table
+                    rows_out.extend(rows)
+                    break
+    if extra:
+        log(f"Nachbartag-Results (nur DB): {len(rows_out)} aus {len(extra)} Tagen")
+    return rows_out
+
+
 def load_results(dates: Sequence[str], tips: Optional[Sequence[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
     output: List[Dict[str, Any]] = []
     min_db_rows = int(os.getenv("RESULT_PUBLIC_FALLBACK_IF_DB_ROWS_LT", "5"))
@@ -1586,6 +1619,7 @@ def load_results(dates: Sequence[str], tips: Optional[Sequence[Dict[str, Any]]] 
         if public:
             output.extend(public)
             log(f"Public Results {day}: {len(public)}")
+    output.extend(_adjacent_db_results(dates, wanted))
     seen: Dict[Any, Dict[str, Any]] = {}
     clean = []
     for row in output:

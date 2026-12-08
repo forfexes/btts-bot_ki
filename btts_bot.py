@@ -1989,15 +1989,7 @@ def get_scoutingstats_prediction(home_team, away_team, target_date):
         )
 
         if r.status_code in [403, 404, 429]:
-            if PLAYWRIGHT_AVAILABLE:
-                log(f"   🎭 ScoutingStats → Playwright...")
-                html = scrape_with_playwright(url, timeout=8000)
-                if html:
-                    log(f"   ✅ ScoutingStats via Playwright!")
-                else:
-                    return _scrape_scoutingstats(home_team, away_team, target_date)
-            else:
-                return _scrape_scoutingstats(home_team, away_team, target_date)
+            return _scrape_scoutingstats(home_team, away_team, target_date)
 
         if not r.ok:
             return None
@@ -2035,27 +2027,10 @@ def _scrape_scoutingstats(home_team, away_team, target_date):
             timeout=12,
         )
 
-        if r.status_code in [403, 429, 503]:
-            if PLAYWRIGHT_AVAILABLE:
-                log(f"   🎭 ScoutingStats → Playwright...")
-                html = scrape_with_playwright(url, timeout=8000)
-                if html:
-                    log(f"   ✅ ScoutingStats via Playwright!")
-                    # Parse HTML
-                    import re as _re2
-                    btts_m = _re2.search(r'btts[^>]*>(\d+)%', html, _re2.IGNORECASE)
-                    over25_m = _re2.search(r'over.?2\.5[^>]*>(\d+)%', html, _re2.IGNORECASE)
-                    result = {}
-                    if btts_m:
-                        result["btts_pct"] = int(btts_m.group(1))
-                    if over25_m:
-                        result["over25_pct"] = int(over25_m.group(1))
-                    if result:
-                        return result
-            SCOUTINGSTATS_BLOCKED = True
-            return None
-
         if not r.ok:
+            # Blocked or missing page: respect it and stop asking for the rest of the run.
+            SCOUTINGSTATS_BLOCKED = True
+            log(f"   ℹ️  ScoutingStats nicht erreichbar ({r.status_code}) — für diesen Lauf pausiert")
             return None
 
         html = r.text
@@ -13435,6 +13410,38 @@ def calculate_poisson_btts(home_attack, home_defense, away_attack, away_defense,
 # 🏟️ WORLDFOOTBALL.NET - Schiedsrichter + Stadien
 # ============================================================
 WORLDFOOTBALL_CACHE = {}
+WORLDFOOTBALL_BLOCKED = False
+_WORLDFOOTBALL_PAGES = {}  # url -> html|None, one request per league page and run
+
+def _worldfootball_page(url):
+    """Plain GET only. A 403/429 pauses the source: no browser retry around the block
+    (2026-12-08: 20 retries x 23 s pushed the tip run into the hard watchdog)."""
+    global WORLDFOOTBALL_BLOCKED
+    if url in _WORLDFOOTBALL_PAGES:
+        return _WORLDFOOTBALL_PAGES[url]
+    if WORLDFOOTBALL_BLOCKED:
+        return None
+    html = None
+    try:
+        r = requests.get(
+            url,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/121.0.0.0",
+                "Accept": "text/html",
+                "Accept-Language": "de-DE,de;q=0.9",
+            },
+            timeout=12,
+        )
+        if r.status_code in (403, 429, 503):
+            WORLDFOOTBALL_BLOCKED = True
+            log(f"   ℹ️  WorldFootball blockiert ({r.status_code}) — für diesen Lauf pausiert")
+        elif r.ok:
+            html = r.text
+    except Exception:
+        WORLDFOOTBALL_BLOCKED = True
+    _WORLDFOOTBALL_PAGES[url] = html
+    return html
+
 
 def get_worldfootball_referee(home_team, away_team, league_name, target_date):
     """
@@ -13463,23 +13470,8 @@ def get_worldfootball_referee(home_team, away_team, league_name, target_date):
     try:
         import random as _r, re as _re
 
-        # Versuche direkt, dann Playwright
         url = f"https://www.worldfootball.net/schedule/{slug}-{str(target_date.year)}-{str(target_date.year+1)}-spieltag/"
-        r = requests.get(
-            url,
-            headers={
-                "User-Agent": _r.choice([
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/121.0.0.0",
-                ]),
-                "Accept": "text/html",
-                "Accept-Language": "de-DE,de;q=0.9",
-            },
-            timeout=12,
-        )
-
-        html = r.text if r.ok else None
-        if not html and PLAYWRIGHT_AVAILABLE:
-            html = scrape_with_playwright(url, timeout=8000)
+        html = _worldfootball_page(url)
 
         if not html:
             return None
@@ -19492,9 +19484,13 @@ def _ntr_group_summary_text(group_key, tip_date=None):
     s = _ntr_group_stats(group_key, tip_date)
     if not s:
         return ""
+    head = f"📊 Gruppe heute: <b>{s['w']}W/{s['l']}L</b> · {s['winrate']:.1f}%"
+    if int(s.get("priced", 0) or 0) <= 0:
+        return head + " · <i>nicht im ROI (keine echte Quote)</i>"
     pe = "🟢" if s["profit"] >= 0 else "🔴"
     ps = f"+{s['profit']:.2f}" if s["profit"] >= 0 else f"{s['profit']:.2f}"
-    return f"📊 Gruppe heute: <b>{s['w']}W/{s['l']}L</b> · {s['winrate']:.1f}% · {pe}<b>{ps}u</b> · ROI {s['roi']:.1f}%"
+    basis = "" if s["priced"] == s.get("settled", s["priced"]) else f" (Basis {s['priced']}/{s['settled']})"
+    return head + f" · {pe}<b>{ps}u</b> · ROI {s['roi']:.1f}%{basis}"
 
 
 # ============================================================
