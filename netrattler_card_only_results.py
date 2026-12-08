@@ -36,7 +36,7 @@ def _card_tip(card: Dict[str, Any]) -> Dict[str, Any] | None:
     if not _selection_ok(market, entry.get("tip")):
         return None
     match = str(card.get("match") or entry.get("match") or "")
-    day = str(card.get("card_date") or "")[:10]
+    day = str(entry.get("date") or card.get("card_date") or "")[:10]  # fixture day wins
     if " vs " not in match or not day:
         return None
     return {"market": market, "market_group": market, "tip": str(entry.get("tip")),

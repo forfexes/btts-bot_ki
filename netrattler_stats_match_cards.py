@@ -1087,7 +1087,10 @@ def send_cards(tips_by_market, target_date, token, stats_chat, log=print):
     for entries in cards:
         try:
             match = str(entries[0][1].get("match", "Match"))[:100]
-            sig = _card_signature(entries)
+            # Tomorrow's fixture may already be posted by the tip route:
+            # identify a card by its fixture day, not by the run's target day.
+            fixture_day = _fixture_day(entries, target_date)
+            sig = (_card_signature(entries), fixture_day)
             if sig in seen_sig:
                 STATS["cards_dup_skipped"] = STATS.get("cards_dup_skipped", 0) + 1
                 continue
@@ -1132,7 +1135,7 @@ def send_cards(tips_by_market, target_date, token, stats_chat, log=print):
                     if os.getenv("NETRATTLER_BLOCK_OVERPAINTED_MASTERS","1") != "0":
                         from netrattler_stadium_portrait import regular_card_version
                         entries=[(m,{**t,"card_template_version":regular_card_version(m)}) for m,t in entries]
-                    save_card(stats_chat, mid, entries, target_date, log)
+                    save_card(stats_chat, mid, entries, fixture_day, log)
             if pause:
                 time.sleep(pause)
         except Exception as exc:
@@ -1150,18 +1153,28 @@ def _card_signature(entries):
     return match_key(str(entries[0][1].get("match", ""))) + "#" + ";".join(sorted(parts))
 
 
+def _fixture_day(entries, fallback):
+    """The match day stored on the tip itself; card_date only as fallback."""
+    entry = entries[0][1] if entries and isinstance(entries[0][1], dict) else {}
+    return str(entry.get("date") or fallback or "")[:10]
+
+
 def _existing_card_signatures(target_date, chat):
+    """{(signature, fixture_day)} of cards already posted around target_date."""
     out = set()
     try:
         url, hdr = _sb()
         if not url:
             return out
+        from datetime import date, timedelta
+        day = date.fromisoformat(str(target_date)[:10])
         r = requests.get(url, headers=hdr, timeout=20, params={
-            "card_date": f"eq.{target_date}", "chat_id": f"eq.{chat}", "select": "entries", "limit": "1000"})
+            "and": f"(card_date.gte.{day - timedelta(days=2)},card_date.lte.{day + timedelta(days=3)})",
+            "chat_id": f"eq.{chat}", "select": "entries,card_date", "limit": "1000"})
         for row in (r.json() if r.ok else []) or []:
             ent = [(m, t) for m, t in (row.get("entries") or [])]
             if ent:
-                out.add(_card_signature(ent))
+                out.add((_card_signature(ent), _fixture_day(ent, row.get("card_date"))))
     except Exception:
         pass
     return out
@@ -1373,7 +1386,7 @@ def update_cards_with_results(token, results, log=print):
             # WITHOUT its own verified fixture date must never color any
             # older Telegram card just because the club names match.
             known_days = {
-                str(c.get("card_date") or "")[:10]
+                _fixture_day(c.get("entries") or [], c.get("card_date"))
                 for c in cards if isinstance(c,dict) and c.get("card_date")
             } if isinstance(cards,list) else set()
             ambiguous_pairing = len(known_days) > 1
@@ -1414,7 +1427,7 @@ def update_cards_with_results(token, results, log=print):
                     result_day = str(res.get("tip_date") or res.get("date") or "")[:10]
                     if ambiguous_pairing and not result_day:
                         continue  # Repeated pairing, no proven game date.
-                    if result_day and str(card.get("card_date") or "")[:10] != result_day:
+                    if result_day and _fixture_day(entries, card.get("card_date")) != result_day:
                         continue  # Repeated same pairing on another date.
                     matched_this_result = False
                     for i, (m, t) in enumerate(entries):

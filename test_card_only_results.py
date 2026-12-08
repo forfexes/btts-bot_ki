@@ -67,3 +67,33 @@ def test_stats_count_old_1x2_rows_under_1x2_not_scorer():
            "tip_date": s.TODAY_S, "odds": 2.0, "stake": 1, "profit": 1.0, "tip_id": "a"}
     assert s.summary([row], "1x2", "week")["bets"] == 1
     assert s.summary([row], "scorer", "week")["bets"] == 0
+
+
+def test_tomorrows_fixture_posted_by_tip_route_is_not_posted_again(monkeypatch):
+    """2026-12-08: Kashiwa/Vissel (fixture 12-09) were posted twice into the same chat."""
+    import netrattler_stats_match_cards as cards
+    entry = {"match": "Kashiwa Reysol vs Fagiano Okayama", "tip": "1", "date": "2026-12-09", "odds": 1.671}
+    seen_params = {}
+
+    class Reply:
+        ok = True
+
+        def json(self):
+            return [{"card_date": "2026-12-09", "entries": [["1x2", entry]]}]
+
+    monkeypatch.setattr(cards, "_sb", lambda: ("https://x.invalid/rest/v1/netrattler_match_cards", {}))
+    monkeypatch.setattr(cards.requests, "get",
+                        lambda url, **kw: seen_params.update(kw["params"]) or Reply())
+    seen = cards._existing_card_signatures("2026-12-08", "-1")
+    candidate = [("1x2", dict(entry, odds=1.7))]
+    assert (cards._card_signature(candidate), cards._fixture_day(candidate, "2026-12-08")) in seen
+    assert "card_date.lte.2026-12-11" in seen_params["and"]
+    # a later rematch of the same pairing is a different card
+    rematch = [("1x2", dict(entry, date="2026-12-11"))]
+    assert (cards._card_signature(rematch), "2026-12-11") not in seen
+
+
+def test_card_only_uses_fixture_day_of_the_entry():
+    card = _card(market="1x2", tip="1", day="2026-12-05")
+    card["entries"][0][1]["date"] = "2026-12-06"
+    assert co.open_card_tips([card], set(), date(2026, 12, 8))[0]["date"] == "2026-12-06"
