@@ -24580,6 +24580,9 @@ def run_pinnacle_props_bot(win_start_utc=None, win_end_utc=None, ch_tz=None, top
     _invalid_prop_rows = 0
     _builder_player_prop_count = 0
     _builder_player_prop_cats = {}
+    # Laufzeit-Profil: dieser Block brauchte in CI 4-6 min, Ursache sichtbar machen.
+    _prop_secs = {"fbref": 0.0, "pool": 0.0}
+    _prop_t0 = time.perf_counter()
     for p in props:
         if not isinstance(p, dict):
             _invalid_prop_rows += 1
@@ -24625,9 +24628,11 @@ def run_pinnacle_props_bot(win_start_utc=None, win_end_utc=None, ch_tz=None, top
             if p.get("is_team_market"):
                 raise LookupError("team market")
             _fb_player = _ntr_extract_player(p.get("player_prop", ""), p.get("selection", ""))
+            _prop_t = time.perf_counter()
             adj_prob, has_data, confirmed = _fbref_prop_edge_check(
                 _fb_player, p.get("league", ""), prop_name, p["prob"]
             )
+            _prop_secs["fbref"] += time.perf_counter() - _prop_t
             if has_data:
                 _fbref_checked += 1
                 p["prob"] = adj_prob
@@ -24668,6 +24673,7 @@ def run_pinnacle_props_bot(win_start_utc=None, win_end_utc=None, ch_tz=None, top
             else (p.get("_player_name") or _ntr_extract_player(_desc, p.get("selection", "")))
         )
         _before_pool = len(_NTR_BUILDER_PROP_POOL)
+        _prop_t = time.perf_counter()
         _ntr_collect_prop(
             _player, "", p.get("match", ""), p.get("league", ""), _desc,
             category=_category,
@@ -24678,6 +24684,7 @@ def run_pinnacle_props_bot(win_start_utc=None, win_end_utc=None, ch_tz=None, top
             kickoff=p.get("starts", ""),
             games=0, source_receipt=p,
         )
+        _prop_secs["pool"] += time.perf_counter() - _prop_t
         if len(_NTR_BUILDER_PROP_POOL) > _before_pool and p.get("_cat") in _REAL_PLAYER_BUILDER_CATS:
             try:
                 _builder_player_prop_count += 1
@@ -24686,6 +24693,8 @@ def run_pinnacle_props_bot(win_start_utc=None, win_end_utc=None, ch_tz=None, top
                 _builder_player_prop_count = 1
                 _builder_player_prop_cats = {_category: 1}
 
+    log(f"   ⏱️ Prop-Pool-Schleife: {len(props)} Rows in {time.perf_counter() - _prop_t0:.0f}s "
+        f"(FBref {_prop_secs['fbref']:.0f}s · Pool-Merge {_prop_secs['pool']:.0f}s)")
     if _invalid_prop_rows:
         log(f"   ⚠️ Pinnacle Props: {_invalid_prop_rows} ungültige Rows ignoriert")
     if _fbref_checked > 0:

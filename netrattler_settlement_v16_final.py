@@ -836,6 +836,34 @@ def format_direct_summary(settlement: Dict[str, Any]) -> str:
 
 
 
+def _row_group(row: Dict[str, Any]) -> str:
+    """Stored market_group, except for old 1X2 rows that were saved as scorer."""
+    payload = row.get("tip_payload") or {}
+    if str(unpack(payload).get("market") or "").lower().strip() in {"1x2", "match_result"}:
+        return "1x2"
+    return str(row.get("market_group") or group_of(payload) or "default")
+
+
+def _result_lives_in_card(chat_id: str, message_id: Any, tip_day: str) -> bool:
+    """True for an original photo card that send_result_cards will mark in-image.
+
+    Such a post was sent without text; editing its stored message_text into the
+    caption would put a text block under the tip (owner rule forbids that).
+    """
+    days = max(2, min(7, int(os.getenv("SETTLEMENT_TG_REPLAY_DAYS", "7"))))
+    if str(tip_day or "")[:10] < (TODAY - timedelta(days=days)).isoformat():
+        return False  # outside the card updater's replay window
+    rows = sb_get("netrattler_match_cards", {
+        "select": "entries", "chat_id": f"eq.{chat_id}", "message_id": f"eq.{message_id}", "limit": "1"})
+    try:
+        from netrattler_stadium_portrait import can_edit_regular_layout, master_ready
+        entries = rows[0].get("entries") or []
+        return (len(entries) == 1 and master_ready() and can_edit_regular_layout(
+            entries[0][0], entries[0][1].get("card_template_version")))
+    except (IndexError, KeyError, TypeError, AttributeError, ImportError):
+        return False
+
+
 def send_result_cards(newly_closed: Sequence[Dict[str, Any]]) -> int:
     """Ergebnis ins GLEICHE Bild: gespeicherte Match-Karte wird per editMessageMedia ersetzt."""
     try:
@@ -844,7 +872,7 @@ def send_result_cards(newly_closed: Sequence[Dict[str, Any]]) -> int:
         return 0
     results = []
     for row in newly_closed:
-        group = str(row.get("market_group") or group_of(row.get("tip_payload") or {}) or "default")
+        group = _row_group(row)
         home, away, _match = match_parts(row.get("tip_payload") or row)
         res = row.get("match_result") or {}
         if isinstance(res, str):
@@ -898,6 +926,28 @@ def send_result_cards(newly_closed: Sequence[Dict[str, Any]]) -> int:
     if n:
         log(f"Karten mit Ergebnis im selben Bild aktualisiert: {n}")
     return n
+
+
+def send_card_only_results(settlements: Sequence[Dict[str, Any]],
+                           results: Sequence[Dict[str, Any]], loaded_days: Sequence[str]) -> int:
+    """Auswertung fuer gepostete Karten, zu denen kein Tipp-Datensatz existiert."""
+    from netrattler_card_only_results import open_card_tips, settle_card_tips
+    cards = sb_get("netrattler_match_cards", {
+        "select": "chat_id,message_id,match,card_date,entries,result",
+        "result": "is.null", "message_id": "gt.0",
+        "card_date": f"gte.{(TODAY - timedelta(days=7)).isoformat()}",
+        "order": "card_date.desc", "limit": "300"}, quiet=False)
+    covered = set()
+    for row in settlements:
+        data = unpack(row.get("tip_payload") or {})
+        covered.add((str(data.get("telegram_chat_id") or row.get("telegram_chat_id")),
+                     str(data.get("telegram_msg_id") or row.get("telegram_msg_id"))))
+    open_tips = open_card_tips(cards, covered, TODAY)
+    extra = sorted({t["date"] for t in open_tips} - set(loaded_days))
+    pool = list(results) + (load_results(extra) if extra else [])
+    rows = settle_card_tips(open_tips, pool, find_result, settle_score_market)
+    log(f"Karten ohne Tipp-Datensatz: offen={len(open_tips)} · mit Ergebnis={len(rows)}")
+    return send_result_cards(rows) if rows else 0
 
 
 def recover_legacy_builder_text(payload: Dict[str, Any]) -> str:
@@ -984,7 +1034,7 @@ def edit_original_tip(settlement: Dict[str, Any]) -> bool:
     data = unpack(payload)
     message_id = anyv(data, ["telegram_msg_id", "telegram_message_id", "message_id", "tg_message_id"], "")
     original = str(anyv(data, ["message_text", "text", "tip_text", "message", "caption"], ""))
-    group = str(settlement.get("market_group") or group_of(payload) or "default")
+    group = _row_group(settlement)
     if not original and group == "builder":
         original = recover_legacy_builder_text(data)
     stored_chat = str(anyv(data, ["telegram_chat_id", "chat_id", "tg_chat_id", "channel_id"], "") or anyv(settlement, ["telegram_chat_id"], "") or "")
@@ -999,6 +1049,10 @@ def edit_original_tip(settlement: Dict[str, Any]) -> bool:
             else:
                 _LAST_EDIT_ERROR["last"]="candidate original image update deferred"
             return candidate
+    if (message_id and stored_chat and not _text_summary_enabled() and _result_lives_in_card(
+            stored_chat, message_id, settlement.get("tip_date") or anyv(data, ["date"], ""))):
+        _LAST_EDIT_SURFACE["last"] = "card_history"  # send_result_cards marks the image
+        return True
     if _text_summary_enabled():
         edited = (_strip_old_direct_summary(original) + "\n\n" + format_direct_summary(settlement)).strip()
     else:
@@ -1151,6 +1205,10 @@ def market_text(row: Dict[str, Any]) -> str:
 
 def group_of(row: Dict[str, Any]) -> str:
     data = unpack(row)
+    # The 1X2 market is branded "Goal Hunter 1X2": the market key must win over
+    # the "goal hunter"/scorer text heuristics, or the card never gets its result.
+    if str(data.get("market") or "").lower().strip() in {"1x2", "match_result"}:
+        return "1x2"
     explicit = str(data.get("market_group") or data.get("group_key") or "").lower().strip()
     explicit_aliases = {"goal_hunter":"scorer", "late_goals":"scorer", "1x2":"1x2", "match_result":"1x2", "combos":"combo_multi", "multi_combo":"combo_multi", "combo_multi":"combo_multi"}
     explicit = explicit_aliases.get(explicit, explicit)
@@ -2844,7 +2902,7 @@ def summary(rows: Sequence[Dict[str, Any]], group: str, period: str, style: str 
     start = period_start(period)
     selected = []
     for row in dedup_history(rows):
-        if group and row.get("market_group") != group:
+        if group and _row_group(row) != group:
             continue
         if row.get("source_table") == "netrattler_builder_picks":
             if not confirmed_builder_delivery(row.get("tip_payload") or {}):
@@ -3519,6 +3577,10 @@ def main() -> None:
     # Legacy stadium cards use the historical card-history updater. New
     # candidate receipts are edited by exact chat/message/fixture/quote IDs.
     send_result_cards(_recent or newly_closed)
+    try:
+        send_card_only_results(list(existing) + list(settled), results, dates)
+    except Exception as exc:  # optional: never blocks the settlement run
+        log(f"Karten ohne Tipp-Datensatz uebersprungen: {type(exc).__name__}: {str(exc)[:120]}", "WARN")
     if os.getenv("SETTLEMENT_TG_ORIGINAL_EDIT_ONLY", "1") == "1":
         log("Owner-only: exakte Candidate-Bildbelege plus freigegebene Stadionkarten")
 

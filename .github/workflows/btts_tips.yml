@@ -135,7 +135,8 @@ jobs:
     needs: [owner-card-preflight]
     if: ${{ github.ref == 'refs/heads/main' && needs.owner-card-preflight.result == 'success' && needs.owner-card-preflight.outputs.stadium_ready == 'true' && (vars.NETRATTLER_TG_PRODUCTION_APPROVED == 'true' || (vars.NETRATTLER_TG_PRODUCTION_APPROVED == '' && needs.owner-card-preflight.outputs.repository_approved == 'true')) && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish_telegram == true) || (github.event_name == 'push' && needs.owner-card-preflight.outputs.explicit_send == 'true')) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    # ~10 min setup/tests + 38 min bot watchdog, with reserve before the GitHub kill.
+    timeout-minutes: 60
 
     steps:
       - name: Checkout Repository
@@ -326,7 +327,7 @@ jobs:
           PARALLEL_WORKERS:           "10"
           AI_SLEEP_SECONDS:           "0.1"
           GROQ_SLEEP_SECONDS:         "0.5"
-          NETRATTLER_ANALYSIS_BUDGET_SEC: "1680"
+          NETRATTLER_ANALYSIS_BUDGET_SEC: "2280"  # normale Laeufe 26-32 min; 28 min brach am 08.12. zweimal ab
           NETRATTLER_LEAGUE_FALLBACK_BUDGET_SEC: "90"
           NETRATTLER_GLOBAL_BUDGET_SEC: "900"
           NETRATTLER_HARD_WATCHDOG_SEC: "960"
