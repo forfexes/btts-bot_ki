@@ -4,6 +4,7 @@ from unittest.mock import Mock, patch
 
 import netrattler_free_quota as Q
 import netrattler_v2_migrate as R
+import netrattler_v2_to_v3 as T
 
 
 def dsn(ref, user="postgres", pool=False):
@@ -87,6 +88,34 @@ class FreeQuotaTests(unittest.TestCase):
                 R.main()
             dst.assert_not_called()
             get.assert_not_called()
+
+
+
+    def test_direct_copy_stops_before_next_insert_when_combined_quota_changes(self):
+        v2, v3 = Mock(), Mock()
+        source = v2.cursor.return_value
+        source.fetchall.return_value = [("source",), ("match_id",)]
+        source.fetchmany.side_effect = [[("test", "1")], [("test", "2")]]
+        v3.cursor.return_value.fetchone.return_value = ("odds_history",)
+        with patch.dict(R.os.environ, {"MODE": "copy"}), \
+                patch.object(T, "check_target_write") as initial, \
+                patch.object(T, "connect", side_effect=[v2, v3]), \
+                patch.object(T, "require_free_headroom", side_effect=[None, Q.CapacityBlocked]) as quota, \
+                patch.object(T, "execute_values") as insert:
+            with self.assertRaises(Q.CapacityBlocked):
+                T.main()
+            initial.assert_called_once()
+            self.assertEqual(quota.call_count, 2)
+            insert.assert_called_once()
+            self.assertEqual(insert.call_args.args[2], [("test", "1")])
+            v3.commit.assert_called_once()
+
+    def test_count_does_not_require_capacity(self):
+        with patch.dict(R.os.environ, {"MODE": "count"}), patch.object(T, "count_only") as count, \
+                patch.object(T, "check_target_write") as guard:
+            T.main()
+            count.assert_called_once()
+            guard.assert_not_called()
 
 
 if __name__ == "__main__":

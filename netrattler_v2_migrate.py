@@ -174,15 +174,11 @@ def archive_candidates(target=None, env=None):
 
 
 def pick_archive(sizes_mb, max_mb):
-    """sizes_mb: [(name, mb or None)], configured target first (None = unreachable).
-    Target wins while it is below max_mb; otherwise the emptiest archive below max_mb, so the
-    fallback does not land on an archive that is itself about to hit the capacity guard."""
-    ok = [(name, mb) for name, mb in sizes_mb if mb is not None and mb < max_mb]
-    if not ok:
+    """Pick the configured target only; an alternate destination is never implicit."""
+    if not sizes_mb:
         return None
-    if sizes_mb and ok[0][0] == sizes_mb[0][0]:
-        return ok[0][0]
-    return min(ok, key=lambda x: x[1])[0]
+    name, size = sizes_mb[0]
+    return name if size is not None and size < max_mb else None
 
 
 def max_archive_bytes():
