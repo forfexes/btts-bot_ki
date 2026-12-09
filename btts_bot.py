@@ -6612,15 +6612,23 @@ def _ntr_send_telegram_impl(text, chat_id=None, reply_markup=None):
 
         if r.ok:
             try:
-                result = r.json().get("result", {}) or {}
+                response = r.json()
+                result = response.get("result", {}) or {}
+                response_ok = response.get("ok") is True
             except Exception:
                 result = {}
+                response_ok = False
+            if not isinstance(result, dict):
+                result = {}
             msg_id = result.get("message_id")
-            actual_chat = str((result.get("chat") or {}).get("id") or payload.get("chat_id") or "")
+            response_chat = result.get("chat")
+            receipt_chat = response_chat.get("id") if isinstance(response_chat, dict) else None
+            actual_chat = str(receipt_chat or payload.get("chat_id") or "")
             _LAST_TELEGRAM_SEND = {
                 "chat_id": actual_chat,
                 "message_id": msg_id,
                 "text": actual_text,
+                "receipt_chat_id": str(receipt_chat) if response_ok and receipt_chat is not None else "",
             }
             return msg_id
 
@@ -7611,10 +7619,11 @@ def _send_daily_auswertung_to_all_groups(stats=None):
     ]
 
     medals = ["🥇","🥈","🥉"]
-    sent_to = set()
+    attempted = set()
+    confirmed = set()
 
     for market_id, chat_id, title in market_groups:
-        if not chat_id or chat_id in sent_to:
+        if not chat_id or str(chat_id) in attempted:
             continue
 
         ms = _get_market_stats_from_supabase(market_id)
@@ -7669,10 +7678,19 @@ def _send_daily_auswertung_to_all_groups(stats=None):
         msg += f"━━━━━━━━━━━━━━━━━━{nl}"
         msg += pause_text
 
-        send_telegram(msg, chat_id)
-        sent_to.add(chat_id)
+        # Keep the existing one attempt per group. A missing receipt can mean
+        # a rejected or ambiguous response, not permission for another report.
+        key = str(chat_id)
+        attempted.add(key)
+        mid = send_telegram(msg, chat_id)
+        receipt = _LAST_TELEGRAM_SEND
+        if (type(mid) is int and mid > 0 and receipt.get("message_id") == mid
+                and receipt.get("receipt_chat_id") == key):
+            confirmed.add(key)
 
-    log(f"✅ Gruppen-Auswertung gesendet ({len(sent_to)} Gruppen)")
+    if attempted:
+        log(f"Gruppen-Auswertung bestätigt: {len(confirmed)}/{len(attempted)} Gruppen",
+            "INFO" if confirmed == attempted else "WARN")
 
 
 
