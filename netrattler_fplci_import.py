@@ -139,6 +139,22 @@ def capacity_reason(response):
     return ""
 
 
+STOP_MB = float(os.getenv("FPLCI_STOP_MB", "430"))  # <=0 disables; main DB limit is 500 MB
+
+
+def db_too_full():
+    """Backpressure: no new FPLCI rows once the main DB reaches STOP_MB (fail-open if unmeasurable)."""
+    if STOP_MB <= 0 or not (SB and SK):
+        return False
+    try:
+        r = requests.post(f"{SB}/rest/v1/rpc/db_size_mb", timeout=20, json={},
+                          headers={"apikey": SK, "Authorization": f"Bearer {SK}", "Content-Type": "application/json"})
+        d = r.json() if r.status_code < 300 else {}
+        return isinstance(d, dict) and d.get("mb") is not None and float(d["mb"]) >= STOP_MB
+    except Exception:
+        return False
+
+
 def upsert(rows):
     if not rows or not (SB and SK):
         return 0
@@ -171,6 +187,10 @@ def main():
             rows = rows_for(season, gw)
             total += len(rows)
             if rows and not dry:
+                if db_too_full():
+                    print(f"::warning::CAPACITY_PAUSED: main DB >= {STOP_MB:.0f} MB (FPLCI_STOP_MB)")
+                    print({"probe": "fplci_import", "rows": total, "written": written, "status": "capacity_paused"})
+                    return 75
                 try:
                     written += upsert(rows)
                 except ImportFailed as exc:

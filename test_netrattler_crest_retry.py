@@ -66,6 +66,8 @@ def _configure_exact_fixture(monkeypatch, rows, picture_map):
         calls.append((url, kw.get("params")))
         if url.endswith("/netrattler_crest_cache"):
             return SimpleNamespace(ok=True, json=lambda: rows)
+        if url.endswith("/match_results"):  # team-form lookup of 1X2 cards: no history in QA
+            return SimpleNamespace(ok=True, json=lambda: [])
         if url in picture_map:
             return SimpleNamespace(ok=True, content=picture_map[url])
         raise AssertionError(f"unexpected source request {url}")
@@ -113,6 +115,7 @@ def test_strict_send_primes_exact_persistent_badges_and_uses_live_renderer(
     row = _regular_fixture(f"{home_name} vs {away_name}", league)
     row.update(selection=selection, commence_time=kickoff, bookmaker_odds=1.8)
     assert send_regular(cards, "mock-token", "mock-chat", market, row, day) == 42
+    calls[:] = [c for c in calls if not c[0].endswith("/match_results")]  # display-only form lookup
     assert len(deliveries) == len(receipts) == 1
     assert deliveries[0][0] == "mock-chat"
     keys = ",".join(f"v2:{key}" for key in sorted((hkey, akey)))

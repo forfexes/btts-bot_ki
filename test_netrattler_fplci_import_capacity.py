@@ -1,4 +1,5 @@
 """No live requests: test the import's actual __main__ entry point."""
+import os
 import runpy
 import sys
 from pathlib import Path
@@ -12,6 +13,8 @@ def _run(monkeypatch, responses, *args):
     monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "mock")
     monkeypatch.setenv("FPLCI_SEASONS", "test-season")
     monkeypatch.setenv("FPLCI_MAX_GW", "2")
+    if "FPLCI_STOP_MB" not in os.environ:
+        monkeypatch.setenv("FPLCI_STOP_MB", "0")
     monkeypatch.setattr(sys, "argv", ["netrattler_fplci_import.py", *args])
     csv = {
         "matches.csv": "match_id,finished,kickoff_time,home_team,away_team\nprem-1,true,2025-01-01,1,2\n",
@@ -78,3 +81,11 @@ def test_timeout_stops_without_retry(monkeypatch):
     import requests
     result, reads, writes = _run(monkeypatch, [requests.Timeout()])
     assert (result, reads, writes.call_count) == (1, 4, 1)
+
+
+def test_db_size_backpressure_blocks_writes(monkeypatch, capsys):
+    monkeypatch.setenv("FPLCI_STOP_MB", "430")
+    size = Mock(status_code=200, json=lambda: {"mb": 457})
+    result, reads, writes = _run(monkeypatch, [size])
+    assert (result, writes.call_count) == (75, 1)  # only the size RPC, no upsert
+    assert "capacity_paused" in capsys.readouterr().out
