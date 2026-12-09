@@ -6,12 +6,16 @@ import json
 import re
 
 FIELD = "reviewed_h2h_v1"
+FIELD_V2 = "reviewed_h2h_v2"
 ZURICH = ZoneInfo("Europe/Zurich")
 _ALIASES = {
     "ascoli": "ascoli", "ascoli calcio 1898": "ascoli",
     "ascoli calcio 1898 fc": "ascoli", "ascoli calcio": "ascoli",
     "juve stabia": "juve_stabia", "ss juve stabia": "juve_stabia",
     "s s juve stabia": "juve_stabia",
+    "vissel kobe": "vissel_kobe", "shimizu s pulse": "shimizu_spulse",
+    "stevenage": "stevenage", "stevenage fc": "stevenage",
+    "gillingham": "gillingham", "gillingham fc": "gillingham",
 }
 # Exact current fixture anchors this manually reviewed Serie B sample.
 # It is not an all-competition head-to-head history.
@@ -66,6 +70,77 @@ def _proof(tip, *, legacy=False):
     return {"fixture": identity, "source": source, "competition": "Serie B", "games": games}
 
 
+# Append-only reviewed samples, anchored to an exact current fixture and
+# sporting competition. These are individual public match facts, not copied
+# tables, inferred from counters, or a claim of exhaustive H2H coverage.
+_CUP_SAMPLES = {
+    ("vissel_kobe", "shimizu_spulse", "japan cup", "2026-12-09T10:00:00+00:00"): (
+        "Emperor's Cup", "JFA",
+        "https://www.s-pulse.co.jp/english/result/2026120901",
+        (("2019-12-21", "vissel_kobe", "shimizu_spulse", 3, 1,
+          "https://www.jfa.jp/eng/news/00024002/",
+          "https://www.jfa.jp/match/emperorscup_2019/schedule_result/pdf/Tournament_eng.pdf"),),
+    ),
+    ("stevenage", "gillingham", "england efl trophy", "2026-12-08T19:00:00+00:00"): (
+        "EFL Trophy", "Stevenage Football Archive",
+        "https://www.11v11.com/matches/stevenage-v-gillingham-08-december-2026-396567/",
+        (("2024-11-12", "stevenage", "gillingham", 1, 1,
+          "https://www.stevenagefootballarchive.co.uk/matchdetails.php?id=1475",
+          "https://www.youtube.com/watch?v=EE1jUzV4xH0"),
+         ("2014-09-02", "stevenage", "gillingham", 0, 1,
+          "https://www.stevenagefootballarchive.co.uk/matchdetails.php?id=451",
+          "https://www.11v11.com/teams/stevenage/tab/opposingTeams/opposition/Gillingham/")),
+    ),
+}
+
+
+def _club(value):
+    key = _key(value)
+    return _ALIASES.get(key, key)
+
+
+def _identity(tip):
+    teams = re.split(r"\s+vs\s+", str(tip.get("match", "")), flags=re.I)
+    kickoff = _kickoff(tip)
+    league = _key(tip.get("league"))
+    if len(teams) != 2 or kickoff is None or not league:
+        return None
+    h, a = (_club(x) for x in teams)
+    if not h or not a or h == a:
+        return None
+    return h, a, league, kickoff.isoformat()
+
+
+def _cup_proof(identity):
+    if identity not in _CUP_SAMPLES:
+        return None
+    competition, source, anchor, games = _CUP_SAMPLES[identity]
+    cutoff = datetime.fromisoformat(identity[3]).astimezone(ZURICH).date()
+    days = [date.fromisoformat(row[0]) for row in games]
+    if (not 1 <= len(days) <= 3 or days != sorted(set(days), reverse=True)
+            or any(day >= cutoff for day in days)):
+        return None
+    for _, h, a, hg, ag, url, confirm in games:
+        if ({h, a} != set(identity[:2]) or h == a
+                or any(type(g) is not int or not 0 <= g <= 50 for g in (hg, ag))
+                or not url.startswith(("https://www.jfa.jp/",
+                                      "https://www.stevenagefootballarchive.co.uk/"))
+                or not confirm.startswith("https://")):
+            return None
+    return dict(fixture=identity, source=source, competition=competition,
+                fixture_anchor=anchor, games=games)
+
+
+def _unavailable_proof(identity):
+    return {"fixture": identity, "status": "unavailable"}
+
+
+def unavailable(tip, home, away):
+    identity = _identity(tip)
+    return (identity is not None and (_club(home), _club(away)) == identity[:2]
+            and tip.get(FIELD_V2) == _serialize(_unavailable_proof(identity)))
+
+
 def _serialize(proof):
     return json.dumps(proof, separators=(",", ":"), ensure_ascii=True)
 
@@ -74,9 +149,14 @@ def attach(tip):
     """Snapshot only vetted data before transport; remove any caller-forged scalar."""
     result = dict(tip)
     result.pop(FIELD, None)
+    result.pop(FIELD_V2, None)
     proof = _proof(result)
     if proof is not None:
         result[FIELD] = _serialize(proof)
+    else:
+        identity = _identity(result)
+        if identity is not None:
+            result[FIELD_V2] = _serialize(_cup_proof(identity) or _unavailable_proof(identity))
     return result
 
 
@@ -84,7 +164,18 @@ def visible(tip, home, away):
     """Only a proven snapshot tied to this exact fixture survives settlement."""
     receipt = tip.get(FIELD)
     if not isinstance(receipt, str) or len(receipt) > 2048:
-        return None
+        identity = _identity(tip)
+        if identity is None or (_club(home), _club(away)) != identity[:2]:
+            return None
+        proof = _cup_proof(identity)
+        if proof is None or tip.get(FIELD_V2) != _serialize(proof):
+            return None
+        rows = []
+        for day, h, _, hg, ag, _, _ in proof["games"]:
+            if h != identity[0]:
+                hg, ag = ag, hg
+            rows.append((date.fromisoformat(day).strftime("%d.%m.%Y"), f"{hg}:{ag}"))
+        return (f"H2H · {proof['competition'].upper()} · {len(rows)} BELEGT · TEAMREIHENFOLGE WIE OBEN", rows)
     proof = _proof(tip)
     if proof is None:
         return None
