@@ -27064,6 +27064,7 @@ def main():
 
     # ── API-Football Bulk: ALLE heutigen Spiele in 1 Call ──
     global _AF_BULK_FIXTURES
+    _verified_fixture_contexts = {}
     if API_FOOTBALL_KEY:
         try:
             import requests as _rq
@@ -27079,6 +27080,13 @@ def main():
                 _af_data = _af_r.json()
                 _af_all = _af_data.get("response", []) or []
                 _af_errs = _af_data.get("errors") if isinstance(_af_data, dict) else None
+                if not _af_errs:
+                    try:
+                        from netrattler_matchup_context import apif_bulk_fixture_contexts
+                        _verified_fixture_contexts = apif_bulk_fixture_contexts(
+                            _af_all, observed_at=datetime.now(timezone.utc))
+                    except Exception:
+                        pass  # Shadow context cannot disrupt the existing fixture import.
                 if _af_errs and not _af_all:
                     # HTTP 200 mit errors (Tageslimit/Plan) war bisher als "0 Spiele" getarnt
                     log(f"   ⚠️ API-Football Bulk: 0 Spiele, API meldet errors={str(_af_errs)[:160]}")
@@ -28316,6 +28324,8 @@ def main():
                     send_pick=_send_builder_pick,
                     match_date=str(target_date),
                     match_contexts=_builder_contexts,
+                    verified_fixture_contexts=_verified_fixture_contexts,
+                    context_decision_at=datetime.now(timezone.utc),
                     supabase_url=SUPABASE_URL,
                     supabase_key=SUPABASE_KEY,
                     logger=lambda m: log(f"   🏗️ {m}"),
