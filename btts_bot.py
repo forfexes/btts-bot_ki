@@ -7507,7 +7507,9 @@ def _get_market_stats_from_supabase(market_id):
     try:
         from datetime import date as _date2
         today = _date2.today()
-        month_start = today.replace(day=1).isoformat()
+        # Rollierend 30 Tage wie Settlement/Daily-Report (Kalendermonat war am Monatsanfang
+        # kleiner als die 7-Tage-Basis).
+        month_start = (today - timedelta(days=29)).isoformat()
 
         r = requests.get(
             f"{SUPABASE_URL}/rest/v1/tips",
@@ -7540,7 +7542,7 @@ def _get_market_stats_from_supabase(market_id):
 
         roi, priced = _pl(won + lost)
 
-        # Monat (Kalendermonat)
+        # Letzte 30 Tage
         m_won  = [t for t in won  if t.get("date","") >= month_start]
         m_lost = [t for t in lost if t.get("date","") >= month_start]
         m_total = len(m_won) + len(m_lost)
@@ -7568,9 +7570,7 @@ def _get_market_stats_from_supabase(market_id):
                 top_leagues.append((lg, s["w"], tot, round(s["roi"],1)))
         top_leagues.sort(key=lambda x: (-x[3], -x[1]))
 
-        month_names = ["","Januar","Februar","März","April","Mai","Juni",
-                       "Juli","August","September","Oktober","November","Dezember"]
-        month_name = month_names[today.month]
+        month_name = "Letzte 30 Tage"
 
         return {
             "won": len(won), "lost": len(lost), "total": total,
@@ -23724,8 +23724,14 @@ def send_daily_report():
 
         stats_chat = TELEGRAM_GROUPS.get("stats", TELEGRAM_CHAT_ID)
         if stats_chat:
-            send_telegram(msg, stats_chat)
-            log("✅ Daily Report gesendet!")
+            # Nur eine echte Telegram-Quittung zaehlt als Zustellung. Kein zweiter Versuch:
+            # eine fehlende Antwort kann trotzdem zugestellt worden sein.
+            mid = send_telegram(msg, stats_chat)
+            if type(mid) is int and mid > 0:
+                log("✅ Daily Report von Telegram bestätigt")
+                return True
+            log("Daily Report NICHT von Telegram bestätigt", "WARN")
+            return False
 
     except Exception as e:
         log(f"Daily Report Error: {str(e)[:60]}", "WARN")
@@ -28598,9 +28604,10 @@ def main():
     # GitHub verschiebt Cron-Laeufe stark, in 100 Laeufen startete keiner in Stunde 08.
     now_utc = datetime.now(timezone.utc)
     if _daily_report_due(now_utc):
-        send_daily_report()
-        _stage_diag("report_sent")
-        log("📊 Daily Report gesendet!")
+        _report_ok = send_daily_report()
+        _stage_diag("report_sent")  # Marker = Versuch heute erfolgt (kein Doppelversand)
+        if _report_ok is False:
+            _stage_diag("report_unconfirmed")
 
     log("⚡ Duplikat-Zusammenfassung: " + ", ".join(f"{k}={v}" for k, v in sorted(_DUP_LOG_COUNTS.items())) if _DUP_LOG_COUNTS else "⚡ Duplikat-Zusammenfassung: keine")
     log("Fertig!")

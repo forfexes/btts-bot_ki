@@ -2954,6 +2954,33 @@ def period_start(period: str) -> str:
     return "1900-01-01"
 
 
+def synthetic_builder_quote(row: Dict[str, Any]) -> bool:
+    """True, wenn die Builder-"Gesamtquote" nur das Produkt von Einzelquoten ist, das so nie
+    spielbar war: mehrere Beine desselben Spiels (korreliert) oder Beine verschiedener Buchmacher.
+    Eine abweichende (also beobachtete) Gesamtquote bleibt gueltig. Nur Lese-Filter fuer ROI."""
+    if row.get("market_group") != "builder":
+        return False
+    data = unpack(row.get("tip_payload") or {})
+    legs = [x for x in legs_of(data) if isinstance(x, dict)]
+    if len(legs) < 2:
+        legs = [lp.get("leg") or {} for lp in unique_leg_payloads(row.get("legs_payload"))]
+    if len(legs) < 2:
+        return False
+    product = 1.0
+    for leg in legs:
+        price = as_float(leg.get("odds"), 0.0)
+        if price <= 1:
+            return False
+        product *= price
+    quote = as_float(row.get("odds"), 0.0) or as_float(data.get("total_odds"), 0.0)
+    if quote <= 1 or abs(quote - product) / product > 0.02:
+        return False
+    matches = [norm(leg.get("match") or "") for leg in legs]
+    same_game = len({m for m in matches if m}) < sum(1 for m in matches if m)
+    books = {str(leg.get("source") or "").strip().lower() for leg in legs} - {""}
+    return same_game or len(books) > 1
+
+
 def summary(rows: Sequence[Dict[str, Any]], group: str, period: str, style: str = "", leg_count: int = 0) -> Dict[str, Any]:
     start = period_start(period)
     selected = []
@@ -2982,7 +3009,8 @@ def summary(rows: Sequence[Dict[str, Any]], group: str, period: str, style: str 
     # tips with an observed combined quote and a real positive stake.
     financial = [x for x in selected if as_float(x.get("odds"), 0.0) > 1
                  and plausible_ticket_odds(str(x.get("market_group") or group), x.get("odds"))
-                 and as_float(x.get("stake"), 0.0) > 0 and x.get("profit") is not None]
+                 and as_float(x.get("stake"), 0.0) > 0 and x.get("profit") is not None
+                 and not synthetic_builder_quote(x)]
     stake = sum(as_float(x.get("stake"), 0.0) for x in financial)
     profit = sum(as_float(x.get("profit"), 0.0) for x in financial)
     roi = 100.0 * profit / stake if stake > 0 else 0.0
@@ -3096,6 +3124,8 @@ def format_settlement(settlement: Dict[str, Any]) -> str:
         f"Profit: {as_float(profit):+.2f}U" if profit is not None
         else "<i>Nicht im ROI (keine echte Gesamtquote)</i>"
     )
+    if synthetic_builder_quote(settlement):
+        profit_line = "<i>Nicht im ROI (keine echte Gesamtquote)</i>"
     legs_payload = unique_leg_payloads(settlement.get("legs_payload"))
     if settlement.get("market_group") == "builder" and legs_payload:
         icon = {"win": "✅", "loss": "❌", "void": "➖", "pending": "⏳"}
