@@ -18,7 +18,8 @@ DIGEST = "b240ae8aafd192a2ee4bd39c30add32e6bcccd7aa2110ea9bfb7e42d488cae3b"
 DIMENSIONS = (1122, 1402)
 VERSION = "master-background-20261127"
 PREVIOUS_COMPACT = {"1x2": "compact-1x2-20261205", "btts": "compact-btts-20261206"}
-ONE_X_TWO_VERSION = "compact-1x2-20261207"
+STAMPED_1X2 = "compact-1x2-20261207"
+ONE_X_TWO_VERSION = "compact-1x2-20261209-form"
 BTTS_VERSION = "compact-btts-20261207"
 COMPACT_EXTRA = {"over25": "compact-over25-20261206", "btts_ht": "compact-btts-ht-20261206",
                  "over15_ht": "compact-over15-ht-20261206", "var": "compact-var-20261206"}
@@ -153,6 +154,7 @@ def can_edit_regular_layout(market, version):
     return market in REGULAR and (
         version == regular_card_version(market) or
         version == VERSION or
+        (market == "1x2" and version == STAMPED_1X2) or
         (market in PREVIOUS_COMPACT and version == PREVIOUS_COMPACT[market])
     )
 
@@ -196,6 +198,9 @@ def render_regular(market, selection, tip, home, away, first, second, price, res
         return render_btts(spec, home, away, first, second)
     if market == "1x2" and not (result is not None and tip.get("card_template_version") == VERSION):
         from netrattler_one_x_two_card import render
+        if result is None or historical_version == ONE_X_TWO_VERSION:
+            from netrattler_card_team_form import HOME_FORM, AWAY_FORM
+            spec["team_form"] = (tip.get(HOME_FORM), tip.get(AWAY_FORM))
         spec["tip"] = {"1": "1 · HEIMSIEG", "X": "X · UNENTSCHIEDEN", "2": "2 · AUSWÄRTSSIEG",
                        "1X": "1X · HEIMSIEG ODER REMIS", "X2": "X2 · REMIS ODER AUSWÄRTSSIEG",
                        "12": "12 · HEIM- ODER AUSWÄRTSSIEG"}.get(selection, selection)

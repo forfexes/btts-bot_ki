@@ -32,6 +32,8 @@ on:
       - 'netrattler_stadium_portrait.py'
       - 'netrattler_premium_telegram_adapter.py'
       - 'test_netrattler_stadium_portrait.py'
+      - 'netrattler_card_team_form.py'
+      - 'test_netrattler_card_team_form.py'
       - 'assets/premium_master/netrattler_stadium_portrait_20261124.png'
       - '.github/netrattler-card-release.json'
       - 'netrattler_premium_live_bridge.py'
@@ -115,7 +117,7 @@ jobs:
       - name: Check exact owner stadium PNG (no credentials)
         id: stadium-master
         run: |
-          python -m pytest -q -rs test_netrattler_stadium_portrait.py
+          python -m pytest -q -rs test_netrattler_stadium_portrait.py test_netrattler_card_team_form.py
           python - <<'PY'
           import os
           from netrattler_stadium_portrait import master_ready, MASTER
@@ -250,7 +252,7 @@ jobs:
           SUPABASE_KEY: ''
           NETRATTLER_BLOCK_OVERPAINTED_MASTERS: '1'
         run: |
-          python -m pytest -q test_netrattler_stadium_portrait.py
+          python -m pytest -q test_netrattler_stadium_portrait.py test_netrattler_card_team_form.py
           python -c "from netrattler_stadium_portrait import load_master; load_master()"
       - name: Run Tips Bot 🤖
         env:

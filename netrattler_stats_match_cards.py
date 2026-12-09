@@ -1179,7 +1179,8 @@ def send_cards(tips_by_market, target_date, token, stats_chat, log=print):
             else:
                 if len(entries) == 1 and str(entries[0][0]) == "1x2":
                     from netrattler_reviewed_h2h import attach
-                    entries = [("1x2", attach(entries[0][1]))]
+                    from netrattler_card_team_form import attach as attach_form
+                    entries = [("1x2", attach_form(attach(entries[0][1])))]
                 payload = render_card(entries, target_date)
             seen_sig.add(sig)
             if len(entries) == 1 and entries[0][0] == "1x2":

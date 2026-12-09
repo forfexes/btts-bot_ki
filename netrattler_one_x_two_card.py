@@ -171,6 +171,22 @@ def _rows(im, y, title, rows, *, bottom=1190):
 
 SOFT_OR_WHITE = MUTED
 
+def _team_form(im, home, away, forms):
+    _box(im, (58, 840, 1064, 953), BLUE)
+    _text(im, (88, 863), "FORM · BIS ZU 5 BELEGTE SPIELE", 22, CYAN, anchor="lm")
+    _text(im, (1035, 863), "S SIEG · U REMIS · N NIEDERLAGE", 16, MUTED, anchor="rm")
+    for left, team, letters in zip((88, 591), (home, away), forms):
+        _text(im, (left, 893), team, 18, MUTED, anchor="lm", width=423)
+        if not isinstance(letters, str) or not 1 <= len(letters) <= 5 or set(letters) - set("SUN"):
+            _text(im, (left, 926), "KEINE FORM BELEGT", 18, MUTED, anchor="lm")
+            continue
+        for i, letter in enumerate(letters):
+            x = left + 25 + i * 53
+            color = {"S": GREEN, "U": GOLD, "N": RED}[letter]
+            _text(im, (x, 926), letter, 27, color)
+        _text(im, (left + 285, 926), f"{len(letters)}/5", 16, MUTED, anchor="lm")
+
+
 def render(spec, home, away, first, second):
     """The production 1X2 layout. The master header remains pixel-exact."""
     im, original = _start("1X2 · SPIELAUSGANG", spec.get("league") or "")
@@ -183,7 +199,10 @@ def render(spec, home, away, first, second):
         ev = (prob / 100.0 * spec["odds"] - 1.0) * 100.0
         evidence.append(("Modell · Wahrscheinlichkeit / EV", f"{prob:.0f} %   /   {ev:+.1f} %"))
     _rows(im, 710, "MODELL", evidence, bottom=855)
-    _rows(im, 865, spec.get("h2h_title") or "VERIFIZIERTES H2H · OBIGE TEAMREIHENFOLGE",
+    has_form = "team_form" in spec
+    if has_form:
+        _team_form(im, home, away, spec["team_form"])
+    _rows(im, 969 if has_form else 865, spec.get("h2h_title") or "VERIFIZIERTES H2H · OBIGE TEAMREIHENFOLGE",
           spec.get("h2h") or ())
     result = spec.get("result") or "OFFEN"
     if spec.get("final_score"):
