@@ -332,12 +332,17 @@ def render_cross_mix_qa(record: Mapping[str, Any], *, now: datetime | None = Non
         import netrattler_master_cards as M
         clock = _stamp(now or datetime.now(timezone.utc))
         validate_release_and_data("cross_mix",record,now=clock,settlement=settlement)
-        legs, formula_price = _ticket("cross_mix", record, clock)
+        legs, price = _ticket("cross_mix", record, clock)
         rows = [dict(match=f'{l["home"]} vs {l["away"]}', market=str(l["selection"]),
                      odds=float(l["bookmaker_odds"]), home_img=l["home_crest"], away_img=l["away_crest"])
                 for l in legs]
         state = footer(record, settlement, production=True).split(":", 1)[-1].strip().upper() or "OFFEN"
-        return M.render_combo(rows, "cross_mix", state, formula_total=formula_price, total_label=FORMULA_QUOTE_LABEL)
+        if record.get("formula_only") is True:
+            return M.render_combo(rows, "cross_mix", state, formula_total=price,
+                                  total_label=FORMULA_QUOTE_LABEL)
+        # Current production release already refuses non-formula records.
+        # The renderer must never relabel an observed legacy price as a formula.
+        return M.render_combo(rows, "cross_mix", state, total=price, total_label="ECHTE GESAMTQUOTE")
     plate, metadata = render_clean_master("cross_mix")
     if (metadata.get("production_approved") is not False
             or metadata.get("classification") != "owner-derived_clean_QA_NOT_user_original"):

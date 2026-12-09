@@ -72,3 +72,28 @@ def test_cross_formula_product_above_real_bookmaker_range_is_still_indicative():
         render("cross_mix", row, now=NOW)
     labels = [c.args[2] for c in drawn.call_args_list]
     assert any(FORMULA_LABEL in text and "1728.00" in text for text in labels)
+
+
+def test_legacy_cross_retains_observed_bookmaker_total_and_stays_offline():
+    from netrattler_clean_card_renderer import render_cross_mix_qa
+
+    row = record_for("cross_mix")
+    row.update(formula_only=False, combined_odds_observed=True,
+               combined_quote_id="QA-OBSERVED-BOOK-RECEIPT", combined_odds=4.42,
+               bookmaker="Pinnacle", price_estimated=False,
+               kickoff=row["legs"][0]["kickoff"],
+               quote_observed_at=row["legs"][0]["quote_observed_at"])
+    for leg in row["legs"]:
+        leg["bookmaker"] = "Pinnacle"
+    assert round(math.prod(x["bookmaker_odds"] for x in row["legs"]), 2) != 4.42
+    with patch.object(owner, "_text", wraps=owner._text) as drawn:
+        png = render_cross_mix_qa(row, now=NOW)
+    with Image.open(BytesIO(png)) as image:
+        assert image.format == "PNG"
+        image.verify()
+    labels = [str(c.args[1]) for c in drawn.call_args_list]
+    assert any("ECHTE GESAMTQUOTE" in label for label in labels)
+    assert any("@4.42" in label for label in labels)
+    assert not any(FORMULA_LABEL in label or "BERECHNET" in label for label in labels)
+    with pytest.raises(ValueError, match="combination prices are calculated from observed legs"):
+        render_cross_mix_qa(row, now=NOW, production=True)
