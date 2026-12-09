@@ -208,7 +208,7 @@ def test_formula_only_qa_uses_observed_legs_not_bookmaker_ticket(family):
         labels = [str(c.args[1]) for c in drawn.call_args_list]
     assert png.startswith(bytes((137,80,78,71)))
     expected = math.prod(leg["bookmaker_odds"] for leg in record["legs"])
-    assert any("KEINE BOOKIE-QUOTE" in label for label in labels)
+    assert any("FORMELQUOTE · KEINE BUCHMACHERQUOTE" in label for label in labels)
     assert any(f"BERECHNET {expected:.2f}" in label for label in labels)
     assert not any("ECHTE GESAMTQUOTE" in label for label in labels)
     with pytest.raises(ValueError):

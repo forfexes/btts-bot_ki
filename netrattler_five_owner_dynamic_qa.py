@@ -151,6 +151,9 @@ def _mini_crest(canvas, logo, center):
     canvas.alpha_composite(icon, (x, y))
 
 
+FORMULA_QUOTE_LABEL = "FORMELQUOTE · KEINE BUCHMACHERQUOTE"
+
+
 def _ticket(category, record, now):
     formula_only = record.get("formula_only") is True
     if formula_only:
@@ -238,9 +241,9 @@ def _multi(category, base, record, now, *, settlement=None):
     match_caption = "MEHRERE SPIELE" if fixture_count > 1 else "EIN SPIEL"
     _text(draw, match_caption, (W//2, 428),
           max_width=346, max_height=45, start_size=26, color="#FFE56C")
-    quote_label = "KEINE BOOKIE-QUOTE" if record.get("formula_only") is True else "ECHTE GESAMTQUOTE"
+    quote_label = FORMULA_QUOTE_LABEL if record.get("formula_only") is True else "ECHTE GESAMTQUOTE"
     _text(draw, f"{len(legs)} AUSWAHLEN · {quote_label}",
-          (W//2, 487), max_width=355, max_height=32, start_size=16)
+          (W//2, 487), max_width=470, max_height=32, start_size=16)
     for idx, leg in enumerate(legs, 1):
         y = BODY_TOP + 15 + (idx-1)*ROW_H
         draw.rounded_rectangle((125, y, W-125, y+ROW_H-8),

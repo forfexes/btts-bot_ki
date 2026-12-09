@@ -416,7 +416,7 @@ def render_builder(legs, home, away, home_img, away_img, kickoff=None, league=No
     return _png(im)
 
 
-def render_combo(legs, category="combo", result=None, total=None, total_label="GESAMTQUOTE", prob=None, conf=None):
+def render_combo(legs, category="combo", result=None, total=None, total_label="GESAMTQUOTE", prob=None, conf=None, *, formula_total=None):
     """combo 3-10 / cross_mix 2-6: one row per tip, both crests, real quotes."""
     lo, hi = (3, 10) if category == "combo" else (2, 6)
     if not lo <= len(legs) <= hi:
@@ -448,7 +448,14 @@ def render_combo(legs, category="combo", result=None, total=None, total_label="G
         _text(d, (996, mid), f"{odds:.2f}", 110, 28 if rh > 60 else 24, (14, 10, 0))
     yb = top + len(legs) * rh + 6
     _glow(im, (45, yb, 1077, yb + 84), GOLD, 26)
-    shown = product if total is None else _odds(total, "combined quote")
+    if formula_total is not None:
+        from netrattler_five_owner_dynamic_qa import FORMULA_QUOTE_LABEL
+        if (total is not None or total_label != FORMULA_QUOTE_LABEL
+                or type(formula_total) not in (float, int) or not 1.0 < formula_total < 1000000000):
+            raise ValueError("Formula price cannot be displayed as a bookmaker quote")
+        shown = formula_total
+    else:
+        shown = product if total is None else _odds(total, "combined quote")
     if prob is None:
         _text(d, (561, yb + 42), f"{total_label}  {shown:.2f}", 800, 40, GOLD)
     else:
