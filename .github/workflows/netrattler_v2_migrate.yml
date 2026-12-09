@@ -1,7 +1,6 @@
 name: NETRATTLER V2 migrate (copy only)
 on:
-  schedule:
-    - cron: "30 3 * * *"  # 05:30 CH — daily copy of older odds_history rows; source is retained
+  # Manual only: keep V4 from refilling while copy verification is in progress.
   workflow_dispatch:
     inputs:
       mode:
@@ -49,13 +48,13 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           V2_DATABASE_URL: ${{ secrets.V2_DATABASE_URL }}
           V3_DATABASE_URL: ${{ secrets.V3_DATABASE_URL }}
-          HOT_DAYS: ${{ github.event.inputs.hot_days || (github.event_name == 'schedule' && '1') || '2' }}
-          TARGET: ${{ github.event.inputs.target || (github.event_name == 'schedule' && 'v4') || 'v2' }}
-          DRY_RUN: ${{ github.event.inputs.dry_run || (github.event_name == 'schedule' && 'false') || 'true' }}
+          HOT_DAYS: ${{ github.event.inputs.hot_days || '2' }}
+          TARGET: ${{ github.event.inputs.target || 'v2' }}
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'true' }}
           V4_DATABASE_URL: ${{ secrets.V4_DATABASE_URL }}
           V2_SUPABASE_URL: ${{ secrets.V2_SUPABASE_URL }}
           V2_SUPABASE_SERVICE_KEY: ${{ secrets.V2_SUPABASE_SERVICE_KEY }}
-          MODE: ${{ github.event.inputs.mode || (github.event_name == 'schedule' && 'rotate') || 'check' }}
+          MODE: ${{ github.event.inputs.mode || 'check' }}
           TABLES: ${{ github.event.inputs.tables || 'player_game_log,player_match_stats,odds_history' }}
           START_OFFSET: ${{ github.event.inputs.start_offset }}
           V2_REST_URL: ${{ secrets.V2_SUPABASE_URL }}
