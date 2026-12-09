@@ -1,17 +1,11 @@
-name: V3 October 2026 read-only private archive
+name: V3 October 2026 count-only audit
 on:
   push:
     branches: [qa/v3-october-export]
     paths:
       - netrattler_v3_october_export.py
       - .github/workflows/netrattler_v3_october_export.yml
-  workflow_dispatch:
-    inputs:
-      dry_run:
-        description: Count only; no files uploaded
-        type: boolean
-        required: true
-        default: true
+  workflow_dispatch: {}
 permissions:
   contents: read
 concurrency:
@@ -31,15 +25,11 @@ jobs:
       - run: |
           python -m py_compile netrattler_v3_october_export.py
           python netrattler_v3_october_export.py --self-test
-  export:
+  count_only:
     needs: offline
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 35
-    env:
-      DEST: forfexes/btts-bot
-      TAG: netrattler-v3-odds-october-2026-v1
-      DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
         with:
@@ -48,42 +38,7 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m pip install --disable-pip-version-check psycopg2-binary==2.9.10
-      - name: Verify private destination
-        if: env.DRY_RUN == 'false'
-        env:
-          GH_TOKEN: ${{ secrets.PRIVATE_ARCHIVE_TOKEN }}
-        run: |
-          set -eu
-          test -n "$GH_TOKEN"
-          test "$(gh api "repos/$DEST" --jq '.private and .permissions.push and (.full_name == "forfexes/btts-bot")')" = true
-          if gh release view "$TAG" --repo "$DEST" >/dev/null 2>&1; then
-            echo "Archive tag already exists; refusing to overwrite"
-            exit 1
-          fi
-      - name: Read-only V3 snapshot
+      - name: Count October records without copying
         env:
           V3_DATABASE_URL: ${{ secrets.V3_DATABASE_URL }}
-        run: |
-          set -eu
-          if [ "$DRY_RUN" = true ]; then
-            python netrattler_v3_october_export.py
-          else
-            test "$DRY_RUN" = false
-            python netrattler_v3_october_export.py --export-dir "$RUNNER_TEMP/v3-source"
-          fi
-      - name: Verify downloaded draft and publish in the private archive
-        if: env.DRY_RUN == 'false'
-        env:
-          GH_TOKEN: ${{ secrets.PRIVATE_ARCHIVE_TOKEN }}
-        run: |
-          set -eu
-          test "$(gh api "repos/$DEST" --jq '.private and (.full_name == "forfexes/btts-bot")')" = true
-          gh release create "$TAG" "$RUNNER_TEMP/v3-source/v3-october-2026.sqlite" "$RUNNER_TEMP/v3-source/manifest.json" --repo "$DEST" --target main --draft --title "NETRATTLER V3 odds, October 2026" --notes "Read-only export by match date. No Supabase rows were changed." >/dev/null
-          gh release download "$TAG" --repo "$DEST" --dir "$RUNNER_TEMP/v3-review"
-          cmp "$RUNNER_TEMP/v3-source/manifest.json" "$RUNNER_TEMP/v3-review/manifest.json"
-          python netrattler_v3_october_export.py --verify-dir "$RUNNER_TEMP/v3-review"
-          test "$(gh api "repos/$DEST" --jq '.private and (.full_name == "forfexes/btts-bot")')" = true
-          gh release edit "$TAG" --repo "$DEST" --draft=false >/dev/null
-      - name: Remove temporary data
-        if: always()
-        run: rm -rf -- "$RUNNER_TEMP/v3-source" "$RUNNER_TEMP/v3-review"
+        run: python netrattler_v3_october_export.py
