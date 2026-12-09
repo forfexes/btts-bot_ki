@@ -201,10 +201,13 @@ def render_regular(market, selection, tip, home, away, first, second, price, res
                        "12": "12 · HEIM- ODER AUSWÄRTSSIEG"}.get(selection, selection)
         if not previous_compact:
             spec["bookmaker"] = _observed_bookmaker(tip, price)
-        from netrattler_reviewed_h2h import visible
+        from netrattler_reviewed_h2h import unavailable, visible
         reviewed = visible(tip, home, away)
         if reviewed is None:
             spec["h2h"] = _h2h_rows(tip, kick, home, away)
+            if not spec["h2h"] and unavailable(tip, home, away):
+                spec["h2h_title"] = "H2H · DATENLAGE"
+                spec["h2h"] = [("KEINE VERIFIZIERTEN ERGEBNISSE", "NICHT BELEGT")]
         else:
             spec["h2h_title"], spec["h2h"] = reviewed
         ft = re.fullmatch(r"(\d{1,2})\s*[-:–]\s*(\d{1,2})", str((result or {}).get("ft") or "").strip())
