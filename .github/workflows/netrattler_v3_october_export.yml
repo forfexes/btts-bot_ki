@@ -1,7 +1,7 @@
 name: V3 October 2026 read-only private archive
 on:
   push:
-    branches: [qa/v3-october-export]
+    branches: [qa/v3-october-export, archive/v3-october-2026-once]
     paths:
       - netrattler_v3_october_export.py
       - .github/workflows/netrattler_v3_october_export.yml
@@ -33,7 +33,9 @@ jobs:
           python netrattler_v3_october_export.py --self-test
   export:
     needs: offline
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/archive/v3-october-2026-once' && github.event.head_commit.message == 'Run one verified private October V3 backup')
     runs-on: ubuntu-latest
     timeout-minutes: 35
     env:
