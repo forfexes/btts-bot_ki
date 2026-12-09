@@ -9,6 +9,7 @@ import re
 import time
 import unicodedata
 from collections import defaultdict
+from datetime import datetime, timezone
 
 import requests
 
@@ -937,7 +938,41 @@ def _telegram_card_caption(caption):
     return output
 
 
-def _send_photo(token, chat, caption, payload, log):
+def _stats_1x2_prematch_rejection(tip):
+    """A new Stats 1X2 card must still be prematch, including its quote."""
+    from netrattler_strict_delivery import _regular_kickoff
+
+    settled = {"completed", "final", "finished", "ft", "aet", "pen",
+               "settled", "win", "loss", "won", "lost", "push", "void", "won/lost"}
+    for key in ("result", "_result", "settlement_result", "settlement_status", "status"):
+        value = tip.get(key)
+        if ((key in {"result", "_result", "settlement_result"}
+             and isinstance(value, (dict, list)) and value)
+                or (isinstance(value, str) and value.strip().lower() in settled)):
+            return "already settled"
+    try:
+        _, kickoff = _regular_kickoff(tip)
+    except (TypeError, ValueError, OverflowError) as exc:
+        return str(exc) or "unverified kickoff"
+    now = datetime.now(timezone.utc)
+    if kickoff <= now:
+        return "fixture already started"
+    keys = ["quote_rechecked_at"]
+    if tip.get("quote_observed_at") is not None:
+        keys.append("quote_observed_at")
+    for key in keys:
+        try:
+            quote_at = datetime.fromisoformat(str(tip.get(key) or "").strip().replace("Z", "+00:00"))
+            if quote_at.utcoffset() is None:
+                return f"unverified {key}"
+        except (ValueError, TypeError, OverflowError):
+            return f"unverified {key}"
+        if quote_at >= kickoff or quote_at > now:
+            return f"{key} is not prematch"
+    return None
+
+
+def _send_photo(token, chat, caption, payload, log, *, before_send=None):
     # Telegram draws the time/edited label inside a chat photo's bottom-right.
     # In original-only production, add an EMPTY metadata strip below the
     # *unchanged* approved artwork, never patch text or @prophunter in place.
@@ -954,6 +989,11 @@ def _send_photo(token, chat, caption, payload, log):
     url = f"https://api.telegram.org/bot{token}/sendPhoto"
     max_retries = max(1, int(os.getenv("STATS_MATCH_CARDS_RETRIES", "4")))
     for attempt in range(max_retries):
+        if before_send is not None:
+            reason = before_send()
+            if reason:
+                log(f"Stats 1X2 gesperrt: {reason}")
+                return False
         try:
             resp = requests.post(
                 url,
@@ -1002,7 +1042,21 @@ def send_cards(tips_by_market, target_date, token, stats_chat, log=print):
         log("Match-Cards: kein Ziel-Chat oder Telegram-Token; übersprungen")
         return 0
 
-    cards = select_cards(tips_by_market, os.getenv("STATS_MATCH_CARDS_MAX", "0"))
+    # Remove stale 1X2 candidates before ranking, not after they can hide a
+    # still valid quote for the same fixture. Other markets keep their behavior.
+    market_rows = dict(tips_by_market or {})
+    if "1x2" in market_rows:
+        eligible = []
+        for tip in market_rows["1x2"] or []:
+            if not isinstance(tip, dict):
+                continue
+            reason = _stats_1x2_prematch_rejection(tip)
+            if reason:
+                log(f"Stats 1X2 gesperrt: {reason}")
+            else:
+                eligible.append(tip)
+        market_rows["1x2"] = eligible
+    cards = select_cards(market_rows, os.getenv("STATS_MATCH_CARDS_MAX", "0"))
     # Scorer entries must NEVER travel inside a mixed-market card: only the
     # dedicated single-player route performs player/photo/odds checks.
     split_cards = []
@@ -1128,7 +1182,11 @@ def send_cards(tips_by_market, target_date, token, stats_chat, log=print):
                     entries = [("1x2", attach(entries[0][1]))]
                 payload = render_card(entries, target_date)
             seen_sig.add(sig)
-            mid = _send_photo(token, stats_chat, "", payload, log)
+            if len(entries) == 1 and entries[0][0] == "1x2":
+                mid = _send_photo(token, stats_chat, "", payload, log,
+                                  before_send=lambda: _stats_1x2_prematch_rejection(entries[0][1]))
+            else:
+                mid = _send_photo(token, stats_chat, "", payload, log)
             if mid:
                 sent += 1
                 if mid is not True:
