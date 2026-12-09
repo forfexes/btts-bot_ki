@@ -3,28 +3,16 @@ Idempotent (on conflict do nothing), fortsetzbar. Env: V2_DATABASE_URL, V3_DATAB
 import os, sys, time
 import psycopg2
 from psycopg2.extras import execute_values
-from netrattler_v2_migrate import _parse_dsn, _pooler_variants
+from netrattler_v2_migrate import _parse_dsn, _probe_connect, check_target_write
+from netrattler_free_quota import CapacityBlocked, require_free_headroom, verify_target
 
 TABLE = os.getenv("TABLE", "odds_history")
 BATCH = int(os.getenv("BATCH", "5000"))
 BUDGET = int(os.getenv("BUDGET_SEC", "1800"))
 
 
-def connect(dsn):
-    p = _parse_dsn(dsn)
-    cands = []
-    if p:
-        u, pw, h, port, db = p
-        cands.append(dict(user=u, password=pw, host=h, port=int(port), dbname=db))
-    cands += _pooler_variants(dsn)
-    last = None
-    for kw in cands:
-        try:
-            return psycopg2.connect(connect_timeout=20, sslmode="require", **kw)
-        except Exception as e:
-            last = e
-    raise last
-
+def connect(name, dsn):
+    return _probe_connect(name, dsn)
 
 def _diag(info):
     import requests
@@ -41,7 +29,7 @@ def _diag(info):
 
 
 def count_only():
-    v2 = connect(os.environ["V2_DATABASE_URL"]); v3 = connect(os.environ["V3_DATABASE_URL"])
+    v2 = connect("v2", os.environ["V2_DATABASE_URL"]); v3 = connect("v3", os.environ["V3_DATABASE_URL"])
     out = {"probe": "v2_v3_count", "table": TABLE}
     for name, c in (("v2", v2), ("v3", v3)):
         cur = c.cursor()
@@ -52,9 +40,14 @@ def count_only():
 
 
 def main():
-    if os.getenv("MODE") == "count":
+    mode = os.getenv("MODE", "count")
+    if mode == "count":
         return count_only()
-    v2 = connect(os.environ["V2_DATABASE_URL"]); v3 = connect(os.environ["V3_DATABASE_URL"])
+    if mode != "copy":
+        raise ValueError("unsupported transfer mode")
+    verify_target("v2", os.environ.get("V2_DATABASE_URL", ""), _parse_dsn)
+    check_target_write("v3", os.environ.get("V3_DATABASE_URL", ""))
+    v2 = connect("v2", os.environ["V2_DATABASE_URL"]); v3 = connect("v3", os.environ["V3_DATABASE_URL"])
     c2 = v2.cursor(); c3 = v3.cursor()
     c2.execute("select column_name from information_schema.columns where table_name=%s order by ordinal_position", (TABLE,))
     cols = [r[0] for r in c2.fetchall()]
@@ -62,13 +55,7 @@ def main():
     print("cols", cols)
     c3.execute("select to_regclass(%s)", (TABLE,))
     if c3.fetchone()[0] is None:
-        # Schema aus der Spaltenliste von V2 (typen aus information_schema)
-        c2.execute("select column_name, data_type from information_schema.columns where table_name=%s order by ordinal_position", (TABLE,))
-        ddl = ", ".join(f'"{n}" {t}' for n, t in c2.fetchall())
-        c2.execute("""select a.attname from pg_index i join pg_attribute a on a.attrelid=i.indrelid and a.attnum=any(i.indkey)
-                      where i.indrelid=%s::regclass and i.indisprimary order by array_position(i.indkey, a.attnum)""", (TABLE,))
-        pk = [r[0] for r in c2.fetchall()]
-        c3.execute(f'create table {TABLE} ({ddl}' + (f', primary key ({",".join(pk)})' if pk else "") + ")"); v3.commit()
+        raise CapacityBlocked("Free quota: destination schema must exist before copying")
     collist = ",".join(f'"{c}"' for c in cols)
     name = "cur_" + str(int(time.time()))
     sc = v2.cursor(name=name); sc.itersize = BATCH
@@ -78,6 +65,7 @@ def main():
         rows = sc.fetchmany(BATCH)
         if not rows:
             break
+        require_free_headroom(_probe_connect, _parse_dsn, rows=rows)
         execute_values(c3, f"insert into {TABLE} ({collist}) values %s on conflict do nothing", rows)
         v3.commit(); n += len(rows)
         if n % 50000 < BATCH:

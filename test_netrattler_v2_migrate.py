@@ -34,6 +34,8 @@ class CopyOnlyMigrationTests(unittest.TestCase):
         self.enterContext(patch.object(R, "SRC_KEY", "stub"))
         self.enterContext(patch.object(R, "MODE", "rotate"))
         self.enterContext(patch.object(R, "dst", return_value=self.conn))
+        # These legacy tests exercise copy behavior with a synthetic DSN.
+        self.enterContext(patch.object(R, "verify_target"))
         self.enterContext(patch.object(R.requests, "delete", side_effect=AssertionError("delete called")))
         self.enterContext(patch.object(R.requests, "post", side_effect=AssertionError("source write called")))
 
