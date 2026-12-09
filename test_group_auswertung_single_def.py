@@ -25,6 +25,7 @@ def _load(stats_by_market, sent):
         "send_telegram": lambda msg, chat: sent.append((chat, msg)),
         "log": lambda *a, **k: None,
         "env": lambda k, d=None: d,
+        "_LAST_TELEGRAM_SEND": {},
     }
     exec(compile(ast.Module(nodes, []), "grp", "exec"), g)
     return g
