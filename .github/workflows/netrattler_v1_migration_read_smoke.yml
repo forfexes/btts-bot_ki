@@ -1,0 +1,28 @@
+name: NETRATTLER V1 post-copy read-only smoke
+on:
+  push:
+    branches: [qa/v1-post-v4-copy-smoke]
+    paths:
+      - netrattler_v1_migration_read_smoke.py
+      - .github/workflows/netrattler_v1_migration_read_smoke.yml
+permissions:
+  contents: read
+jobs:
+  read_probe:
+    if: github.repository == 'forfexes/btts-bot_ki' && github.ref == 'refs/heads/qa/v1-post-v4-copy-smoke'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python netrattler_v1_migration_read_smoke.py --self-test
+      - name: Verify V1 runtime can read the copied dates (GET only)
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: python netrattler_v1_migration_read_smoke.py
