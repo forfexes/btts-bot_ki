@@ -1,7 +1,6 @@
 name: NETRATTLER V2 migrate (copy only)
 on:
-  schedule:
-    - cron: "30 3 * * *"  # 05:30 CH — daily copy of older odds_history rows; source is retained
+  # Manual only: keep V4 from refilling while copy verification is in progress.
   workflow_dispatch:
     inputs:
       mode:
@@ -13,7 +12,7 @@ on:
         description: comma list
         default: player_game_log,player_match_stats,odds_history
       target:
-        description: Archive destination
+        description: Archive destination (no automatic fallback)
         type: choice
         options: [v2, v3, v4]
         default: v2
@@ -28,7 +27,7 @@ on:
       start_offset:
         default: "0"
 concurrency:
-  group: netrattler-v2-migrate
+  group: netrattler-supabase-transfer-writer
   cancel-in-progress: false
 jobs:
   migrate:
@@ -41,7 +40,7 @@ jobs:
           python-version: "3.11"
       - run: pip install requests psycopg2-binary
       - name: Verify source-retention guards offline
-        run: python -m unittest -q test_netrattler_v2_migrate.py
+        run: python -m unittest -q test_netrattler_v2_migrate.py test_netrattler_free_quota.py test_v2_migrate_archive_fallback.py
       - name: Run
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -49,13 +48,13 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           V2_DATABASE_URL: ${{ secrets.V2_DATABASE_URL }}
           V3_DATABASE_URL: ${{ secrets.V3_DATABASE_URL }}
-          HOT_DAYS: ${{ github.event.inputs.hot_days || (github.event_name == 'schedule' && '1') || '2' }}
-          TARGET: ${{ github.event.inputs.target || (github.event_name == 'schedule' && 'v4') || 'v2' }}
-          DRY_RUN: ${{ github.event.inputs.dry_run || (github.event_name == 'schedule' && 'false') || 'true' }}
+          HOT_DAYS: ${{ github.event.inputs.hot_days || '2' }}
+          TARGET: ${{ github.event.inputs.target || 'v2' }}
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'true' }}
           V4_DATABASE_URL: ${{ secrets.V4_DATABASE_URL }}
           V2_SUPABASE_URL: ${{ secrets.V2_SUPABASE_URL }}
           V2_SUPABASE_SERVICE_KEY: ${{ secrets.V2_SUPABASE_SERVICE_KEY }}
-          MODE: ${{ github.event.inputs.mode || (github.event_name == 'schedule' && 'rotate') || 'check' }}
+          MODE: ${{ github.event.inputs.mode || 'check' }}
           TABLES: ${{ github.event.inputs.tables || 'player_game_log,player_match_stats,odds_history' }}
           START_OFFSET: ${{ github.event.inputs.start_offset }}
           V2_REST_URL: ${{ secrets.V2_SUPABASE_URL }}

@@ -7,6 +7,7 @@ import os
 import sys
 import time
 import requests
+from netrattler_free_quota import CapacityBlocked, FREE_TARGETS, require_free_headroom, verify_target
 
 SRC_URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
 SRC_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or os.environ.get("SUPABASE_KEY", "")
@@ -107,7 +108,7 @@ def _parse_dsn(dsn):
     return user, pw, host, port or "5432", db or "postgres"
 
 
-def _pooler_variants(dsn):
+def _pooler_variants(dsn, region=None):
     p = _parse_dsn(dsn)
     if not p:
         return []
@@ -117,40 +118,48 @@ def _pooler_variants(dsn):
         ref = host.split(".")[1]
         if "." not in user:
             user = f"{user}.{ref}"
-        region = os.environ.get("V2_REGION", "eu-west-2")
+        region = region or os.environ.get("V2_REGION", "eu-west-2")
         for pre in ("aws-0", "aws-1"):
             out.append(dict(user=user, password=pw, host=f"{pre}-{region}.pooler.supabase.com", port=5432, dbname=db))
     return out
 
 
-def dst():
+def dst(dsn=None, region=None):
     import psycopg2
-    p = _parse_dsn(DST_DSN)
+    dsn = DST_DSN if dsn is None else dsn
+    p = _parse_dsn(dsn)
     cands = []
     if p:
         user, pw, host, port, db = p
         cands.append(dict(user=user, password=pw, host=host, port=int(port), dbname=db))
-    cands += _pooler_variants(DST_DSN)
+    cands += _pooler_variants(dsn, region)
     last = None
     for kw in cands:
         try:
             return psycopg2.connect(connect_timeout=20, sslmode="require", **kw)
         except Exception as e:
             last = e
-            print("connect attempt failed:", kw.get("host"), type(e).__name__)
-    raise last
+            print("connect attempt failed:", type(e).__name__)
+    raise last or RuntimeError("archive PostgreSQL route unavailable")
 
 
 
-ARCHIVE_ORDER = ("v4", "v3", "v2")
+def _probe_connect(target, dsn):
+    region = os.environ.get(f"{target.upper()}_REGION", os.environ.get("V2_REGION", "eu-west-2"))
+    return dst(dsn, region)
+
+
+def check_target_write(target, dsn, rows=()):
+    verify_target(target, dsn, _parse_dsn)
+    if target in FREE_TARGETS:
+        require_free_headroom(_probe_connect, _parse_dsn, rows=rows)
 
 
 def archive_candidates(target=None, env=None):
-    """Archive DSNs in preference order: configured TARGET first, then the other archives.
-    Returns [(name, dsn)] for every archive whose secret is a postgres URI."""
+    """Only the requested destination; never spill into another project on error."""
     env = os.environ if env is None else env
     target = (target or env.get("TARGET", "v2")).lower()
-    names = [target] + [n for n in ARCHIVE_ORDER if n != target]
+    names = [target]
     out = []
     for n in names:
         dsn = env.get(f"{n.upper()}_DATABASE_URL", "")
@@ -165,15 +174,11 @@ def archive_candidates(target=None, env=None):
 
 
 def pick_archive(sizes_mb, max_mb):
-    """sizes_mb: [(name, mb or None)], configured target first (None = unreachable).
-    Target wins while it is below max_mb; otherwise the emptiest archive below max_mb, so the
-    fallback does not land on an archive that is itself about to hit the capacity guard."""
-    ok = [(name, mb) for name, mb in sizes_mb if mb is not None and mb < max_mb]
-    if not ok:
+    """Pick the configured target only; an alternate destination is never implicit."""
+    if not sizes_mb:
         return None
-    if sizes_mb and ok[0][0] == sizes_mb[0][0]:
-        return ok[0][0]
-    return min(ok, key=lambda x: x[1])[0]
+    name, size = sizes_mb[0]
+    return name if size is not None and size < max_mb else None
 
 
 def max_archive_bytes():
@@ -196,12 +201,12 @@ def guarded_page(cur, rows, limit):
 
 
 def rotate_dst():
-    """Connect to the first archive DB that still has room. The archives carry a capacity guard
-    (bulk inserts are refused at ~440 MiB), so a full archive must not block the daily rotation."""
+    """Connect only to the requested archive if its quota guard allows the write."""
     global DST_DSN
     max_bytes = max_archive_bytes()
     sizes, conns = [], {}
     for name, dsn in archive_candidates():
+        check_target_write(name, dsn)
         DST_DSN = dsn
         os.environ["V2_REGION"] = os.environ.get(f"{name.upper()}_REGION", os.environ.get("V2_REGION", "eu-west-2"))
         try:
@@ -259,10 +264,13 @@ def rotate():
     started = time.monotonic()
     try:
         guarded_page(cur, [], limit)
-        for stmt in DDL["odds_history"].split(";"):
-            if stmt.strip():
-                cur.execute(stmt)
-        c.commit()
+        target = os.environ.get("TARGET", "v2").lower()
+        # Avoid allocating new indexes or relations in the capped Free projects.
+        if target not in FREE_TARGETS:
+            for stmt in DDL["odds_history"].split(";"):
+                if stmt.strip():
+                    cur.execute(stmt)
+            c.commit()
         while time.monotonic() - started < float(os.environ.get("MAX_SECONDS", "1800")):
             response = requests.get(
                 f"{base}?select={COLS['odds_history']}&{filters}&order={ORDER['odds_history']}&limit={PAGE}&offset={offset}",
@@ -277,6 +285,7 @@ def rotate():
                       "source retained; no restore verification performed")
                 return
             guarded_page(cur, rows, limit)
+            check_target_write(target, DST_DSN, rows)
             ids = execute_values(
                 cur, f"insert into odds_history ({','.join(cols)}) values %s on conflict do nothing returning 1",
                 [tuple(row[k] for k in cols) for row in rows], page_size=PAGE, fetch=True,
@@ -298,6 +307,11 @@ def main():
         print("MISSING SECRET(S) - stop"); sys.exit(1)
     if MODE == "rotate":
         rotate(); return
+    target = os.environ.get("TARGET", "v2").lower()
+    if MODE == "schema" and target in FREE_TARGETS:
+        raise CapacityBlocked("Free quota: schema changes are blocked for V2/V3")
+    if MODE in {"copy", "schema"}:
+        check_target_write(target, DST_DSN)
     c = dst(); cur = c.cursor(); cur.execute("select current_database(), pg_size_pretty(pg_database_size(current_database()))")
     print("v2 reachable:", cur.fetchone()); c.commit()
     if MODE == "rest":
@@ -362,6 +376,7 @@ def main():
             r.raise_for_status(); rows = r.json()
             if not rows: print("done", t, "offset", off); break
             guarded_page(cur, rows, max_archive_bytes())
+            check_target_write(target, DST_DSN, rows)
             execute_values(cur, f"insert into {t} ({','.join(cols)}) values %s on conflict do nothing",
                            [tuple(Json(x.get(k)) if k in jcols and x.get(k) is not None else x.get(k) for k in cols) for x in rows])
             c.commit(); off += len(rows); total += len(rows)

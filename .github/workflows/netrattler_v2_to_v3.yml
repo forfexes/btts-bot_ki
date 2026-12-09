@@ -5,10 +5,15 @@ on:
       table:
         default: odds_history
       mode:
-        description: copy oder count
-        default: copy
+        description: Non-destructive check or quota-gated copy
+        type: choice
+        options: [count, copy]
+        default: count
 permissions:
   contents: read
+concurrency:
+  group: netrattler-supabase-transfer-writer
+  cancel-in-progress: false
 jobs:
   copy:
     runs-on: ubuntu-latest
@@ -19,6 +24,8 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install requests psycopg2-binary
+      - name: Hard-test aggregate Free capacity guards offline
+        run: python -m unittest -q test_netrattler_v2_migrate.py test_netrattler_free_quota.py test_v2_migrate_archive_fallback.py
       - env:
           V2_DATABASE_URL: ${{ secrets.V2_DATABASE_URL }}
           V3_DATABASE_URL: ${{ secrets.V3_DATABASE_URL }}
@@ -26,6 +33,6 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           TABLE: ${{ github.event.inputs.table || 'odds_history' }}
-          MODE: ${{ github.event.inputs.mode || 'copy' }}
+          MODE: ${{ github.event.inputs.mode || 'count' }}
           V2_REGION: eu-west-2
         run: python netrattler_v2_to_v3.py
