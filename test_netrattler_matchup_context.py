@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 from dataclasses import replace
 
 from netrattler_matchup_context import (
-    Anchor, Appearance, FixtureContext, Manifest, Stat, VenueForecast, production_snapshot
+    Anchor, Appearance, FixtureContext, Manifest, Stat, VenueForecast, production_snapshot, apif_bulk_fixture_contexts
 )
 
 
@@ -33,7 +33,7 @@ class TestProductionSnapshot(unittest.TestCase):
 
     def test_exact_starters_and_observed_zero_rain(self):
         original = self.row.copy()
-        self.assertEqual(self.snapshot(), {"eligible": 1, "own_l15": 1,
+        self.assertEqual(self.snapshot(), {"eligible": 1, "fixture_verified": 1, "own_l15": 1,
                          "opposing_foul_l15": 1, "venue_forecast": 1})
         self.assertEqual(self.row, original)
 
@@ -58,6 +58,21 @@ class TestProductionSnapshot(unittest.TestCase):
         self.row["opposing_player_id"] = "P3"
         self.assertEqual(self.snapshot()["opposing_foul_l15"], 0)
         self.assertEqual(self.snapshot()["own_l15"], 1)
+
+    def test_bulk_native_identity_partial_context_only(self):
+        def event(status="NS", away=20):
+            return dict(fixture=dict(id=1, date=self.kickoff.isoformat(), status=dict(short=status)),
+                        league=dict(id=39), teams=dict(home=dict(id=10), away=dict(id=away)))
+        native = apif_bulk_fixture_contexts([event()], observed_at=self.now)
+        row = dict(category="fouls", fixture_provider="api_football", fixture_id=1,
+                   home_id=10, away_id=20, kickoff=self.kickoff.isoformat())
+        snapshot = production_snapshot([row], native, self.now)
+        self.assertEqual((snapshot["fixture_verified"], snapshot["own_l15"],
+                          snapshot["venue_forecast"]), (1, 0, 0))
+        self.assertEqual(production_snapshot([row | {"fixture_provider": "pinnacle"}],
+                                             native, self.now)["fixture_verified"], 0)
+        self.assertEqual(apif_bulk_fixture_contexts([event("FT")], observed_at=self.now), {})
+        self.assertEqual(apif_bulk_fixture_contexts([event(), event(away=21)], observed_at=self.now), {})
 
     def test_no_foul_data_accepted_as_tackles(self):
         self.row["category"] = "tackles_won"
