@@ -211,6 +211,19 @@ def render(spec, home, away, first, second):
     return _finish(im, original, result)
 
 
+def _direct_h2h(im, rows):
+    _box(im, (58, 1068, 1064, 1176), BLUE)
+    _text(im, (88, 1094), "H2H · DIREKTE DUELLE", 22, CYAN, anchor="lm")
+    if rows is None or not rows:
+        message = "H2H-DATEN NICHT VERFÜGBAR" if rows is None else "KEINE FRÜHEREN DUELLE BELEGT"
+        _text(im, (88, 1139), message, 22, MUTED, anchor="lm")
+        return
+    _text(im, (1035, 1094), "TEAMREIHENFOLGE WIE OBEN", 16, MUTED, anchor="rm")
+    for left, (day, score) in zip((88, 590), rows):
+        _text(im, (left, 1139), day, 21, MUTED, anchor="lm")
+        _text(im, (left+180, 1139), score, 26, WHITE, anchor="lm")
+
+
 def render_btts(spec, home, away, first, second):
     """Compact BTTS shares the same unchanged owner masthead and floating crests."""
     im, original = _start("BTTS · BEIDE TEAMS TREFFEN", spec.get("league") or "")
@@ -226,6 +239,8 @@ def render_btts(spec, home, away, first, second):
     _rows(im, 735, "QUOTE UND MODELL", evidence)
     if "team_form" in spec:
         _team_form(im, home, away, spec["team_form"], top=940)
+    if "direct_h2h" in spec:
+        _direct_h2h(im, spec["direct_h2h"])
     result = spec.get("result") or "OFFEN"
     if spec.get("final_score"):
         result = f"{result} · {spec['final_score']}"
@@ -253,6 +268,8 @@ def render_regular_market(market, spec, home, away, first, second):
     _rows(im, 735, "QUOTE UND MODELL", evidence)
     if "team_form" in spec:
         _team_form(im, home, away, spec["team_form"], top=940)
+    if "direct_h2h" in spec:
+        _direct_h2h(im, spec["direct_h2h"])
     result = spec.get("result") or "OFFEN"
     if spec.get("final_score"):
         result = f"{result} · {spec['final_score']}"

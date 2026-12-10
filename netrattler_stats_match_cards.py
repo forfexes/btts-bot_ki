@@ -1185,7 +1185,7 @@ def send_cards(tips_by_market, target_date, token, stats_chat, log=print):
                         tip = attach(tip)
                     if market in TEAM_FORM_MARKETS:
                         from netrattler_card_team_form import attach as attach_form
-                        tip = attach_form(tip)
+                        tip = attach_form(tip, with_h2h=market in {"btts", "over25"})
                         tip["card_template_version"] = regular_card_version(market)
                         entries = [(market, tip)]
                 payload = render_card(entries, target_date)
