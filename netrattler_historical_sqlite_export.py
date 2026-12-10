@@ -11,6 +11,7 @@ from pathlib import Path
 CUTOFF = "2025-07-01"
 SPECS = (
     ("V2", "netrattler_match_history", "matches", ("division","match_date","home_team","away_team"), ("created_at",)),
+    ("V2", "player_match_stats", "player_match_stats", ("id",), ()),
     ("V3", "netrattler_match_history", "matches", ("division","match_date","home_team","away_team"), ("created_at",)),
     ("V3", "odds_history", "odds", ("source","match_id","market","bookmaker","captured_date","selection"), ("captured_date","imported_at","raw","archived_at")),
     ("V4", "odds_history_archive", "odds", ("source","match_id","market","bookmaker","captured_date","selection"), ("captured_date","imported_at","raw","archived_at")),
@@ -64,6 +65,11 @@ def self_test():
         verify(db,{k:info for k in ("V3.odds_history","V4.odds_history_archive")})
         assert db.execute("SELECT count(*) FROM records").fetchone()[0]==1
         assert db.execute("SELECT count(*) FROM receipts").fetchone()[0]==2
+        origin="V2.player_match_stats"
+        payload='{"id": 123, "match_date": null, "date": "2025-06-30", "goals": 2}'
+        rh=add(db,origin,"player_match_stats","[123]",payload,"{}",payload)
+        verify(db,{origin:{"rows":1,"sha256":hashlib.sha256(rh.encode()).hexdigest()}})
+        assert db.execute("SELECT payload FROM records WHERE dataset='player_match_stats'").fetchone()==(payload,)
     print("Offline lossless deduplication test passed")
 
 def run(output, dry):
@@ -92,8 +98,11 @@ def run(output, dry):
                         continue
                     origin=v+"."+table
                     ident=sql.Identifier("public",table)
+                    match_day=sql.Identifier("match_date")
+                    if dataset=="player_match_stats":
+                        match_day=sql.SQL("coalesce((match_date AT TIME ZONE 'UTC')::date, date)")
                     with conn.cursor() as cur:
-                        cur.execute(sql.SQL("SELECT count(*) FROM {} WHERE match_date < %s").format(ident),(CUTOFF,))
+                        cur.execute(sql.SQL("SELECT count(*) FROM {} WHERE {} < %s").format(ident,match_day),(CUTOFF,))
                         count=cur.fetchone()[0]
                     counts[origin]=count
                     print(origin, "historical rows:",count)
@@ -105,7 +114,7 @@ def run(output, dry):
                     if dataset=="odds":
                         meta_expr=sql.SQL("CASE WHEN t.source='football_data_co_uk' THEN {} ELSE ARRAY['imported_at','archived_at','raw']::text[] END").format(meta_expr)
                     key_expr=sql.SQL("jsonb_build_array({})::text").format(sql.SQL(",").join(sql.Identifier("t",k) for k in keys))
-                    query=sql.SQL("SELECT k, (j - m)::text, (SELECT coalesce(jsonb_object_agg(e.key,e.value),'{{}}'::jsonb) FROM jsonb_each(j) e WHERE e.key=ANY(m))::text, j::text FROM (SELECT {} AS k,to_jsonb(t) AS j,{} AS m FROM {} t WHERE match_date < %s) q ORDER BY k COLLATE \"C\"").format(key_expr,meta_expr,ident)
+                    query=sql.SQL("SELECT k, (j - m)::text, (SELECT coalesce(jsonb_object_agg(e.key,e.value),'{{}}'::jsonb) FROM jsonb_each(j) e WHERE e.key=ANY(m))::text, j::text FROM (SELECT {} AS k,to_jsonb(t) AS j,{} AS m FROM {} t WHERE {} < %s) q ORDER BY k COLLATE \"C\"").format(key_expr,meta_expr,ident,match_day)
                     h=hashlib.sha256()
                     n=0
                     with conn.cursor(name="archive_"+table) as cur:
