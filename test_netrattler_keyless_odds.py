@@ -209,6 +209,9 @@ class OneXBetRealTeamIdentityTests(unittest.TestCase):
         invalid_pairs = (
             ("Home", "Away"),
             ("Home (Special bets)", "Away (Special bets)"),
+            ("Home (Women)", "Away (Women)"),
+            (" hOmE (Women) (Special bets) ", "Chelsea Women"),
+            ("Arsenal FC (Women)", "Away (Women)"),
             ("Team 1", "Team 2"),
             ("Arsenal", "Arsenal"),
             ("Home", "Chelsea"),
@@ -232,6 +235,21 @@ class OneXBetRealTeamIdentityTests(unittest.TestCase):
         self.assertEqual(rows[0]["home"], "Arsenal")
         self.assertEqual(rows[0]["away"], "Chelsea")
         self.assertEqual(to_row.call_count, 1)
+
+    def test_22bet_collector_drops_placeholders_but_keeps_real_womens_fixture(self):
+        from unittest.mock import patch
+        from datetime import datetime, timezone
+        women = {"I": 42, "O1": "Arsenal FC (Women)", "O2": "Chelsea FC (Women)",
+                 "S": 1792245600, "E": [{"T": 9, "P": 2.5, "C": 1.91}]}
+        fake = {**women, "I": 43, "O1": "Home (Women)", "O2": "Away (Women)"}
+        day = datetime.fromtimestamp(women["S"], timezone.utc).date().isoformat()
+        with patch.object(k, "X1_HOSTS", ["https://22bet.com"]), \
+                patch.object(k, "_get", side_effect=[({"Value": [women, fake]}, 200), ({"Value": []}, 200)]), \
+                patch.object(k, "_x1_collect_ht", return_value=[]) as details:
+            rows = k.collect_1x_platform(day)
+        self.assertEqual([(r["match_id"], r["home_team"], r["market"]) for r in rows],
+                         [("1x_42", "Arsenal FC (Women)", "totals_2_5")])
+        details.assert_called_once_with("https://22bet.com", [women])
 
 
 if __name__ == "__main__":
