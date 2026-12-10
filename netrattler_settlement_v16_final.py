@@ -133,6 +133,9 @@ def hsh(*parts: Any) -> str:
     return hashlib.sha1("||".join(str(x or "") for x in parts).encode("utf-8")).hexdigest()
 
 
+_NO_DECOMPOSE = str.maketrans({"ø": "o", "æ": "ae", "œ": "oe", "ß": "ss", "ł": "l", "đ": "d", "ı": "i"})
+
+
 @lru_cache(maxsize=200000)
 def _norm_cached(value: str) -> str:
     return _norm_uncached(value)
@@ -145,6 +148,8 @@ def norm(value: Any) -> str:
 def _norm_uncached(value: Any) -> str:
     text = unicodedata.normalize("NFKD", str(value or "").lower().strip())
     text = "".join(c for c in text if not unicodedata.combining(c))
+    # NFKD does not decompose these; without the mapping "Vanløse" became "vanl se".
+    text = text.translate(_NO_DECOMPOSE)
     text = text.replace("&", " and ")
     aliases = {"munchen": "munich", "koln": "cologne", "praha": "prague", "wien": "vienna", "moskva": "moscow"}
     for source, target in aliases.items():
@@ -1943,6 +1948,11 @@ _CATEGORY_RE = {
 _ROMAN_RESERVE_RE = re.compile(r"\b(ii|iii)\b", re.I)
 
 
+def _reserve_suffix(team: Any) -> str:
+    """'Mallorca B' / 'Minnesota United 2' are the same reserve side as '... II'."""
+    return re.sub(r"(?<=\w\w)\s+(b|2)\s*$", " II", str(team or ""), flags=re.I)
+
+
 def _category_flags(league: Any, *teams: Any) -> frozenset:
     """Men/women/youth/reserve flags of a fixture (league first, then team names).
 
@@ -1950,20 +1960,23 @@ def _category_flags(league: Any, *teams: Any) -> frozenset:
     league name they are the division tier ('Hungary NB III', 'Liga II'), so a
     result feed naming 'NB III' must not look like a reserve fixture while the
     tip says 'NB 3' - that kept such tips pending forever."""
-    team_blob = " ".join(str(t or "") for t in teams)
+    team_blob = " ".join(_reserve_suffix(t) for t in teams)
     league_blob = _ROMAN_RESERVE_RE.sub(" ", str(league or ""))
     blob = league_blob + " " + team_blob
     return frozenset(k for k, rx in _CATEGORY_RE.items() if rx.search(blob))
 
 
-_ABBR = (("los angeles", "la"), ("saint", "st"), ("sankt", "st"), ("utd", "united"), ("international", "intl"))
+_ABBR = (("los angeles", "la"), ("saint", "st"), ("sankt", "st"), ("utd", "united"), ("international", "intl"),
+         ("heart of midlothian", "hearts"), ("inverness caledonian thistle", "inverness ct"),
+         ("internazionale", "inter"), ("czech republic", "czechia"))
 
 
 def _abbr(x: Any) -> str:
-    t = " " + norm(x) + " "
+    t = " " + norm(_reserve_suffix(x)) + " "
     for long, short in _ABBR:
-        t = t.replace(f" {long} ", f" {short} ")
-    return t.strip()
+        t = t.replace(f" {norm(long)} ", f" {short} ")
+    # Tip feeds transliterate Nordic letters ("Vanloese", "Brattvaag"), result feeds do not.
+    return t.replace("oe", "o").replace("aa", "a").strip()
 
 
 def _contained_team_match(a: Any, b: Any) -> bool:
@@ -2047,10 +2060,11 @@ def _find_result_core(tip: Dict[str, Any], results: Sequence[Dict[str, Any]]) ->
         # never settle a women/youth/reserve tip with a differently-categorised result.
         raw = unpack(strict.get("raw") or {})
         tip_home, tip_away, _ = match_parts(tip)
-        if _category_flags(tip.get("league"), tip_home, tip_away) != \
+        if _category_flags(tip.get("league"), tip_home, tip_away) == \
                 _category_flags(raw.get("league"), strict.get("home"), strict.get("away")):
-            return None
-        return _borrow_halftime(tip, strict, results)
+            return _borrow_halftime(tip, strict, results)
+        # Wrong category (e.g. the senior game for a U19 tip): fall through to the
+        # category-filtered search, which may hold the '... U19' / '(W)' row.
     return _borrow_halftime(tip, _lenient_find_result(tip, results), results)
 
 
