@@ -28,7 +28,7 @@ class CopyOnlyMigrationTests(unittest.TestCase):
         pg = types.ModuleType("psycopg2")
         pg.extras = extras
         self.enterContext(patch.dict(sys.modules, {"psycopg2": pg, "psycopg2.extras": extras}))
-        self.enterContext(patch.dict(R.os.environ, {"V4_DATABASE_URL": "postgres://dummy", "TARGET": "v4", "HOT_DAYS": "1", "DRY_RUN": "false"}))
+        self.enterContext(patch.dict(R.os.environ, {"V3_DATABASE_URL": "postgres://dummy", "TARGET": "v3", "HOT_DAYS": "1", "DRY_RUN": "false"}))
         self.enterContext(patch.object(R, "DST_DSN", ""))
         self.enterContext(patch.object(R, "SRC_URL", "https://stub.invalid"))
         self.enterContext(patch.object(R, "SRC_KEY", "stub"))
@@ -36,6 +36,7 @@ class CopyOnlyMigrationTests(unittest.TestCase):
         self.enterContext(patch.object(R, "dst", return_value=self.conn))
         # These legacy tests exercise copy behavior with a synthetic DSN.
         self.enterContext(patch.object(R, "verify_target"))
+        self.enterContext(patch.object(R, "require_free_headroom"))
         self.enterContext(patch.object(R.requests, "delete", side_effect=AssertionError("delete called")))
         self.enterContext(patch.object(R.requests, "post", side_effect=AssertionError("source write called")))
 
@@ -95,6 +96,12 @@ class CopyOnlyMigrationTests(unittest.TestCase):
     def test_unknown_manual_mode_cannot_fall_through_to_copy(self):
         with patch.object(R, "MODE", "typo"):
             with self.assertRaisesRegex(ValueError, "unsupported copy-only mode"):
+                R.main()
+        R.dst.assert_not_called()
+
+    def test_retired_v4_target_rejected_before_any_connection(self):
+        with patch.dict(R.os.environ, {"TARGET": "v4", "V4_DATABASE_URL": "postgres://dummy"}):
+            with self.assertRaisesRegex(R.CapacityBlocked, "unsupported archive destination"):
                 R.main()
         R.dst.assert_not_called()
 

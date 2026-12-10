@@ -1932,7 +1932,7 @@ def _find_result_strict(tip: Dict[str, Any], results: Sequence[Dict[str, Any]]) 
     return matches[0]
 
 _CATEGORY_RE = {
-    "women": re.compile(r"\b(women|woman|femin\w*|ladies|girls)\b|\bw\b|\(w\)", re.I),
+    "women": re.compile(r"\b(womens?|woman|femin\w*|ladies|girls)\b|\bw\b|\(w\)", re.I),
     "u17": re.compile(r"\bu[- ]?17\b", re.I), "u18": re.compile(r"\bu[- ]?18\b", re.I),
     "u19": re.compile(r"\bu[- ]?19\b", re.I), "u20": re.compile(r"\bu[- ]?20\b", re.I),
     "u21": re.compile(r"\bu[- ]?21\b", re.I), "u23": re.compile(r"\bu[- ]?23\b", re.I),
