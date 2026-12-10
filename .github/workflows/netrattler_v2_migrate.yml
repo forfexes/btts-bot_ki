@@ -1,6 +1,6 @@
 name: NETRATTLER V2 migrate (copy only)
 on:
-  # Manual only: keep V4 from refilling while copy verification is in progress.
+  # Manual only. Retired V4 is never an import destination.
   workflow_dispatch:
     inputs:
       mode:
@@ -14,7 +14,7 @@ on:
       target:
         description: Archive destination (no automatic fallback)
         type: choice
-        options: [v2, v3, v4]
+        options: [v2, v3]
         default: v2
       dry_run:
         description: "Rotate only: report counts without writing"
@@ -51,7 +51,6 @@ jobs:
           HOT_DAYS: ${{ github.event.inputs.hot_days || '2' }}
           TARGET: ${{ github.event.inputs.target || 'v2' }}
           DRY_RUN: ${{ github.event.inputs.dry_run || 'true' }}
-          V4_DATABASE_URL: ${{ secrets.V4_DATABASE_URL }}
           V2_SUPABASE_URL: ${{ secrets.V2_SUPABASE_URL }}
           V2_SUPABASE_SERVICE_KEY: ${{ secrets.V2_SUPABASE_SERVICE_KEY }}
           MODE: ${{ github.event.inputs.mode || 'check' }}
