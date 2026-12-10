@@ -72,6 +72,8 @@ on:
       - "netrattler_apif_response.py"
       - "netrattler_apifootball_players.py"
       - "netrattler_pending_result_backfill.py"
+      - "netrattler_rapid_results.py"
+      - "test_rapid_results.py"
       - "test_pending_result_backfill.py"
       - "test_key_audit_coverage.py"
       - "netrattler_key_audit.py"

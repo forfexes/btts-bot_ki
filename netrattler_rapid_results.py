@@ -6,13 +6,24 @@ import requests
 HOST = os.getenv("RAPIDAPI_HOST", "free-api-live-football-data.p.rapidapi.com")
 
 
+def _finished(m):
+    """Two provider shapes: status object (until 11/2026) or status string.
+
+    String shape: only the exact "Ended" counts, and never a knockout decision
+    (eliminatedTeamId set), because the score could include extra time.
+    """
+    st = m.get("status")
+    if isinstance(st, dict):
+        return bool(st.get("finished")) and not st.get("cancelled")
+    return st == "Ended" and m.get("eliminatedTeamId") is None
+
+
 def parse_matches(body, day):
     ms = ((body or {}).get("response") or {}).get("matches") if isinstance(body, dict) else None
     rows = []
     for m in ms or []:
-        st = m.get("status") or {}
         h, a = m.get("home") or {}, m.get("away") or {}
-        if not st.get("finished") or st.get("cancelled") or m.get("id") is None:
+        if not _finished(m) or m.get("id") is None:
             continue
         hs, aw = h.get("score"), a.get("score")
         hn, an = h.get("longName") or h.get("name"), a.get("longName") or a.get("name")
