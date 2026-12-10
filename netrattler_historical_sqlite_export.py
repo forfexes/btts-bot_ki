@@ -83,6 +83,10 @@ def run(output, dry):
                 raise ValueError(version+" connection missing")
             with psycopg2.connect(dsn,connect_timeout=15,sslmode="require") as conn:
                 conn.set_session(readonly=True,isolation_level="REPEATABLE READ")
+                # Match-history timestamps are UTC. Apply the same cutoff and
+                # serialize the same timestamp keys for every source project.
+                with conn.cursor() as cur:
+                    cur.execute("SET LOCAL TIME ZONE 'UTC'")
                 for v,table,dataset,keys,meta in SPECS:
                     if v!=version:
                         continue
