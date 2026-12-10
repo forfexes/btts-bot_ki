@@ -7826,6 +7826,9 @@ def _send_global_daily_stats_only_to_stats_group(stats_header):
     if not stats_chat:
         log("ℹ️ Gesamt-Statistik nicht in Tipp-Gruppe gesendet (kein separates TELEGRAM_GROUP_STATS)")
         return
+    if not _claim_daily_send("global_stats_sent"):
+        log("ℹ️ Gesamt-Statistik heute schon gesendet bzw. noch nicht fällig")
+        return
     send_telegram(stats_header, stats_chat)
     log("✅ Gesamt-Statistik nur in Stats-Gruppe gesendet")
 
@@ -17709,7 +17712,9 @@ def send_top_tips(tips_by_market, target_date, *, regular_window=None):
 
     # Wenn keine Tipps → Auswertung in ALLE Gruppen senden
     if total_tips == 0:
-        _send_daily_auswertung_to_all_groups(stats)
+        # Einmal pro Tag: sonst ging die Auswertung bei jedem leeren Lauf erneut in alle Gruppen.
+        if _claim_daily_send("group_auswertung_sent"):
+            _send_daily_auswertung_to_all_groups(stats)
         return
 
     saved = 0
@@ -26966,6 +26971,29 @@ def _daily_report_sent_today(now_utc):
         return bool(r.json())
     except Exception:
         return None
+
+
+def _claim_daily_send(name: str, now_utc=None) -> bool:
+    """Reserviert eine Telegram-Sammelmeldung fuer heute (UTC). True nur im ersten Lauf ab
+    DAILY_REPORT_HOUR_UTC; ohne lesbaren UND geschriebenen Marker wird nicht gesendet
+    (lieber eine Auswertung weniger als Mehrfachversand)."""
+    now_utc = now_utc or datetime.now(timezone.utc)
+    if now_utc.hour < DAILY_REPORT_HOUR_UTC or not (SUPABASE_URL and SUPABASE_KEY):
+        return False
+    day = now_utc.date().isoformat()
+    url = f"{SUPABASE_URL}/rest/v1/netrattler_card_diag"
+    headers = {"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}", "Content-Type": "application/json"}
+    try:
+        r = requests.get(url, headers=headers, timeout=8,
+                         params={"select": "id", "info->>probe": "eq.stage", "info->>name": f"eq.{name}",
+                                 "info->>day": f"eq.{day}", "limit": "1"})
+        if not r.ok or r.json():
+            return False
+        w = requests.post(url, headers=headers, timeout=8,
+                          json={"info": {"probe": "stage", "name": name, "day": day}})
+        return bool(w.ok)
+    except Exception:
+        return False
 
 
 def _stage_diag(name: str) -> None:

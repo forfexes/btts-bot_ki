@@ -257,7 +257,7 @@ jobs:
       - run: python -m pytest -q test_card_expected_goals.py
       - run: python -m pytest -q test_apif_player_settlement.py
       - run: python -m pytest -q test_fplci_import.py
-      - run: python -m pytest -q test_key_audit_coverage.py test_perf_line_priced_basis.py test_roi_report_basis.py
+      - run: python -m pytest -q test_key_audit_coverage.py test_perf_line_priced_basis.py test_roi_report_basis.py test_daily_send_claim.py test_rapid_result_day.py
       - run: python -m pytest -q test_game_log_sync.py
       - run: python -m pytest -q test_builder_unmodelled_block.py
       - run: python -m pytest -q test_combo_leg_filters.py

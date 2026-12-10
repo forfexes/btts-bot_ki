@@ -224,6 +224,32 @@ def rotation_slot(now: Optional[datetime] = None) -> int:
     return now.date().toordinal() * 24 + now.hour
 
 
+def own_day_pairs(tips: List[Dict[str, Any]]) -> Dict[str, Set[Tuple[str, str]]]:
+    """{day: {(home, away)}} only for the tip's own match day (no adjacent days)."""
+    out: Dict[str, Set[Tuple[str, str]]] = {}
+    for t in tips:
+        legs = t.get("legs") or t.get("builder_legs")
+        items = [{**t, **l} for l in legs if isinstance(l, dict)] if isinstance(legs, list) and legs else [t]
+        for item in items:
+            pair, d = tip_pair(item), tip_day(item)
+            if pair and d:
+                out.setdefault(d, set()).add(pair)
+    return out
+
+
+def rapid_candidate_days(own: Dict[str, Set[Tuple[str, str]]], found: List[Dict[str, Any]],
+                         today, window: int = 3) -> List[str]:
+    """Recent real match days that still have a fixture without any result.
+
+    The single RapidAPI request per run must not be spent on an adjacent day
+    (D-1/D+1) on which the pending fixture was never played.
+    """
+    lo = (today - timedelta(days=window)).isoformat()
+    return sorted(d for d, pairs in own.items()
+                  if lo <= d < today.isoformat()
+                  and any(not select_rows(found, [(h, a, False)]) for h, a in pairs))
+
+
 def rotate_days(days: List[str], limit: int, ordinal: int) -> List[str]:
     """Deterministic rotating slice so unresolvable days cannot starve others."""
     days = sorted(set(days))
@@ -282,7 +308,9 @@ def run() -> Dict[str, int]:
         return stats
     today = datetime.now(timezone.utc).date().isoformat()
     try:
-        by_day = plan(pending_tips())
+        recent = pending_tips()
+        by_day = plan(recent)
+        own = own_day_pairs(recent)
         deep_by_day = plan(pending_tips(DEEP_DAYS, MAX_DAYS)) if DEEP_MAX_DAYS > 0 and DEEP_DAYS > MAX_DAYS else {}
     except QuotaThrottled as exc:
         print(f"WARN pending backfill uebersprungen (Supabase-Quota): {exc}")
@@ -300,7 +328,7 @@ def run() -> Dict[str, int]:
     stats["deep_days"] = deep_pick
     ht_budget = MAX_HT
     apif_budget = APIF_MAX_DAYS
-    rapid_budget = RAPID_MAX_DAYS
+    found_all: List[Dict[str, Any]] = []
     for day in sorted(by_day):
         if day >= today:
             continue
@@ -330,11 +358,7 @@ def run() -> Dict[str, int]:
             rest = unmatched([r for r, _ in hits], rest)
             time.sleep(0.5)
         stats.setdefault("unmatched", []).extend(f"{day} {h} vs {a}" for h, a, _ in rest[:6])
-        if rest and rapid_budget > 0 and day >= (datetime.now(timezone.utc).date() - timedelta(days=3)).isoformat():  # rate-limit window only; older tips remain PENDING
-            rapid_budget -= 1
-            extra = select_rows(rapid.fetch_day(day), rest)
-            stats["rapid"] = stats.get("rapid", 0) + len(extra)
-            hits = hits + extra
+        found_all.extend(r for r, _ in hits)
         save = []
         for row, need_ht in hits:
             row = dict(row)
@@ -354,6 +378,24 @@ def run() -> Dict[str, int]:
         stats["matched"] += len(save)
         stats["saved"] += fr.persist(save)
         time.sleep(0.3)
+    # Last resort, rate limited (free plan): only real match days; older tips remain PENDING.
+    today_date = datetime.now(timezone.utc).date()
+    candidates = rapid_candidate_days(own, found_all, today_date)
+    for day in rotate_days(candidates, RAPID_MAX_DAYS, rotation_slot()):
+        wanted = [(h, a, False) for h, a in sorted(own[day])]
+        rows = rapid.fetch_day(day)
+        extra = select_rows(rows, wanted)
+        stats["rapid"] = stats.get("rapid", 0) + len(extra)
+        stats["rapid_day"], stats["rapid_rows"] = day, len(rows)
+        save = []
+        for row, _ in extra:
+            row = dict(row)
+            if row.get("ht_home") is None or row.get("ht_away") is None:
+                row.pop("ht_home", None)
+                row.pop("ht_away", None)
+            save.append(row)
+        stats["matched"] += len(save)
+        stats["saved"] += fr.persist(save)
     print(f"Pending result backfill: {stats}")
     try:
         requests.post(f"{SB}/rest/v1/netrattler_card_diag", timeout=20,
