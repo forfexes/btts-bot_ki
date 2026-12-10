@@ -297,6 +297,40 @@ def espn_day(day: str) -> List[Dict[str, Any]]:
         return []
 
 
+def parse_stored(table: str, items: Any, day: str) -> List[Dict[str, Any]]:
+    """Finished matches already stored by our own collectors (both keep full-time games only)."""
+    out: List[Dict[str, Any]] = []
+    sap = table == "sapiai_match"
+    for m in items if isinstance(items, list) else []:
+        ev = m.get("fixture_id" if sap else "match_id")
+        hs = m.get("home_score" if sap else "home_goals")
+        aw = m.get("away_score" if sap else "away_goals")
+        if ev is None or hs is None or aw is None or not m.get("home_team") or not m.get("away_team"):
+            continue
+        out.append({"source": "sportapiai" if sap else "footballdata_io", "event_id": str(ev),
+                    "match_date": day, "home_team": m["home_team"], "away_team": m["away_team"],
+                    "home_score": int(hs), "away_score": int(aw),
+                    "ht_home": m.get("ht_home"), "ht_away": m.get("ht_away"),
+                    "league": m.get("league") or "", "country": "", "status": "finished"})
+    return out
+
+
+STORED_TABLES = ("sapiai_match", "fdio_match_stats")
+
+
+def stored_day(table: str, day: str) -> List[Dict[str, Any]]:
+    """DB read only (no provider quota). A failed read just leaves the tips pending."""
+    next_day = (datetime.fromisoformat(day).date() + timedelta(days=1)).isoformat()
+    cols = ("fixture_id,league,home_team,away_team,home_score,away_score" if table == "sapiai_match"
+            else "match_id,league,home_team,away_team,home_goals,away_goals,ht_home,ht_away")
+    try:
+        r = requests.get(f"{SB}/rest/v1/{table}", headers=H, timeout=30, params={
+            "select": cols, "and": f"(match_date.gte.{day},match_date.lt.{next_day})", "limit": "1000"})
+        return parse_stored(table, r.json() if r.ok else None, day)
+    except Exception:
+        return []
+
+
 def unmatched(rows, wanted):
     """Wanted (home, away, ht) pairs for which no row matched."""
     return [w for w in wanted if not select_rows(rows, [w])]
@@ -343,14 +377,20 @@ def run() -> Dict[str, int]:
         stats["days"] += 1
         hits = select_rows(rows, by_day[day])
         rest = unmatched(rows, by_day[day])
+        for table in STORED_TABLES:  # free: our own collected results, before any provider quota
+            if not rest:
+                break
+            extra = select_rows(stored_day(table, day), rest)
+            stats["stored"] = stats.get("stored", 0) + len(extra)
+            hits = hits + extra
+            rest = unmatched([r for r, _ in hits], rest)
         if rest and apif_budget > 0 and day >= (datetime.now(timezone.utc).date() - timedelta(days=APIF_LOOKBACK_DAYS)).isoformat():  # explicit account-plan lookback
             apif_budget -= 1
             alt = apif.fetch_day(day)
             extra = select_rows(alt, rest)
             stats["apif"] = stats.get("apif", 0) + len(extra)
             hits = hits + extra
-        found_rows = [r for r, _ in hits]
-        rest = unmatched(found_rows, rest)
+        rest = unmatched([r for r, _ in hits], rest)
         if rest and ESPN_FALLBACK:
             extra = select_rows(espn_day(day), rest)
             stats["espn"] = stats.get("espn", 0) + len(extra)

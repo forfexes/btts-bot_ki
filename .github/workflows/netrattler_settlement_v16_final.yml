@@ -29,6 +29,8 @@ on:
       - 'test_espn_ht_backfill.py'
       - 'test_confirmed_void_not_reopened.py'
       - 'test_settlement_adjacent_day_load.py'
+      - 'netrattler_pending_result_backfill.py'
+      - 'test_pending_stored_results.py'
 
   schedule:
     - cron: "20 13 * * *"
@@ -74,7 +76,7 @@ jobs:
           python -m py_compile test_netrattler_verified_backlog_replay.py
           python -m unittest -v test_netrattler_verified_backlog_replay
           python -m pytest -q test_netrattler_reviewed_players.py test_netrattler_data_gap_notice.py test_settle_prefers_observed.py test_netrattler_apif_settlement.py test_netrattler_confirmed_void.py test_netrattler_scorer_identity.py
-          python -m pytest -q test_settlement_final_tip_sync.py test_stale_pending_void.py test_stale_void.py test_void_reconcile.py test_settlement_changed_only.py test_builder_result_settlement.py test_settlement_club_prefix.py test_settlement_german_1x2_and_source_sync.py test_confirmed_void_not_reopened.py test_espn_ht_backfill.py test_settlement_adjacent_day.py test_settlement_adjacent_day_load.py test_card_only_results.py test_builder_synthetic_quote.py test_rapid_result_day.py
+          python -m pytest -q test_settlement_final_tip_sync.py test_stale_pending_void.py test_stale_void.py test_void_reconcile.py test_settlement_changed_only.py test_builder_result_settlement.py test_settlement_club_prefix.py test_settlement_german_1x2_and_source_sync.py test_confirmed_void_not_reopened.py test_espn_ht_backfill.py test_settlement_adjacent_day.py test_settlement_adjacent_day_load.py test_card_only_results.py test_builder_synthetic_quote.py test_rapid_result_day.py test_pending_stored_results.py
           python -m unittest -v test_pending_result_backfill.py
       - name: Pending tips result backfill (published singles and builder legs)
         timeout-minutes: 15
