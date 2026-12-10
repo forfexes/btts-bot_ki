@@ -61,6 +61,10 @@ def norm_team(name: Any) -> str:
 _VERIFIED_TEAM_ALIASES = {
     "wolverhampton": "wolverhampton wanderers",
     "wolves": "wolverhampton wanderers",
+    # ESPN's short form "Hapoel Be'er" (stored rows of 2026-10/11, same fixtures as FotMob).
+    "hapoel be er": "hapoel beer sheva",
+    "hapoel be er sheva": "hapoel beer sheva",
+    "hapoel beer": "hapoel beer sheva",
 }
 
 

@@ -62,6 +62,10 @@ NATIONAL_TEAMS = {
 
 CLUB_ALIASES: Dict[str, str] = {
     "ssc napoli": "napoli",
+    # ESPN writes "Hapoel Be'er" for Hapoel Beer Sheva.
+    "hapoel be er": "hapoel beer sheva",
+    "hapoel be er sheva": "hapoel beer sheva",
+    "hapoel beer": "hapoel beer sheva",
     "new england revolution ii": "new england revolution 2",
     "new england rev ii": "new england revolution 2",
     "new england ii": "new england revolution 2",
