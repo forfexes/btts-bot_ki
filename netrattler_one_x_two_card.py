@@ -171,20 +171,21 @@ def _rows(im, y, title, rows, *, bottom=1190):
 
 SOFT_OR_WHITE = MUTED
 
-def _team_form(im, home, away, forms):
-    _box(im, (58, 840, 1064, 953), BLUE)
-    _text(im, (88, 863), "FORM · BIS ZU 5 BELEGTE SPIELE", 22, CYAN, anchor="lm")
-    _text(im, (1035, 863), "S SIEG · U REMIS · N NIEDERLAGE", 16, MUTED, anchor="rm")
+def _team_form(im, home, away, forms, *, top=840):
+    _box(im, (58, top, 1064, top + 113), BLUE)
+    title = "FORM · BIS ZU 5 BELEGTE SPIELE" if top == 840 else "FORM · LETZTE BELEGTE SPIELE"
+    _text(im, (88, top + 23), title, 22, CYAN, anchor="lm")
+    _text(im, (1035, top + 23), "S SIEG · U REMIS · N NIEDERLAGE", 16, MUTED, anchor="rm")
     for left, team, letters in zip((88, 591), (home, away), forms):
-        _text(im, (left, 893), team, 18, MUTED, anchor="lm", width=423)
+        _text(im, (left, top + 53), team, 18, MUTED, anchor="lm", width=423)
         if not isinstance(letters, str) or not 1 <= len(letters) <= 5 or set(letters) - set("SUN"):
-            _text(im, (left, 926), "KEINE FORM BELEGT", 18, MUTED, anchor="lm")
+            _text(im, (left, top + 86), "KEINE FORM BELEGT", 18, MUTED, anchor="lm")
             continue
         for i, letter in enumerate(letters):
             x = left + 25 + i * 53
             color = {"S": GREEN, "U": GOLD, "N": RED}[letter]
-            _text(im, (x, 926), letter, 27, color)
-        _text(im, (left + 285, 926), f"{len(letters)}/5", 16, MUTED, anchor="lm")
+            _text(im, (x, top + 86), letter, 27, color)
+        _text(im, (left + 285, top + 86), f"{len(letters)}/5", 16, MUTED, anchor="lm")
 
 
 def render(spec, home, away, first, second):
@@ -223,6 +224,8 @@ def render_btts(spec, home, away, first, second):
         ev = (prob / 100.0 * spec["odds"] - 1.0) * 100.0
         evidence.append(("Modell · Wahrscheinlichkeit / EV", f"{prob:.0f} %   /   {ev:+.1f} %"))
     _rows(im, 735, "QUOTE UND MODELL", evidence)
+    if "team_form" in spec:
+        _team_form(im, home, away, spec["team_form"], top=940)
     result = spec.get("result") or "OFFEN"
     if spec.get("final_score"):
         result = f"{result} · {spec['final_score']}"
@@ -248,6 +251,8 @@ def render_regular_market(market, spec, home, away, first, second):
         ev = (prob / 100.0 * spec["odds"] - 1.0) * 100.0
         evidence.append(("Modell · Wahrscheinlichkeit / EV", f"{prob:.0f} %   /   {ev:+.1f} %"))
     _rows(im, 735, "QUOTE UND MODELL", evidence)
+    if "team_form" in spec:
+        _team_form(im, home, away, spec["team_form"], top=940)
     result = spec.get("result") or "OFFEN"
     if spec.get("final_score"):
         result = f"{result} · {spec['final_score']}"

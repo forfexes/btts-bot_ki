@@ -79,3 +79,100 @@ def test_unavailable_is_not_padded_and_historical_layout_is_not_upgraded(monkeyp
                            "2026-11-25", crest_provider=_crest_bytes, result=result)
         words = [call.args[2] for call in labels.call_args_list]
         assert words.count("KEINE FORM BELEGT") == expected
+
+
+def _new_market_case(market):
+    # Actual receipt spellings; all dates/score input below are offline test fixtures.
+    home, away = {"btts": ("Hapoel Beer Sheva", "Juventus"),
+                  "over25": ("Freiburg", "Panathinaikos")}[market]
+    tip = {**_sample(), "match": f"{home} vs {away}", "tip": "YES", "selection": "YES",
+           "market": market, "_source": "pinnacle", "tip_eligible": True,
+           "commence_time": "2099-12-10T10:00:00Z"}
+    rows = [match("2099-12-07", 3, 0, home, "QA OTHER"),
+            match("2099-12-08", 0, 0, "SC Freiburg" if home == "Freiburg" else home, "QA OTHER"),
+            match("2099-12-08", 4, 1, "QA OTHER", away),
+            match("2099-12-10", 8, 1, home, away)]
+    response = Mock(ok=True)
+    response.json.return_value = rows
+    return tip, away, response
+
+
+def _assert_new_form_panel(boxes, labels, payload):
+    assert gate.verified_regular_payload(payload)
+    words = [str(call.args[2]) for call in labels.call_args_list]
+    assert "FORM · LETZTE BELEGTE SPIELE" in words
+    assert {"2/5", "1/5", "S", "U", "N", "QUOTE UND MODELL", "@prophunter"} <= set(words)
+    model_y = next(c.args[1][1] for c in labels.call_args_list if c.args[2] == "QUOTE UND MODELL")
+    form_y = next(c.args[1][1] for c in labels.call_args_list if c.args[2] == "FORM · LETZTE BELEGTE SPIELE")
+    panels = [c.args[1] for c in boxes.call_args_list]
+    model, new_form = (next(r for r in panels if r[1] < y < r[3]) for y in (model_y, form_y))
+    assert model[3] < new_form[1] < new_form[3] < 1180
+
+
+def test_btts_and_over25_strict_cards_persist_proven_form_not_same_day(monkeypatch):
+    monkeypatch.setenv("NETRATTLER_BLOCK_OVERPAINTED_MASTERS", "1")
+    for market in ("btts", "over25"):
+        tip, away, response = _new_market_case(market)
+        sink = Mock()
+        sink._send_photo.return_value = 42
+        crest = lambda name: _crest_bytes("QA AWAY" if name == away else "QA HOME")
+        sink.render_card.side_effect = lambda entries, day: adapter.render(entries, day, crest_provider=crest)
+        with patch.object(cards, "_sb", return_value=("https://unit.test/rest/v1/netrattler_match_cards", {})), \
+             patch.object(cards.requests, "get", return_value=response) as get, \
+             patch.object(layout, "_box", wraps=layout._box) as boxes, \
+             patch.object(layout, "_text", wraps=layout._text) as labels:
+            assert gate.send_regular(sink, "OFFLINE", "OFFLINE", market, tip, "2099-12-10") == 42
+            _assert_new_form_panel(boxes, labels, sink._send_photo.call_args.args[3])
+            assert get.call_count == 1
+            if market == "over25":
+                assert 'home_team.eq."SC Freiburg"' in get.call_args.kwargs["params"]["or"]
+                assert 'away_team.eq."Freiburg"' in get.call_args.kwargs["params"]["or"]
+            row = sink.save_card.call_args.args[2][0][1]
+            assert row["card_template_version"] == stadium.regular_card_version(market)
+            assert row[form.HOME_FORM] == "SU" and row[form.AWAY_FORM] == "N"
+            labels.reset_mock()
+            result = {"marks": {"0":"won"}, "ft":"3-1"}
+            adapter.render([(market,row)], "2099-12-10", crest_provider=crest, result=result)
+            assert "FORM · LETZTE BELEGTE SPIELE" in [c.args[2] for c in labels.call_args_list]
+            assert get.call_count == 1  # settlement doesn't refresh the original form
+            labels.reset_mock()
+            legacy = {**row, "card_template_version":stadium.LEGACY_FORMLESS[market]}
+            assert stadium.can_edit_regular_layout(market, legacy["card_template_version"])
+            adapter.render([(market,legacy)], "2099-12-10", crest_provider=crest, result=result)
+            assert not any("FORM" in c.args[2] for c in labels.call_args_list)
+
+
+def test_btts_and_over25_stats_cards_use_same_snapshot_before_render(monkeypatch):
+    monkeypatch.setenv("NETRATTLER_BLOCK_OVERPAINTED_MASTERS", "1")
+    monkeypatch.setenv("NETRATTLER_ORIGINAL_ONLY", "1")
+    monkeypatch.setenv("STATS_MATCH_CARDS_SEND_DELAY_SEC", "0")
+    monkeypatch.setenv("CREST_PREFETCH_BUDGET_SEC", "0")
+    monkeypatch.setenv("SUPABASE_URL", "")
+    for market in ("btts", "over25"):
+        tip, away, response = _new_market_case(market)
+        crest = lambda name: _crest_bytes("QA AWAY" if name == away else "QA HOME")
+        with patch.object(cards, "_sb", return_value=("https://unit.test/rest/v1/netrattler_match_cards", {})), \
+             patch.object(cards.requests, "get", return_value=response) as get, \
+             patch.object(cards, "_crest_cache_load"), patch.object(cards, "_crest_cache_save"), \
+             patch.object(cards, "_existing_card_signatures", return_value=set()), \
+             patch.object(cards, "_badge_bytes", side_effect=crest), \
+             patch.object(cards, "_prime_exact_crest_cache"), \
+             patch.object(cards, "_send_photo", return_value=43) as send, \
+             patch.object(cards, "save_card") as save, \
+             patch.object(layout, "_box", wraps=layout._box) as boxes, \
+             patch.object(layout, "_text", wraps=layout._text) as labels:
+            assert cards.send_cards({market:[tip]}, "2099-12-10", "OFFLINE", "OFFLINE") == 1
+            assert get.call_count == 1
+            row = save.call_args.args[2][0][1]
+            assert row[form.HOME_FORM] == "SU" and row[form.AWAY_FORM] == "N"
+            _assert_new_form_panel(boxes, labels, send.call_args.args[3])
+
+
+def test_explicit_freiburg_alias_is_deduplicated_and_excludes_reserves():
+    rows = [match("2026-12-05", 1, 1, "SC Freiburg", "TSG Hoffenheim"),
+            match("2026-12-05", 1, 1, "Freiburg", "TSG Hoffenheim"),
+            match("2026-11-29", 2, 2, "RB Leipzig", "SC Freiburg"),
+            match("2026-12-08", 2, 0, "SC Freiburg II", "OTHER"),
+            match("2026-12-07", 2, 0, "Freiburg U21", "OTHER")]
+    assert form.snapshot(rows, "Freiburg", date(2026, 12, 10)) == "UU"
+    assert form.snapshot(rows, "SC Freiburg", date(2026, 12, 10)) == "UU"
