@@ -63,7 +63,7 @@ class FreeQuotaTests(unittest.TestCase):
                 Q.require_free_headroom(conn, R._parse_dsn)
             conn.assert_not_called()
 
-    def test_v4_misrouted_into_free_is_blocked_and_pooler_checked(self):
+    def test_v4_writes_are_blocked_and_pooler_identity_is_checked(self):
         with self.assertRaises(Q.CapacityBlocked):
             R.check_target_write("v4", self.env["V2_DATABASE_URL"])
         ref = self.refs["v4"]
@@ -71,12 +71,12 @@ class FreeQuotaTests(unittest.TestCase):
         with self.assertRaises(Q.CapacityBlocked):
             Q.verify_target("v4", dsn(ref, user="postgres." + self.refs["v2"]), R._parse_dsn)
         with patch.object(R, "require_free_headroom") as quota:
-            R.check_target_write("v4", self.env["V4_DATABASE_URL"])
+            with self.assertRaisesRegex(Q.CapacityBlocked, "unsupported archive destination"):
+                R.check_target_write("v4", self.env["V4_DATABASE_URL"])
             quota.assert_not_called()
 
     def test_v4_never_falls_back_into_free(self):
-        self.assertEqual(R.archive_candidates("v4", self.env),
-                         [("v4", self.env["V4_DATABASE_URL"])])
+        self.assertEqual(R.archive_candidates("v4", self.env), [])
         self.assertEqual(R.archive_candidates("v4", {**self.env, "V4_DATABASE_URL": ""}), [])
 
     def test_copy_aggregate_guard_runs_before_destination_or_source_access(self):

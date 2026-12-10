@@ -91,11 +91,6 @@ if os.environ.get("TARGET", "v2") == "v3" and os.environ.get("V3_DATABASE_URL", 
     os.environ["V2_REGION"] = os.environ.get("V3_REGION", os.environ.get("V2_REGION", "eu-west-2"))
 
 
-if os.environ.get("TARGET", "v2") == "v4" and os.environ.get("V4_DATABASE_URL", "").startswith("postgres"):
-    DST_DSN = os.environ["V4_DATABASE_URL"]
-    os.environ["V2_REGION"] = os.environ.get("V4_REGION", os.environ.get("V2_REGION", "eu-west-2"))
-
-
 def _parse_dsn(dsn):
     """Manual parse (passwords may contain [ ] @ etc.). Returns (user, password, host, port, db) or None."""
     import re
@@ -150,15 +145,18 @@ def _probe_connect(target, dsn):
 
 
 def check_target_write(target, dsn, rows=()):
+    if target not in FREE_TARGETS:
+        raise CapacityBlocked("unsupported archive destination")
     verify_target(target, dsn, _parse_dsn)
-    if target in FREE_TARGETS:
-        require_free_headroom(_probe_connect, _parse_dsn, rows=rows)
+    require_free_headroom(_probe_connect, _parse_dsn, rows=rows)
 
 
 def archive_candidates(target=None, env=None):
     """Only the requested destination; never spill into another project on error."""
     env = os.environ if env is None else env
     target = (target or env.get("TARGET", "v2")).lower()
+    if target not in FREE_TARGETS:
+        return []
     names = [target]
     out = []
     for n in names:
@@ -178,7 +176,7 @@ def pick_archive(sizes_mb, max_mb):
     if not sizes_mb:
         return None
     name, size = sizes_mb[0]
-    return name if size is not None and size < max_mb else None
+    return name if name in FREE_TARGETS and size is not None and size < max_mb else None
 
 
 def max_archive_bytes():
@@ -302,12 +300,14 @@ def rotate():
 def main():
     if MODE not in SAFE_MODES:
         raise ValueError("unsupported copy-only mode")
+    target = os.environ.get("TARGET", "v2").lower()
+    if target not in FREE_TARGETS:
+        raise CapacityBlocked("unsupported archive destination")
     print("secrets present: src_url=%s src_key=%s v2_dsn=%s" % (bool(SRC_URL), bool(SRC_KEY), bool(DST_DSN)))
     if not (SRC_URL and SRC_KEY and (DST_DSN or MODE == "rotate")):
         print("MISSING SECRET(S) - stop"); sys.exit(1)
     if MODE == "rotate":
         rotate(); return
-    target = os.environ.get("TARGET", "v2").lower()
     if MODE == "schema" and target in FREE_TARGETS:
         raise CapacityBlocked("Free quota: schema changes are blocked for V2/V3")
     if MODE in {"copy", "schema"}:
