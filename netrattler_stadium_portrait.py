@@ -20,9 +20,12 @@ VERSION = "master-background-20261127"
 PREVIOUS_COMPACT = {"1x2": "compact-1x2-20261205", "btts": "compact-btts-20261206"}
 STAMPED_1X2 = "compact-1x2-20261207"
 ONE_X_TWO_VERSION = "compact-1x2-20261209-form"
-BTTS_VERSION = "compact-btts-20261207"
-COMPACT_EXTRA = {"over25": "compact-over25-20261206", "btts_ht": "compact-btts-ht-20261206",
+LEGACY_FORMLESS = {"btts": "compact-btts-20261207", "over25": "compact-over25-20261206"}
+FORM_BEFORE_H2H = {"btts": "compact-btts-20261210-form", "over25": "compact-over25-20261210-form"}
+BTTS_VERSION = "compact-btts-20261210-form-h2h"
+COMPACT_EXTRA = {"over25": "compact-over25-20261210-form-h2h", "btts_ht": "compact-btts-ht-20261206",
                  "over15_ht": "compact-over15-ht-20261206", "var": "compact-var-20261206"}
+TEAM_FORM_MARKETS = frozenset({"1x2", "btts", "over25"})
 REGULAR = frozenset({"btts", "over25", "btts_ht", "over15_ht", "1x2", "var"})
 TITLES = {"btts":"BTTS", "over25":"OVER 2.5", "btts_ht":"BTTS · 1. HALBZEIT",
           "over15_ht":"OVER 1.5 · 1. HALBZEIT", "1x2":"1X2", "var":"VAR"}
@@ -154,6 +157,8 @@ def can_edit_regular_layout(market, version):
     return market in REGULAR and (
         version == regular_card_version(market) or
         version == VERSION or
+        (market in FORM_BEFORE_H2H and version == FORM_BEFORE_H2H[market]) or
+        (market in LEGACY_FORMLESS and version == LEGACY_FORMLESS[market]) or
         (market == "1x2" and version == STAMPED_1X2) or
         (market in PREVIOUS_COMPACT and version == PREVIOUS_COMPACT[market])
     )
@@ -186,6 +191,13 @@ def render_regular(market, selection, tip, home, away, first, second, price, res
                 league=str(tip.get("league") or "").strip() or None,
                 kickoff=kick or None, result=state, stats=[],
                 regular_presentation=(market in {"btts", "over25", "btts_ht", "over15_ht"}))
+    if market in LEGACY_FORMLESS:
+        stamp = tip.get("card_template_version")
+        if stamp in (FORM_BEFORE_H2H[market], regular_card_version(market)):
+            from netrattler_card_team_form import HOME_FORM, AWAY_FORM, h2h_panel
+            spec["team_form"] = (tip.get(HOME_FORM), tip.get(AWAY_FORM))
+            if stamp == regular_card_version(market):
+                spec["direct_h2h"] = h2h_panel(tip)
     if market == "btts" and not (result is not None and tip.get("card_template_version") == VERSION):
         from netrattler_one_x_two_card import render_btts
         spec["bookmaker"] = _observed_bookmaker(tip, price)

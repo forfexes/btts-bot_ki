@@ -97,8 +97,11 @@ def send_regular(cards,token,chat,market,tip,target_date,log=print):
         row["card_template_version"]=regular_card_version(market)
         if market == "1x2":
             from netrattler_reviewed_h2h import attach
+            row = attach(row)
+        from netrattler_stadium_portrait import TEAM_FORM_MARKETS
+        if market in TEAM_FORM_MARKETS:
             from netrattler_card_team_form import attach as attach_form
-            row = attach_form(attach(row))
+            row = attach_form(row, with_h2h=market in {"btts", "over25"})
         entries=[(market,row)]
         payload=cards.render_card(entries,target_date)
         if not verified_regular_payload(payload):
