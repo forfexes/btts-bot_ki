@@ -43,7 +43,36 @@ _OFFICIAL_CRESTS = {
     "baladiyyat el mahalla": (
         "https://tantaclub.net/wp-content/uploads/api-football/logos/team_18036_0ebad038.png",
         "3ff25031ff109808cc1659e5b923e38f1209894b889cc4c80781f543359eac16"),
+    # The PSL match centre names this exact crest for Cape Town City–Highbury.
+    "highbury gqeberha": (
+        "https://imageorigin.supersport.com/psl/clublogos/Highbury.png",
+        "8fca3c3d4c1e449148ea665ce073fd25fd5f470cd632017e652844cd82e520c7"),
+    "free agents pretoria": (
+        "https://www.freeagentsfc.co.za/images/968/14140932/logo2.png",
+        "16aa28b2fb8102b483a19f5020e577e292932dce398a9f4d551f4e194310313f"),
+    "soweto super united": (
+        "https://sowetosuperunitedfc.com/favicon/android-chrome-512x512.png",
+        "b01984918e16141726a2f8d827a62baf12bc0eefb709dad542b1676ecf5f964f"),
 }
+
+
+PINNED_CREST_HOSTS = frozenset(("tantaclub.net", "www.freeagentsfc.co.za", "sowetosuperunitedfc.com",
+                                "imageorigin.supersport.com"))
+
+
+# Official club pages: https://www.freeagentsfc.co.za/ and https://sowetosuperunitedfc.com/.
+# The short feed label "Free Agents" alone is not a safe club identity.
+def fixture_crest_lookup(team, opponent, league):
+    if (identity(team) == "free agents"
+            and identity(opponent) == "soweto super united"
+            and identity(league) == "south africa 2nd division"):
+        return "Free Agents FC Pretoria"
+    # https://psl.co.za/club/Highbury?league=national-first-division
+    if (identity(team) == "highbury"
+            and identity(opponent) == "cape town city"
+            and identity(league) == "south africa 1st division"):
+        return "Highbury FC Gqeberha"
+    return team
 
 
 def exact_official_crest(team):
@@ -77,7 +106,7 @@ def named_crest_url_matches_club(team, url):
     address = urlparse(url)
     path = unquote(address.path or "")
     basename = path.rsplit("/", 1)[-1]
-    if address.hostname == "tantaclub.net":
+    if address.hostname in PINNED_CREST_HOSTS:
         return exact_official_crest(team)[0] == url
     if address.hostname == "assets.football-logos.cc" and "/logos/" in path:
         candidate = basename.split(".")[0].replace("-", " ")

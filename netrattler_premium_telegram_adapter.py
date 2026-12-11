@@ -197,16 +197,17 @@ def render(entries, target_date, *, crest_provider, result=None):
         price, _book = _book_price(tip)
         if price != _price(tip, market):
             raise ValueError("Conflicting source quote")
-        from netrattler_crest_identity import same_club
+        from netrattler_crest_identity import fixture_crest_lookup, same_club
         if same_club(home, away):
             raise ValueError("Duplicate club identity in verified fixture")
-        def verified_team_crest(team):
-            raw = crest_provider(team)
+        def verified_team_crest(team, opponent):
+            lookup = fixture_crest_lookup(team, opponent, tip.get("league"))
+            raw = crest_provider(lookup)
             if not raw:
                 raise ValueError(f"Real team crest missing: {' '.join(team.split())[:64]} (no placeholders allowed)")
             return _crest(raw)
 
-        first, second = verified_team_crest(home), verified_team_crest(away)
+        first, second = verified_team_crest(home, away), verified_team_crest(away, home)
         # Compare visible emblems, not file names or provider URLs. A provider
         # may return the same club image for both different fixture teams.
         def fingerprint(crest):
