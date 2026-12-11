@@ -138,6 +138,9 @@ def main():
     total = len(rows)
     rows = operational_rows(rows)
     print(f"{total} Spiele gelesen; {total-len(rows)} historische/undatierte Zeilen nicht nach Supabase geschrieben; Stichtag {season_cutoff()}")
+    from netrattler_pumas_history import dedupe_pumas_history
+    rows, pumas_duplicates, pumas_conflicts = dedupe_pumas_history(rows)
+    print(f"Liga MX UNAM: {pumas_duplicates} redundante Eingabezeilen, {pumas_conflicts} Konfliktgruppen ohne Upload")
     hdr = {"apikey": KEY, "Authorization": f"Bearer {KEY}", "Content-Type": "application/json",
            "Prefer": "resolution=merge-duplicates,return=minimal"}
     ok = 0

@@ -2568,13 +2568,15 @@ def _load_history_from_supabase(log=print, since="2015-01-01"):
     try:
         while off < 150000:
             r = requests.get(base, headers=hdr, timeout=25, params={
-                "select": "match_date,home_team,away_team,ft_home,ft_away", "match_date": f"gte.{since}",
+                "select": "division,match_date,home_team,away_team,ft_home,ft_away,ht_home,ht_away",
+                "match_date": f"gte.{since}",
                 "order": "match_date.desc", "limit": "1000", "offset": str(off)})
             if not r.ok:
                 break
             chunk = r.json()
             out += [{"match_date": c["match_date"], "home_team": c["home_team"], "away_team": c["away_team"],
-                     "home_score": c["ft_home"], "away_score": c["ft_away"]} for c in chunk]
+                     "home_score": c["ft_home"], "away_score": c["ft_away"],
+                     "division": c.get("division"), "ht_home": c.get("ht_home"), "ht_away": c.get("ht_away")} for c in chunk]
             if len(chunk) < 1000:
                 break
             off += 1000
@@ -2604,7 +2606,8 @@ def _load_github_matches(log=print):
             for row in csv.DictReader(fh):
                 try:
                     out.append({"match_date": row["MatchDate"], "home_team": row["HomeTeam"],
-                                "away_team": row["AwayTeam"], "home_score": int(float(row["FTHome"])),
+                                "away_team": row["AwayTeam"], "division": row.get("Division"),
+                                "home_score": int(float(row["FTHome"])),
                                 "away_score": int(float(row["FTAway"]))})
                 except Exception:
                     continue
@@ -2617,6 +2620,8 @@ def _load_github_matches(log=print):
 
 def attach_history_context(tips_by_market, log=print):
     """Real recent form / goals / BTTS-rate / H2H from stored match results (display-only)."""
+    from netrattler_pumas_history import dedupe_pumas_history, pumas_identity
+
     if os.getenv("ENABLE_CARD_HISTORY", "true").lower() not in ("1", "true", "yes", "on"):
         return 0
     try:
@@ -2631,10 +2636,13 @@ def attach_history_context(tips_by_market, log=print):
         # Recent seasons and extra leagues (football-data sync) are only in Supabase.
         seen = {(str(r.get("match_date"))[:10], _norm(r.get("home_team")), _norm(r.get("away_team"))) for r in gh_rows}
         recent = _load_history_from_supabase(log, since=os.getenv("CARD_HISTORY_SUPABASE_SINCE", "2024-07-01"))
-        add = [r for r in recent if (str(r.get("match_date"))[:10], _norm(r.get("home_team")), _norm(r.get("away_team"))) not in seen]
+        add = [r for r in recent if pumas_identity(r) is not None or
+               (str(r.get("match_date"))[:10], _norm(r.get("home_team")), _norm(r.get("away_team"))) not in seen]
         STATS["history_supabase_added"] = len(add)
         gh_rows = gh_rows + add
-    rows = list(rows) + gh_rows
+    rows, duplicate_rows, conflicts = dedupe_pumas_history(list(rows) + gh_rows)
+    STATS["history_pumas_duplicate_rows"] = duplicate_rows
+    STATS["history_pumas_result_conflicts"] = conflicts
     STATS["history_rows"] = len(rows)
     by_team = defaultdict(list)
     for r in rows:
