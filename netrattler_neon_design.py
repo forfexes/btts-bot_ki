@@ -249,6 +249,106 @@ _HISTORY_COLUMN = {
 }
 
 
+_APIF_TACKLE_LEAGUE_IDS = {"Premier League": 39, "La Liga": 140}
+
+
+def _stored_api_tackle_fallback(requests, url, headers, player_filter, player, team,
+                                match_date, rows):
+    """Read measured tackles for exact source/canonical fixture matches, without writes."""
+    supported = [r for r in rows if isinstance(r, dict)
+                 and r.get("tackles") is None and not isinstance(r.get("minutes"), bool)
+                 and (_number(r.get("minutes")) or 0) > 0
+                 and r.get("league") in _APIF_TACKLE_LEAGUE_IDS
+                 and team in (r.get("home_team"), r.get("away_team"))
+                 and r.get("home_team") and r.get("away_team")
+                 and r["home_team"] != r["away_team"]]
+    if not supported:
+        return {}
+
+    def get(params, cap):
+        response = requests.get(url + "/rest/v1/apif_player_match", headers=headers,
+                                params={**params, "limit": str(cap)}, timeout=5)
+        if not response.ok:
+            return []
+        result = response.json()
+        if not isinstance(result, list) or len(result) >= cap:
+            return []
+        return result
+
+    def integer(value, minimum=1):
+        if isinstance(value, bool):
+            return None
+        v = _number(value)
+        return int(v) if v is not None and v.is_integer() and v >= minimum else None
+
+    def iso_day(value):
+        try:
+            return isinstance(value, str) and datetime.fromisoformat(value).date().isoformat() == value
+        except ValueError:
+            return False
+
+    days = sorted({r["match_date"] for r in supported
+                   if iso_day(r.get("match_date")) and r["match_date"] < match_date
+                   and r.get("event_id")})
+    if not days:
+        return {}
+    ids = sorted({_APIF_TACKLE_LEAGUE_IDS[r["league"]] for r in supported})
+    candidates = get({
+        "select": "fixture_id,player_id,player_name,team,match_date,league_id,minutes,tackles",
+        "player_name": player_filter, "team": "eq." + team,
+        "match_date": "in.(" + ",".join(days) + ")",
+        "league_id": "in.(" + ",".join(map(str, ids)) + ")",
+        "order": "match_date.desc,fixture_id.desc,player_id.asc",
+    }, 80)
+    player_ids = {integer(r.get("player_id")) for r in candidates if isinstance(r, dict)}
+    if len(player_ids) != 1 or None in player_ids:
+        return {}
+    fixtures = sorted({i for row in candidates if isinstance(row, dict)
+                       and (i := integer(row.get("fixture_id"))) is not None})
+    if not fixtures or len(fixtures) > 20:
+        return {}
+    teams = {}
+    for row in get({
+        "select": "fixture_id,team,match_date,league_id",
+        "fixture_id": "in.(" + ",".join(map(str, fixtures)) + ")",
+        "order": "fixture_id.asc,player_id.asc",
+    }, 1000):
+        if not isinstance(row, dict):
+            return {}
+        fid = integer(row.get("fixture_id"))
+        if fid is None or not row.get("team"):
+            return {}
+        teams.setdefault(fid, set()).add(
+            (row.get("match_date"), integer(row.get("league_id")), row["team"]))
+    counts = {}
+    for row in rows:
+        if isinstance(row, dict):
+            day = row.get("match_date")
+            counts[day] = counts.get(day, 0) + 1
+
+    out = {}
+    for row in supported:
+        day = row.get("match_date")
+        if day not in days or counts.get(day) != 1:
+            continue
+        lid = _APIF_TACKLE_LEAGUE_IDS[row["league"]]
+        expected = {(day, lid, row["home_team"]), (day, lid, row["away_team"])}
+        matched = [p for p in candidates if isinstance(p, dict)
+                   and p.get("match_date") == day and integer(p.get("league_id")) == lid
+                   and p.get("team") == team
+                   and str(p.get("player_name") or "").lower() == player.lower()
+                   and teams.get(integer(p.get("fixture_id"))) == expected]
+        if len(matched) != 1:
+            continue
+        p = matched[0]
+        value = integer(p.get("tackles"), minimum=0)
+        if (integer(p.get("player_id")) is not None
+                and not isinstance(p.get("minutes"), bool)
+                and (_number(p.get("minutes")) or 0) > 0 and value is not None):
+            out[(day, str(row.get("event_id") or ""))] = value
+    return out
+
+
 @lru_cache(maxsize=256)
 def _observed_game_log(player, team, category, match_date):
     """Read-only, exact player+team L15; never widen to fuzzy/other-team rows.
@@ -266,12 +366,14 @@ def _observed_game_log(player, team, category, match_date):
     try:
         import requests
         from netrattler_visual_gate import _literal_player_name_filter
+        headers = {"apikey": key, "Authorization": "Bearer " + key}
+        player_filter = _literal_player_name_filter(player)
         response = requests.get(
             url + "/rest/v1/player_game_log",
-            headers={"apikey": key, "Authorization": "Bearer " + key},
+            headers=headers,
             params={
-                "select": "player_name,team,match_date,event_id,minutes," + column,
-                "player_name": _literal_player_name_filter(player),
+                "select": "player_name,team,match_date,event_id,minutes,league,home_team,away_team," + column,
+                "player_name": player_filter,
                 "team": "eq." + team,
                 "match_date": "lt." + str(match_date)[:10],
                 "order": "match_date.desc,event_id.desc",
@@ -288,6 +390,14 @@ def _observed_game_log(player, team, category, match_date):
         spellings = {r.get("player_name") for r in rows if isinstance(r, dict)}
         if len(spellings) != 1:
             return ()
+        fallback = {}
+        if column == "tackles":
+            try:
+                fallback = _stored_api_tackle_fallback(
+                    requests, url, headers, player_filter, player, team, str(match_date)[:10], rows)
+            except Exception:
+                # Baseline observations remain usable if the optional read fails.
+                pass
         result, seen = [], set()
         for row in rows:
             if not isinstance(row, dict):
@@ -304,6 +414,8 @@ def _observed_game_log(player, team, category, match_date):
             if minutes is not None and minutes <= 0:
                 continue  # Did not play: not one of the last games played.
             n = _number(row.get(column))
+            if n is None and row.get(column) is None:
+                n = fallback.get(event_key)
             if n is None or n < 0:
                 break  # Do not skip a played fixture with an unknown statistic.
             result.append(n)
