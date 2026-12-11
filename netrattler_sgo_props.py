@@ -73,22 +73,24 @@ def parse_event(ev: Dict[str, Any], league_label: str, *, observed_at=None) -> L
             if line is None or line < 1:
                 continue
             key = (pid, cat, line)
-            if key not in best or dec > best[key]["odds"]:
-                evidence={}
-                # eventID and odds-map key are actual provider identities.
-                # A timestamp is the observation of a successful live HTTP
-                # response, not a fabricated historical bookmaker update.
-                event_id=ev.get("eventID")
-                home_id=(teams.get("home") or {}).get("teamID")
-                away_id=(teams.get("away") or {}).get("teamID")
-                if (event_id and oid and book and pid and home_id and away_id and team_id
-                        and team and observed_at and bd.get("available") is True):
-                    evidence={"fixture_id":str(event_id),"fixture_provider":"sportsgameodds",
-                              "home_id":str(home_id),"away_id":str(away_id),"player_id":str(pid),
-                              "player_team_id":str(team_id),
-                              "quote_id":str(event_id)+":"+str(oid)+":"+str(book),
-                              "quote_observed_at":observed_at,"quote_observed":True,
-                              "odds_observed":True,"price_estimated":False,"bookmaker":f"sgo_{book}"}
+            evidence={}
+            # eventID and odds-map key are actual provider identities.
+            # A timestamp is the observation of a successful live HTTP
+            # response, not a fabricated historical bookmaker update.
+            event_id=ev.get("eventID")
+            home_id=(teams.get("home") or {}).get("teamID")
+            away_id=(teams.get("away") or {}).get("teamID")
+            if (event_id and oid and book and pid and home_id and away_id and team_id
+                    and team and observed_at and bd.get("available") is True):
+                evidence={"fixture_id":str(event_id),"fixture_provider":"sportsgameodds",
+                          "home_id":str(home_id),"away_id":str(away_id),"player_id":str(pid),
+                          "player_team_id":str(team_id),
+                          "quote_id":str(event_id)+":"+str(oid)+":"+str(book),
+                          "quote_observed_at":observed_at,"quote_observed":True,
+                          "odds_observed":True,"price_estimated":False,"bookmaker":f"sgo_{book}"}
+            # Keep a source-verifiable quote ahead of a display-only price.
+            previous = best.get(key)
+            if previous is None or (bool(evidence), dec) > (previous.get("quote_observed") is True, previous["odds"]):
                 best[key] = {**evidence,"player": name, "team": team, "match": match, "league": league_label, "category": cat,
                              "line": line, "odds": dec, "source": f"sgo_{book}", "kickoff": kickoff,
                              "market": f"{stat} {'1+' if bt == 'yn' else 'Over ' + str(bd.get('overUnder'))}"}
