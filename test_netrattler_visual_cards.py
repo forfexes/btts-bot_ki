@@ -202,7 +202,7 @@ def test_observed_l15_game_log_exact_and_no_fabricated_stats(monkeypatch):
     from types import SimpleNamespace
     nd._observed_game_log.cache_clear()
     rows = [
-        {"player_name":"Verified Player","team":"Club X","match_date":f"2026-10-{30-i:02d}",
+        {"player_name":"VERIFIED PLAYER","team":"Club X","match_date":f"2026-10-{30-i:02d}",
          "event_id":str(i),"minutes":90,"shots":2} for i in range(15)
     ]
     response = SimpleNamespace(ok=True,json=lambda:rows)
@@ -211,10 +211,24 @@ def test_observed_l15_game_log_exact_and_no_fabricated_stats(monkeypatch):
         with patch("requests.get",return_value=response) as req:
             series = nd._observed_game_log("Verified Player","Club X","shots","2026-11-18")
     assert len(series)==15 and series==tuple([2]*15)
-    assert req.call_args.kwargs["params"]["player_name"]=="eq.Verified Player"
+    assert req.call_args.kwargs["params"]["player_name"]=="ilike.Verified Player"
     assert req.call_args.kwargs["params"]["team"]=="eq.Club X"
     assert req.call_args.kwargs["params"]["match_date"]=="lt.2026-11-18"
     nd._observed_game_log.cache_clear()
+
+
+def test_observed_game_log_rejects_mixed_spellings(monkeypatch):
+    import netrattler_neon_design as nd
+    from types import SimpleNamespace
+    monkeypatch.setenv("SUPABASE_PLAYERS_URL", "https://example.supabase.co")
+    monkeypatch.setenv("SUPABASE_PLAYERS_SERVICE_KEY", "fake")
+    rows = [
+        {"player_name": name, "team": "Club X", "match_date": f"2026-10-{30-i}",
+         "event_id": str(i), "minutes": 90, "shots": 2}
+        for i, name in enumerate(("Verified Player", "VERIFIED PLAYER"))
+    ]
+    with patch("requests.get", return_value=SimpleNamespace(ok=True, json=lambda: rows)):
+        assert nd._observed_game_log.__wrapped__("Verified Player", "Club X", "shots", "2026-11-18") == ()
 
 
 def test_observed_history_missing_middle_game_not_zero_filled():
