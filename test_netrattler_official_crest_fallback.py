@@ -41,3 +41,35 @@ def test_official_fallback_requires_exact_bytes_and_retries(monkeypatch):
     assert cards._badge_bytes("Tanta") == payload
     assert cards._badge_bytes("Tanta") == payload
     assert calls == [url, url]
+
+
+def test_free_agents_uses_only_the_known_opponent_and_competition():
+    good = ("Free Agents", "Soweto Super United FC", "South Africa - 2nd Division")
+    lookup = identity.fixture_crest_lookup(*good)
+    assert lookup == "Free Agents FC Pretoria"
+    assert identity.exact_official_crest(good[0]) == ("", "")
+    assert identity.fixture_crest_lookup(good[0], "Soweto United", good[2]) == good[0]
+    assert identity.fixture_crest_lookup(good[0], good[1], "Friendly") == good[0]
+    assert identity.fixture_crest_lookup(good[0], good[1], None) == good[0]
+    home, _ = identity.exact_official_crest(lookup)
+    away, _ = identity.exact_official_crest(good[1])
+    assert home.endswith("/14140932/logo2.png")
+    assert away.endswith("/android-chrome-512x512.png")
+    assert identity.named_crest_url_matches_club(lookup, away) is False
+    assert identity.named_crest_url_matches_club(good[0], home) is False
+
+
+def test_scoped_free_agents_hash_mismatch_is_fail_closed(monkeypatch):
+    setup(monkeypatch)
+    key = "Free Agents FC Pretoria"
+    url, _ = identity.exact_official_crest(key)
+    calls = []
+
+    def get(actual, **kwargs):
+        assert actual == url and kwargs.get("allow_redirects") is False
+        calls.append(actual)
+        return SimpleNamespace(ok=True, status_code=200, content=b"not the official crest")
+
+    monkeypatch.setattr(cards.requests, "get", get)
+    assert cards._badge_bytes(key) == b""
+    assert calls == [url]

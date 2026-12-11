@@ -341,6 +341,8 @@ def _logo_url(team, accept=None):
     if accepted(url):
         _stat("crest_official_exact_hit")
         return url
+    if key == _norm("Free Agents FC Pretoria"):
+        return ""  # This scoped identity uses only the hash-pinned club crest.
     try:
         from netrattler_flags import flag_url
         url = flag_url(team)
@@ -390,11 +392,13 @@ def _badge_bytes(team):
         nonlocal payload
         try:
             from PIL import Image
-            from netrattler_crest_identity import exact_official_crest
+            from netrattler_crest_identity import PINNED_CREST_HOSTS, exact_official_crest
             from urllib.parse import urlsplit
             kwargs = {}
             expected = ""
-            if urlsplit(url).hostname == "tantaclub.net":
+            if key == _norm("Free Agents FC Pretoria") and url != exact_official_crest(team)[0]:
+                return False
+            if urlsplit(url).hostname in PINNED_CREST_HOSTS:
                 official, expected = exact_official_crest(team)
                 if url != official or not expected:
                     return False
