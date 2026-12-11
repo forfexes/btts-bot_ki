@@ -3,7 +3,8 @@ from functools import lru_cache
 from io import BytesIO
 from math import isfinite
 
-from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, PngImagePlugin
+from netrattler_telegram_safe_zone import ARTWORK_HANDLE_KEY, ARTWORK_HANDLE
 
 W, H = 1122, 1402
 HEADER = 248
@@ -96,7 +97,7 @@ def _place(im, value, x, y, limit, **kw):
 
 def _telegram_brand(im, y=1324):
     """Native vector plane, not an emoji or web asset; one centered CTA."""
-    handle = "@prophunter"
+    handle = ARTWORK_HANDLE
     mark_w, mark_h, gap = 38, 34, 13
     width = ImageDraw.Draw(im).textlength(handle, font=_font(28, True, True))
     x = round((W - (mark_w + gap + width)) / 2)
@@ -122,11 +123,14 @@ def _finish(im, original, result="OFFEN"):
     _text(im,(1034,1248),result,29,c,anchor="rm",width=681)
     _telegram_brand(im)
     im.paste(original.crop((0,0,W,HEADER)),(0,0))
-    return png(im)
+    return png(im, artwork_handle=True)
 
-def png(im):
+def png(im, *, artwork_handle=False):
     stream=BytesIO()
-    im.convert("RGB").save(stream,"PNG",optimize=True)
+    meta = PngImagePlugin.PngInfo()
+    if artwork_handle:
+        meta.add_text(ARTWORK_HANDLE_KEY, ARTWORK_HANDLE)
+    im.convert("RGB").save(stream,"PNG",optimize=True,pnginfo=meta)
     return stream.getvalue()
 
 def _pair(im, home, away, first, second, *, y=440, x=(250,872), size=146, score=None, clock="", contrast=False):
