@@ -2624,16 +2624,26 @@ def attach_history_context(tips_by_market, log=print):
     except Exception as exc:
         log(f"Card-Historie nicht geladen: {type(exc).__name__}")
         rows = []
+    from netrattler_private_history import load_private_match_history
+    archive_rows = load_private_match_history(log)
+    STATS["history_private_archive_rows"] = len(archive_rows)
+
+    def fixture_key(r):
+        return (str(r.get("match_date"))[:10], _norm(r.get("home_team")), _norm(r.get("away_team")))
+
     gh_rows = _load_github_matches(log)
     if not gh_rows:
+        # Keep the existing Supabase fallback when the public source is down.
         gh_rows = _load_history_from_supabase(log)
     else:
-        # Recent seasons and extra leagues (football-data sync) are only in Supabase.
-        seen = {(str(r.get("match_date"))[:10], _norm(r.get("home_team")), _norm(r.get("away_team"))) for r in gh_rows}
+        seen = {fixture_key(r) for r in gh_rows}
         recent = _load_history_from_supabase(log, since=os.getenv("CARD_HISTORY_SUPABASE_SINCE", "2024-07-01"))
-        add = [r for r in recent if (str(r.get("match_date"))[:10], _norm(r.get("home_team")), _norm(r.get("away_team"))) not in seen]
+        add = [r for r in recent if fixture_key(r) not in seen]
         STATS["history_supabase_added"] = len(add)
         gh_rows = gh_rows + add
+    if archive_rows:
+        seen = {fixture_key(r) for r in gh_rows} | {fixture_key(r) for r in rows}
+        gh_rows += [r for r in archive_rows if fixture_key(r) not in seen]
     rows = list(rows) + gh_rows
     STATS["history_rows"] = len(rows)
     by_team = defaultdict(list)

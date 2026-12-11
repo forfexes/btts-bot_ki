@@ -256,6 +256,7 @@ jobs:
           python -c "from netrattler_stadium_portrait import load_master; load_master()"
       - name: Run Tips Bot 🤖
         env:
+          NETRATTLER_PRIVATE_ARCHIVE_READ_TOKEN: ${{ secrets.NETRATTLER_PRIVATE_ARCHIVE_READ_TOKEN }}
           NETRATTLER_ORIGINAL_ONLY:   "1"  # fail closed: no unapproved generic COMBO card on Telegram
           NETRATTLER_BLOCK_OVERPAINTED_MASTERS: "1"  # do not publish patched screenshots as premium cards
           NETRATTLER_FAST_TIPS:       "true"
