@@ -23,6 +23,36 @@ class CommonsInventoryTests(unittest.TestCase):
             "url":"https://upload.wikimedia.org/wikipedia/commons/test.jpg"}]}
         self.assertIsNone(inv.candidate_row("Lionel Messi","Inter Miami",page))
 
+    def test_mononyms_are_not_queried_or_matched_by_name(self):
+        from unittest.mock import Mock
+        page={"title":"File:Edgar Allan Poe.jpg","imageinfo":[{
+            "url":"https://upload.wikimedia.org/wikipedia/commons/test.jpg"}]}
+        self.assertIsNone(inv.candidate_row("Allan","Manchester City",page))
+        session=Mock()
+        self.assertEqual(inv.search_commons(session,"Arthur","Werder Bremen"),[])
+        session.get.assert_not_called()
+
+    def test_identity_needed_is_distinct_and_failed_api_can_resume(self):
+        import csv
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as d:
+            source=Path(d)/"roster.csv"
+            output=Path(d)/"result.csv"
+            source.write_text("Player,Squad,Pos\nAllan,A Club,FW\nA Name,B Club,DF\n",encoding="utf-8")
+            session=Mock()
+            session.get.side_effect=inv.requests.Timeout()
+            inv.build(source,output,limit=2,pause=0,session=session)
+            self.assertEqual(session.get.call_count,1)
+            session.get.side_effect=None
+            session.get.return_value.json.return_value={}
+            inv.build(source,output,limit=2,pause=0,session=session,resume=True)
+            self.assertEqual(session.get.call_count,2)
+            with output.open(encoding="utf-8-sig",newline="") as fh:
+                self.assertEqual([r["Pruefstatus"] for r in csv.DictReader(fh)],
+                                 ["identitaet_noetig","api_fehler","kein_eindeutiger_kandidat"])
+
     def test_missing_metadata_flag(self):
         page={"title":"File:Lionel Messi.jpg","imageinfo":[{
             "url":"https://upload.wikimedia.org/wikipedia/commons/test.jpg"}]}

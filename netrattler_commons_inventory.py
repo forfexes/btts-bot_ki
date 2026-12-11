@@ -30,9 +30,13 @@ def metadata_value(info, field):
     return clean_html(((info.get("extmetadata") or {}).get(field) or {}).get("value"))
 
 
+def has_full_name(name):
+    return len(re.findall(r"[a-z0-9]+", normalize(name))) >= 2
+
+
 def candidate_row(player, club, page, position=""):
     title = str(page.get("title") or "")
-    if not title.startswith("File:"):
+    if not has_full_name(player) or not title.startswith("File:"):
         return None
     # A Commons search hit isn't proof of identity. Only exact full-name
     # filename matches become candidates; all stay pending review.
@@ -57,6 +61,8 @@ def candidate_row(player, club, page, position=""):
 
 def search_commons(session, name, club, max_pages=3, position=""):
     """Read bounded paginated Commons results; never infer licensing from categories."""
+    if not has_full_name(name):
+        return []
     params = {
         "action": "query", "generator": "search",
         "gsrsearch": 'filetype:bitmap "' + name + '"',
@@ -111,7 +117,8 @@ def build(source, output, limit=50, pause=1.0, session=None, start=0,
     if resume and output.is_file():
         with output.open(encoding="utf-8-sig", newline="") as handle:
             for row in csv.DictReader(handle):
-                seen.add((normalize(row.get("Spieler")), normalize(row.get("Verein"))))
+                if row.get("Pruefstatus") != "api_fehler":
+                    seen.add((normalize(row.get("Spieler")), normalize(row.get("Verein"))))
     append = resume and output.is_file() and output.stat().st_size > 0
     count = 0
     with output.open("a" if append else "w", encoding="utf-8-sig" if not append else "utf-8", newline="") as handle:
@@ -120,6 +127,11 @@ def build(source, output, limit=50, pause=1.0, session=None, start=0,
             writer.writeheader()
         for name, club, position in roster(source, limit, start=start):
             if (normalize(name), normalize(club)) in seen:
+                continue
+            if not has_full_name(name):
+                writer.writerow({"Spieler": name, "Verein": club, "Position": position,
+                                 "Pruefstatus": "identitaet_noetig"})
+                handle.flush()
                 continue
             try:
                 rows = search_commons(session, name, club, max_pages=max_pages,
