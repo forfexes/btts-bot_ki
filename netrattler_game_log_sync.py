@@ -1,8 +1,7 @@
 """fplci_player_match (ESPN + FPL-Core-Insights) -> player_game_log (Quelle der Builder-Spielerwahrscheinlichkeiten).
 Eine Zeile pro Spieler und Spieltag (Schluessel player_key + 'datum:player_key'). FPL liefert Kurznamen ('Haaland'),
 ESPN volle Namen ('Erling Haaland'): FPL-Zeilen werden dem ESPN-Namen zugeordnet und mit ihm zu einer Zeile verschmolzen
-(FPL liefert Tackles/Minuten/xG, ESPN den Rest). Alte Zeilen im frueheren Format (event_id ohne ':') werden nach
-erfolgreichem Schreiben entfernt (abgeleitete Tabelle, jederzeit aus fplci_player_match neu aufbaubar)."""
+(FPL liefert Tackles/Minuten/xG, ESPN den Rest). Alte Zeilen werden nicht geloescht."""
 import os, re, sys, unicodedata, requests
 from datetime import datetime, timezone
 from collections import defaultdict
@@ -183,65 +182,149 @@ def fetch_all():
         off += 1000
 
 
-def fetch_existing_keys():
-    """{event_id: (player_key, match_date)} der vorhandenen Zeilen; None wenn nicht lesbar (dann Vollschreiben)."""
-    out, off = {}, 0
+KEY_FIELDS = ("player_key", "event_id")
+# Only fields emitted by to_log_row() may be compared or upserted.
+LOG_FIELDS = KEY_FIELDS + (
+    "source", "player_id", "player_name", "team", "league", "match_date",
+    "minutes", "shots", "sot", "goals", "assists", "fouls_committed",
+    "fouls_won", "tackles", "yellow_cards", "red_cards", "saves", "xg",
+)
+
+
+def _key(row):
+    key = tuple(row[f] for f in KEY_FIELDS)
+    if not all(isinstance(value, str) and value.strip() for value in key):
+        raise ValueError("invalid comparison key")
+    return key
+
+
+def _read_existing(fields, **filters):
+    """Require a complete, consistent PostgREST range and reject duplicate keys."""
+    out, offset, total = {}, 0, None
     while True:
-        r = requests.get(f"{SB}/rest/v1/player_game_log", headers=H, timeout=60, params={
-            "select": "player_key,event_id,match_date", "order": "event_id.asc",
-            "limit": "1000", "offset": str(off)})
+        r = requests.get(f"{SB}/rest/v1/player_game_log", timeout=60,
+                         headers={**H, **({"Prefer": "count=exact"} if offset == 0 else {})},
+                         params={"select": ",".join(fields), "order": "player_key.asc,event_id.asc",
+                                 "limit": "1000", "offset": str(offset), **filters})
+        if r.status_code == 402:
+            raise QuotaPaused("Supabase-Quota (402)")
         if not r.ok:
-            return None
+            raise ValueError("comparison HTTP read failed")
         part = r.json()
-        if not part:
+        if not isinstance(part, list) or len(part) > 1000:
+            raise ValueError("invalid comparison page")
+        interval, _, count = r.headers.get("Content-Range", "").partition("/")
+        if offset == 0:
+            if not count.isdecimal():
+                raise ValueError("missing exact comparison count")
+            total = int(count)
+        elif count != "*" and (not count.isdecimal() or int(count) != total):
+            raise ValueError("comparison count changed")
+        if part:
+            if interval != f"{offset}-{offset + len(part) - 1}" or offset + len(part) > total:
+                raise ValueError("unexpected comparison range")
+            for row in part:
+                if not isinstance(row, dict) or not set(fields).issubset(row):
+                    raise ValueError("incomplete comparison row")
+                key = _key(row)
+                if key in out:
+                    raise ValueError("repeated comparison key")
+                out[key] = row
+        elif total != 0 or interval != "*":
+            raise ValueError("comparison ended early")
+        offset += len(part)
+        if offset == total:
             return out
-        for x in part:
-            out[str(x.get("event_id"))] = (x.get("player_key"), str(x.get("match_date") or "")[:10])
-        off += 1000
 
 
-def plan_writes(out, existing, today=None, refresh_days=None):
-    """Delta statt Vollschreiben: nur neue Schluessel und juengste Spiele (Statistik-Korrekturen) upserten.
-    Ein Upsert aller ~200k Zeilen pro Lauf erzeugte ebenso viele tote Tupel (Tabellen-/Index-Bloat).
-    Rueckgabe: (zu_schreiben, veraltete_event_ids)."""
+def fetch_existing_keys():
+    return _read_existing(KEY_FIELDS + ("match_date",))
+
+
+def _cutoff(today=None, refresh_days=None):
     from datetime import date as _date, timedelta
-    if existing is None:
-        return list(out), []
     refresh_days = int(os.getenv("GAME_LOG_REFRESH_DAYS", "7")) if refresh_days is None else refresh_days
     today = today or datetime.now(timezone.utc).date()
     if isinstance(today, str):
         today = _date.fromisoformat(today)
-    cutoff = (today - timedelta(days=refresh_days)).isoformat()
-    wanted = {o["event_id"] for o in out}
-    write = [o for o in out if o["event_id"] not in existing or str(o.get("match_date") or "")[:10] >= cutoff]
-    stale = sorted(e for e in existing if e not in wanted)
-    return write, stale
+    return (today - timedelta(days=refresh_days)).isoformat()
+
+
+def fetch_recent_values(cutoff, existing):
+    rows = _read_existing(LOG_FIELDS, match_date=f"gte.{cutoff}")
+    expected = {key for key, row in existing.items() if str(row.get("match_date") or "") >= cutoff}
+    if set(rows) != expected:
+        raise ValueError("recent comparison does not match inventory")
+    return rows
+
+
+def _known(value):
+    return value is not None and (not isinstance(value, str) or bool(value.strip()))
+
+
+def plan_writes(out, existing, recent, cutoff):
+    """Write new keys and genuine recent corrections; never send unmeasured fields."""
+    if existing is None or recent is None:
+        raise ValueError("comparison unavailable")
+    write, seen = [], set()
+    for row in out:
+        key = _key(row)
+        if key in seen:
+            raise ValueError("duplicate candidate key")
+        seen.add(key)
+        payload = {f: row[f] for f in LOG_FIELDS if f in row and _known(row[f])}
+        if key not in existing:
+            write.append(payload)
+            continue
+        if str(row.get("match_date") or "") < cutoff:
+            continue
+        old = recent.get(key)
+        if old is None or any(f not in old for f in LOG_FIELDS):
+            raise ValueError("missing recent values for candidate")
+        # The historical key is name/date-based. Never treat conflicting identities as corrections.
+        if any(_known(old[f]) and f in payload and old[f] != payload[f]
+               for f in ("match_date", "team", "league", "player_id")):
+            continue
+        # Keep prior provenance when a narrower source lacks a stored statistic.
+        if any(_known(old[f]) and f not in payload for f in LOG_FIELDS if f in row and f != "source"):
+            payload.pop("source", None)
+        changes = {f: value for f, value in payload.items() if old[f] != value}
+        if changes:
+            # INSERT prechecks require a name even on the conflict-update path.
+            write.append({**{f: old[f] for f in (*KEY_FIELDS, "player_name")}, **changes})
+    return write
 
 
 def sync_update(write):
+    # PostgREST merges only columns in the explicit projection. Group masks so a
+    # blank input never clears a stored field, even if it was filled after our read.
+    batches = defaultdict(list)
+    for row in write:
+        batches[tuple(sorted(row))].append(row)
     written = 0
-    for i in range(0, len(write), 800):
-        part = write[i:i + 800]
-        try:
-            w = requests.post(f"{SB}/rest/v1/player_game_log?on_conflict=player_key,event_id",
-                              timeout=60, json=part,
-                              headers={**H, "Content-Type": "application/json",
-                                       "Prefer": "resolution=merge-duplicates,return=minimal"})
-        except requests.RequestException:
-            print(f"WRITE_FAILED: {written}/{len(write)} acknowledged; request failed")
-            return written, 1
-        if not w.ok:
+    for fields, rows in batches.items():
+        for i in range(0, len(rows), 800):
+            part = rows[i:i + 800]
             try:
-                payload = w.json()
-                code = payload.get("code") if isinstance(payload, dict) else None
-            except ValueError:
-                code = None
-            if code == "53100" or w.status_code == 402:
-                print(f"::warning::CAPACITY_PAUSED: {written}/{len(write)} written; no retries or prune")
-                return written, 75
-            print(f"WRITE_FAILED: {written}/{len(write)} written; HTTP {w.status_code}")
-            return written, 1
-        written += len(part)
+                w = requests.post(f"{SB}/rest/v1/player_game_log?on_conflict=player_key,event_id",
+                                  timeout=60, json=part, params={"columns": ",".join(fields)},
+                                  headers={**H, "Content-Type": "application/json",
+                                           "Prefer": "resolution=merge-duplicates,missing=default,return=minimal"})
+            except requests.RequestException:
+                print(f"WRITE_FAILED: {written}/{len(write)} acknowledged; request failed")
+                return written, 1
+            if not w.ok:
+                try:
+                    payload = w.json()
+                    code = payload.get("code") if isinstance(payload, dict) else None
+                except ValueError:
+                    code = None
+                if code == "53100" or w.status_code == 402:
+                    print(f"::warning::CAPACITY_PAUSED: {written}/{len(write)} written; no retries or prune")
+                    return written, 75
+                print(f"WRITE_FAILED: {written}/{len(write)} written; HTTP {w.status_code}")
+                return written, 1
+            written += len(part)
     return written, 0
 
 def main():
@@ -255,17 +338,25 @@ def main():
     if not out:
         print("NO_CANDIDATES: no player history to sync")
         return 0
-    existing = fetch_existing_keys()
-    if existing is None:
-        print("READ_FAILED: no existing-key inventory; refusing bulk writes and prune")
+    try:
+        cutoff = _cutoff()
+        existing = fetch_existing_keys()
+        if existing is None:
+            raise ValueError("comparison inventory unavailable")
+        recent = fetch_recent_values(cutoff, existing)
+        write = plan_writes(out, existing, recent, cutoff)
+    except QuotaPaused as e:
+        print(f"::warning::CAPACITY_PAUSED: {e}")
+        return 75
+    except (ValueError, KeyError, TypeError, requests.RequestException):
+        print("READ_FAILED: incomplete comparison; refusing writes")
         return 1
-    write, _ = plan_writes(out, existing)
     run_start = datetime.now(timezone.utc).isoformat()
     for o in write:
         o["updated_at"] = run_start
     ok, status = sync_update(write)
     print(f"player_game_log: {ok}/{len(write)} Zeilen geschrieben (Soll gesamt {len(out)}, "
-          f"unveraendert uebersprungen {len(out) - len(write)})")
+          f"uebersprungen {len(out) - len(write)})")
     if status:
         return status
     # Older keys are not deleted without a verified archive/restore.
