@@ -1177,10 +1177,17 @@ def send_cards(tips_by_market, target_date, token, stats_chat, log=print):
                     log("Corner-Sniper Pixelcheck fehlgeschlagen: " + ",".join(issues))
                     continue
             else:
-                if len(entries) == 1 and str(entries[0][0]) == "1x2":
-                    from netrattler_reviewed_h2h import attach
-                    from netrattler_card_team_form import attach as attach_form
-                    entries = [("1x2", attach_form(attach(entries[0][1])))]
+                if len(entries) == 1:
+                    from netrattler_stadium_portrait import TEAM_FORM_MARKETS, regular_card_version
+                    market, tip = entries[0]
+                    if market == "1x2":
+                        from netrattler_reviewed_h2h import attach
+                        tip = attach(tip)
+                    if market in TEAM_FORM_MARKETS:
+                        from netrattler_card_team_form import attach as attach_form
+                        tip = attach_form(tip, with_h2h=market in {"btts", "over25"})
+                        tip["card_template_version"] = regular_card_version(market)
+                        entries = [(market, tip)]
                 payload = render_card(entries, target_date)
             seen_sig.add(sig)
             if len(entries) == 1 and entries[0][0] == "1x2":
