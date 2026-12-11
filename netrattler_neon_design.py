@@ -265,12 +265,13 @@ def _observed_game_log(player, team, category, match_date):
         return ()
     try:
         import requests
+        from netrattler_visual_gate import _literal_player_name_filter
         response = requests.get(
             url + "/rest/v1/player_game_log",
             headers={"apikey": key, "Authorization": "Bearer " + key},
             params={
                 "select": "player_name,team,match_date,event_id,minutes," + column,
-                "player_name": "eq." + player,
+                "player_name": _literal_player_name_filter(player),
                 "team": "eq." + team,
                 "match_date": "lt." + str(match_date)[:10],
                 "order": "match_date.desc,event_id.desc",
@@ -283,12 +284,16 @@ def _observed_game_log(player, team, category, match_date):
         rows = response.json()
         if not isinstance(rows, list):
             return ()
+        # Reject multiple stored spellings rather than combining history lanes.
+        spellings = {r.get("player_name") for r in rows if isinstance(r, dict)}
+        if len(spellings) != 1:
+            return ()
         result, seen = [], set()
         for row in rows:
             if not isinstance(row, dict):
                 return ()
             day = str(row.get("match_date") or "")[:10]
-            if (row.get("player_name") != player or row.get("team") != team or
+            if (str(row.get("player_name") or "").lower() != player.lower() or row.get("team") != team or
                     not day or day >= str(match_date)[:10]):
                 return ()
             event_key = (day, str(row.get("event_id") or ""))
