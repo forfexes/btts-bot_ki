@@ -216,11 +216,11 @@ _X1_TYPES = {1: ("1x2", "home"), 2: ("1x2", "draw"), 3: ("1x2", "away"),
              4: ("double_chance", "1x"), 5: ("double_chance", "12"), 6: ("double_chance", "x2")}
 
 
-_X1_PLACEHOLDER_TEAM = re.compile(r"^(?:home|away|team\s*[12])(?:\s*\([^)]*bets?\))?$", re.I)
+_X1_PLACEHOLDER_TEAM = re.compile(r"^(?:home|away|team\s*[12])(?:\s*\([^()]*\))*$", re.I)
 
 
 def _x1_has_real_teams(home: Any, away: Any) -> bool:
-    """Never emit prices for synthetic Home/Away special-bets pseudo-events."""
+    """Reject placeholder-only team labels even when followed by qualifiers."""
     h, a = str(home or "").strip(), str(away or "").strip()
     return bool(h and a and h.casefold() != a.casefold()
                 and not _X1_PLACEHOLDER_TEAM.fullmatch(h)
@@ -434,7 +434,6 @@ def collect_1x_platform(target_date: str) -> List[Dict[str, Any]]:
             KEYLESS_DIAG[f"1x_{host}"] = f"http={st} games=0"
             continue
         rows: List[Dict[str, Any]] = []
-        kept = 0
         # The top list is capped (~50 games); walk championships for wider coverage.
         seen_ids = {g.get("I") for g in games}
         cj, _ = _get(f"{host}/service-api/LineFeed/GetChampsZip", {"sport": "1", "lng": "en", "country": "1"})
@@ -453,23 +452,22 @@ def collect_1x_platform(target_date: str) -> List[Dict[str, Any]]:
                     games.append(g)
             time.sleep(0.1)
         KEYLESS_DIAG["1x_champs"] = len(champs)
+        kept_games = []
         for g in games:
-            if g.get("SC") or not g.get("S"):
+            if g.get("SC") or not g.get("S") or not _x1_has_real_teams(g.get("O1"), g.get("O2")):
                 continue
             day = datetime.fromtimestamp(int(g["S"]), tz=timezone.utc).date().isoformat()
             if not _in_window(day, target_date):
                 continue
-            kept += 1
+            kept_games.append(g)
             rows.extend(_x1_rows(g, host))
-        kept_games = [g for g in games if not g.get("SC") and g.get("S")
-                      and _in_window(datetime.fromtimestamp(int(g["S"]), tz=timezone.utc).date().isoformat(), target_date)]
         try:
             ht = _x1_collect_ht(host, kept_games)
         except Exception:
             ht = []
         rows.extend(ht)
         KEYLESS_DIAG["1x_ht_rows"] = len(ht)
-        KEYLESS_DIAG["1x_platform"] = f"host={host} games={len(games)} kept={kept} rows={len(rows)}"
+        KEYLESS_DIAG["1x_platform"] = f"host={host} games={len(games)} kept={len(kept_games)} rows={len(rows)}"
         return rows
     return []
 
