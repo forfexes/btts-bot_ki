@@ -2,7 +2,7 @@
 import unittest
 from netrattler_lmg_source_policy import (
     DECISIONS, decision, may_provide_live_tip_data, may_provide_shadow_discovery,
-    shared_upstream_risk, UPSTREAM_EVIDENCE,
+    shared_upstream_risk, UPSTREAM_EVIDENCE, reference_links, REFERENCE_URLS,
 )
 
 
@@ -50,9 +50,31 @@ class GoalHunterSourcePolicyTests(unittest.TestCase):
         self.assertEqual(risk["confirmed_independent_feeds"],0)
         self.assertEqual(set(risk["unknown_lineage"]),{"espn","sportscore"})
 
+    def test_new_reference_links_are_never_feed_or_shadow_sources(self):
+        for source in ("Opta", "StatMuse FC", "RotoWire Soccer"):
+            with self.subTest(source=source):
+                self.assertEqual(decision(source).goal_hunter, "reference_only")
+                self.assertTrue(reference_links(source))
+                self.assertTrue(all(url.startswith("https://") for url in reference_links(source)))
+                self.assertFalse(may_provide_live_tip_data(source))
+                self.assertFalse(may_provide_shadow_discovery(source))
+        self.assertEqual(
+            set(REFERENCE_URLS),
+            {key for key, value in DECISIONS.items() if value.goal_hunter == "reference_only"},
+        )
+
+    def test_unverified_football_products_are_not_sources(self):
+        for source in ("bigdataball_soccer", "swish_analytics", "fantasy_team_advice"):
+            with self.subTest(source=source):
+                self.assertFalse(reference_links(source))
+                self.assertFalse(may_provide_live_tip_data(source))
+                self.assertFalse(may_provide_shadow_discovery(source))
+
     def test_unknown_source_fails_closed(self):
         with self.assertRaisesRegex(ValueError,"unreviewed_source"):
             decision("unverified_new_scores_api")
+        with self.assertRaisesRegex(ValueError, "unreviewed_source"):
+            reference_links("unverified_new_scores_api")
 
 
 if __name__=="__main__":
