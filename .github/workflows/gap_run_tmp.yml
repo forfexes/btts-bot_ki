@@ -1,0 +1,32 @@
+name: gap run tmp (read only)
+"on":
+  push:
+    branches: [probe/gap-run]
+permissions:
+  contents: read
+jobs:
+  r:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -q requests
+      - env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          python netrattler_player_stat_gap_report.py
+          python - <<'PY'
+          import os, gzip, base64
+          for f in sorted(os.listdir("gap_report")):
+              data = gzip.compress(open("gap_report/"+f,"rb").read(), 9)
+              b = base64.b64encode(data).decode()
+              print("CSVBEGIN", f, len(b))
+              for i in range(0, len(b), 3000):
+                  print("CSV|%s|%d|%s" % (f, i//3000, b[i:i+3000]))
+              print("CSVEND", f)
+          PY
