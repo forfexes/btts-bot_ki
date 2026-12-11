@@ -935,6 +935,31 @@ def settlement_as_tip(row: Mapping[str, Any]) -> Dict[str, Any]:
     })
     return tip
 
+def _event_content_hash(event: Mapping[str, Any]) -> str:
+    """Fingerprint of an event without run timestamps (settled_at may fall back to now)."""
+    body = {k: v for k, v in event.items() if k not in ("created_at", "settled_at", "payload")}
+    body["payload"] = {k: v for k, v in (event.get("payload") or {}).items() if k != "_content_hash"}
+    return stable_hash(json.dumps(body, sort_keys=True, default=str, ensure_ascii=False))[:20]
+
+
+def changed_learning_events(db: SupabaseRest, events: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Only new or changed events. Rewriting all ~5.7k payload rows after every settlement
+    caused >1.4M updates and table bloat on the 500 MB project. An incomplete read of the
+    stored hashes only means more rows are written, never that a change is skipped."""
+    stored = {
+        str(row.get("event_id")): row.get("content_hash")
+        for row in db.get("netrattler_learning_events", select="event_id,content_hash:payload->>_content_hash",
+                          order="event_id", limit_total=100000)
+    }
+    changed = []
+    for event in events:
+        digest = _event_content_hash(event)
+        if stored.get(str(event["event_id"])) == digest:
+            continue
+        changed.append({**event, "payload": {**(event.get("payload") or {}), "_content_hash": digest}})
+    return changed
+
+
 def run_learning_cycle(db: Optional[SupabaseRest] = None) -> Dict[str, Any]:
     db = db or SupabaseRest()
     tips: List[Dict[str, Any]] = []
@@ -955,7 +980,9 @@ def run_learning_cycle(db: Optional[SupabaseRest] = None) -> Dict[str, Any]:
     policy = build_policy(weights, calibration, risk, candidates)
 
     if db.enabled:
-        db.upsert("netrattler_learning_events", events, "event_id")
+        to_write = changed_learning_events(db, events)
+        log(f"Learning events: {len(to_write)} new/changed of {len(events)}")
+        db.upsert("netrattler_learning_events", to_write, "event_id")
         db.upsert("netrattler_learning_weights", weights, "dimension,weight_key")
         db.upsert("netrattler_calibration_bins", calibration, "scope_type,scope_key,prob_bin")
         db.upsert("netrattler_risk_state", [risk], "state_id")
