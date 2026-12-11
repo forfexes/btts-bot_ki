@@ -341,7 +341,7 @@ def _logo_url(team, accept=None):
     if accepted(url):
         _stat("crest_official_exact_hit")
         return url
-    if key == _norm("Free Agents FC Pretoria"):
+    if key in {_norm("Free Agents FC Pretoria"), _norm("Highbury FC Gqeberha")}:
         return ""  # This scoped identity uses only the hash-pinned club crest.
     try:
         from netrattler_flags import flag_url
@@ -396,7 +396,7 @@ def _badge_bytes(team):
             from urllib.parse import urlsplit
             kwargs = {}
             expected = ""
-            if key == _norm("Free Agents FC Pretoria") and url != exact_official_crest(team)[0]:
+            if key in {_norm("Free Agents FC Pretoria"), _norm("Highbury FC Gqeberha")} and url != exact_official_crest(team)[0]:
                 return False
             if urlsplit(url).hostname in PINNED_CREST_HOSTS:
                 official, expected = exact_official_crest(team)
