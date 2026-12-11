@@ -19,6 +19,25 @@ SPECS = (
     ("V3", "netrattler_data_lake_raw", "raw", ("id",), ()),
 )
 
+# Older Football-Data imports stored the date in the raw match payload.
+# Use a guarded date cast so malformed source values stay in Supabase.
+RAW_MATCH_DAY = """
+coalesce(match_date, case
+    when source = 'Football-Data.co.uk' and entity_type = 'match'
+    then (
+        select case when pg_input_is_valid(iso, 'date') then iso::date end
+        from (
+            select case when source_day ~ '^[0-9]{2}/[0-9]{2}/[0-9]{4}$'
+                then substring(source_day, 7, 4) || '-' ||
+                     substring(source_day, 4, 2) || '-' ||
+                     substring(source_day, 1, 2)
+            end as iso
+            from (select coalesce(payload->>'Date', payload->>'date', payload->'row'->>'Date') as source_day) original
+        ) normalized
+    )
+end)
+"""
+
 def digest(*parts):
     return hashlib.sha256(json.dumps(parts,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
 
@@ -101,6 +120,8 @@ def run(output, dry):
                     match_day=sql.Identifier("match_date")
                     if dataset=="player_match_stats":
                         match_day=sql.SQL("coalesce((match_date AT TIME ZONE 'UTC')::date, date)")
+                    elif dataset=="raw":
+                        match_day=sql.SQL(RAW_MATCH_DAY)
                     with conn.cursor() as cur:
                         cur.execute(sql.SQL("SELECT count(*) FROM {} WHERE {} < %s").format(ident,match_day),(CUTOFF,))
                         count=cur.fetchone()[0]
