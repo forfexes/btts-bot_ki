@@ -940,14 +940,16 @@ def render_card(entries, target_date, result=None):
     return data.getvalue()
 
 
-def _telegram_card_caption(caption):
-    """Put @prophunter BELOW the tip, as Telegram caption, never in PNG.
+def _telegram_card_caption(caption, *, artwork_handle=False):
+    """Use one handle: in the approved artwork or underneath unbranded art.
 
-    Telegram's 1024-character media-caption limit is strict. Do not truncate
-    a verified market, price, result or identifier to make room for branding.
+    Never truncate an observed market, price, result or identifier.
     """
     body = str(caption or "").strip()
-    if "@prophunter" in body.casefold():
+    if artwork_handle:
+        output = "\n".join(line for line in body.splitlines()
+                           if line.strip().casefold() != "@prophunter").strip()
+    elif "@prophunter" in body.casefold():
         output = body
     else:
         output = body + "\n\n@prophunter" if body else "@prophunter"
@@ -991,6 +993,8 @@ def _stats_1x2_prematch_rejection(tip):
 
 
 def _send_photo(token, chat, caption, payload, log, *, before_send=None):
+    from netrattler_telegram_safe_zone import has_artwork_handle
+    artwork_handle = has_artwork_handle(payload)  # Read before padding strips metadata.
     # Telegram draws the time/edited label inside a chat photo's bottom-right.
     # In original-only production, add an EMPTY metadata strip below the
     # *unchanged* approved artwork, never patch text or @prophunter in place.
@@ -1000,9 +1004,9 @@ def _send_photo(token, chat, caption, payload, log, *, before_send=None):
         from netrattler_telegram_safe_zone import append_safe_margin
         payload = append_safe_margin(payload)
     try:
-        caption = _telegram_card_caption(caption)
+        caption = _telegram_card_caption(caption, artwork_handle=artwork_handle)
     except ValueError:
-        log("Match-Card gesperrt: Caption zu lang für @prophunter unter dem Tipp")
+        log("Match-Card gesperrt: Caption ist zu lang")
         return False
     url = f"https://api.telegram.org/bot{token}/sendPhoto"
     max_retries = max(1, int(os.getenv("STATS_MATCH_CARDS_RETRIES", "4")))
@@ -1195,10 +1199,17 @@ def send_cards(tips_by_market, target_date, token, stats_chat, log=print):
                     log("Corner-Sniper Pixelcheck fehlgeschlagen: " + ",".join(issues))
                     continue
             else:
-                if len(entries) == 1 and str(entries[0][0]) == "1x2":
-                    from netrattler_reviewed_h2h import attach
-                    from netrattler_card_team_form import attach as attach_form
-                    entries = [("1x2", attach_form(attach(entries[0][1])))]
+                if len(entries) == 1:
+                    from netrattler_stadium_portrait import TEAM_FORM_MARKETS, regular_card_version
+                    market, tip = entries[0]
+                    if market == "1x2":
+                        from netrattler_reviewed_h2h import attach
+                        tip = attach(tip)
+                    if market in TEAM_FORM_MARKETS:
+                        from netrattler_card_team_form import attach as attach_form
+                        tip = attach_form(tip, with_h2h=market in {"btts", "over25"})
+                        tip["card_template_version"] = regular_card_version(market)
+                        entries = [(market, tip)]
                 payload = render_card(entries, target_date)
             seen_sig.add(sig)
             if len(entries) == 1 and entries[0][0] == "1x2":
@@ -1299,6 +1310,8 @@ def save_card(chat, message_id, entries, target_date, log=print):
 
 
 def _edit_photo(token, chat, message_id, payload, log, caption=None):
+    from netrattler_telegram_safe_zone import has_artwork_handle
+    artwork_handle = has_artwork_handle(payload)  # Read before padding strips metadata.
     # Keep old Telegram message_id; never send a replacement post on failure.
     # For future owner-approved result photos apply the same harmless gutter.
     if (os.getenv("NETRATTLER_ORIGINAL_ONLY", "0") == "1"
@@ -1309,10 +1322,10 @@ def _edit_photo(token, chat, message_id, payload, log, caption=None):
     import json as _json
     try:
         media = {"type": "photo", "media": "attach://card"}
-        # Keep the original handle under the tip on settled edits too.
-        # None means "no new caption supplied", NOT "delete the old handle".
+        # Explicit empty caption clears the old duplicate on the original message.
+        # Legacy artwork without its own handle still gets the legacy caption.
         try:
-            media["caption"] = _telegram_card_caption(caption)
+            media["caption"] = _telegram_card_caption(caption, artwork_handle=artwork_handle)
         except ValueError:
             log("Card-Edit blockiert: Original-Caption passt nicht vollständig")
             return False

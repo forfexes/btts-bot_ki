@@ -16,11 +16,11 @@ These are unmodified user reference artworks, NOT cleaned render-ready masters. 
 - Preserve blue/cyan and gold neon borders, display NETRATTLER AI in the image, and render authentic, verified club crests for both teams in every leg (never generic shield placeholders). Include explicit 7-leg and 9-leg variants, as well as all other counts 3 through 12; number rows consecutively without duplicates.
 - Both 7-leg and 9-leg COMBO source PNGs are present under `assets/original_templates/`. Their cleaned dynamic masters and Telegram production integration are **not yet complete**; do not mark them approved.
 
-## Telegram handle (all NETRATTLER tips; owner correction 23.11.2026)
-- The IMAGE card must carry the **NETRATTLER AI** branding, exactly as in the owner's submitted 1X2/Over match-card screenshot.
-- **@prophunter belongs BELOW the tip, outside the rendered PNG** (e.g., the accompanying Telegram text/caption). Do not print @prophunter into the image footer or cover up the image with it.
-- Preserve existing downstream Telegram message/caption handling until tested; neither a local image test nor a mock send proves the live caption's location.
-- This owner correction supersedes earlier conflicting footer instructions in the repository.
+## Telegram handle (owner correction 11.12.2026)
+- Keep the approved **NETRATTLER AI** artwork unchanged. When the compact master already displays **@prophunter**, do not repeat it in the Telegram caption.
+- Apply that rule to both a new send and an in-place result update. Preserve all substantive caption text and the original message ID.
+- If a legacy card has no handle in its artwork, retain its existing caption branding. Do not apply this NETRATTLER rule to Prop Hunter's separate templates.
+- Verify the original artwork and exact Telegram fields in offline tests. A mock send does not count as a live delivery.
 
 ## Visual rules
 - Preserve the **actual uploaded/original** artwork, composition, crown, typography, dark stadium, **cyan/blue and gold/yellow neon outlines**. Do not recolor borders green. **Original club crests must float independently as transparent alpha images on the cleaned stadium (no pasted discs, shields, circles, initials, rectangular logo backplates, or duplicate baked-in team crests).** Green is permitted only for original statistical signals or values, not as replacement outlines.

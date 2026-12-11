@@ -13,6 +13,19 @@ from PIL import Image, ImageChops
 
 PNG = b"\x89PNG\r\n\x1a\n"
 METADATA_COLOR = (4, 13, 24)
+ARTWORK_HANDLE_KEY = "netrattler.artwork.telegram_handle"
+ARTWORK_HANDLE = "@prophunter"
+
+
+def has_artwork_handle(png: bytes) -> bool:
+    """Read the marker from the render path that actually drew the handle."""
+    if not isinstance(png, (bytes, bytearray)) or not png.startswith(PNG):
+        return False
+    try:
+        with Image.open(BytesIO(png)) as source:
+            return source.format == "PNG" and source.info.get(ARTWORK_HANDLE_KEY) == ARTWORK_HANDLE
+    except (OSError, ValueError, SyntaxError):
+        return False
 
 
 def telegram_safe_margin_height(height: int) -> int:
