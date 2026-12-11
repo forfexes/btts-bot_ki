@@ -81,6 +81,12 @@ def club_for_player(name, match, day):
         return ""
 
 
+def _literal_player_name_filter(name):
+    # ILIKE without wildcards is a case-only exact match. PostgREST
+    # treats * as %, and LIKE also supports _, % and backslash.
+    return ("eq." if any(c in name for c in "%_*\\") else "ilike.") + name
+
+
 def _club_from_log(name, home, away, day):
     url, key = _credentials()
     if not (url.startswith("https://") and key):
@@ -89,7 +95,7 @@ def _club_from_log(name, home, away, day):
         r = requests.get(
             url + "/rest/v1/player_game_log",
             headers={"apikey": key, "Authorization": f"Bearer {key}"},
-            params={"select": "player_name,team,match_date", "player_name": "eq." + name,
+            params={"select": "player_name,team,match_date", "player_name": _literal_player_name_filter(name),
                     "match_date": "lt." + day[:10], "order": "match_date.desc", "limit": "40"},
             timeout=6)
         if not r.ok:
@@ -98,7 +104,7 @@ def _club_from_log(name, home, away, day):
         if not isinstance(rows, list):
             return ""
         teams = {str(row.get("team") or "") for row in rows
-                 if isinstance(row, dict) and clean(row.get("player_name")) == clean(name)
+                 if isinstance(row, dict) and str(row.get("player_name") or "").lower() == name.lower()
                  and any(club_same(row.get("team"), side) for side in (home, away))}
         # Retain the exact stored team spelling for strict L15 photo/stat lookup.
         return next(iter(teams)) if len(teams) == 1 else ""

@@ -29,8 +29,27 @@ ALIASES = {
     # /equipa/311/u.-leiria and /equipa/173/gd-chaves.
     'leiria':'uniao de leiria', 'ud leiria':'uniao de leiria', 'u leiria':'uniao de leiria',
     'gd chaves':'chaves', 'grupo desportivo de chaves':'chaves',
+    'tanta sporting':'tanta', 'tanta sports':'tanta',
+    'baladiyyat al mehalla':'baladiyyat el mahalla',
+    'baladiyyat el mehalla':'baladiyyat el mahalla',
 
 }
+# Official fixture listing: https://tantaclub.net/fixtures/
+# Tanta uses its own site logo; the away crest is the exact asset advertised
+# for Baladiyyat El Mahalla (team 18036) by Tanta's official fixture row.
+_OFFICIAL_CRESTS = {
+    "tanta": ("https://tantaclub.net/wp-content/uploads/2023/01/Tanta_logo.png",
+              "b306a1f44e25b5d74c3dd4a94b6539572804f91b7347b64e56cb298ec63634cb"),
+    "baladiyyat el mahalla": (
+        "https://tantaclub.net/wp-content/uploads/api-football/logos/team_18036_0ebad038.png",
+        "3ff25031ff109808cc1659e5b923e38f1209894b889cc4c80781f543359eac16"),
+}
+
+
+def exact_official_crest(team):
+    return _OFFICIAL_CRESTS.get(identity(team), ("", ""))
+
+
 STOP = {'fc','cf','afc','sc','fk','football','club','futbol','futebol','clube'}
 
 
@@ -58,6 +77,8 @@ def named_crest_url_matches_club(team, url):
     address = urlparse(url)
     path = unquote(address.path or "")
     basename = path.rsplit("/", 1)[-1]
+    if address.hostname == "tantaclub.net":
+        return exact_official_crest(team)[0] == url
     if address.hostname == "assets.football-logos.cc" and "/logos/" in path:
         candidate = basename.split(".")[0].replace("-", " ")
     elif address.hostname == "raw.githubusercontent.com" and "/logos/" in path:
