@@ -336,6 +336,11 @@ def _logo_url(team, accept=None):
         return cached
     _LOGO_CACHE.pop(key, None)
     _LOGO_CACHE.pop(original_key, None)
+    from netrattler_crest_identity import exact_official_crest
+    url, _ = exact_official_crest(team)
+    if accepted(url):
+        _stat("crest_official_exact_hit")
+        return url
     try:
         from netrattler_flags import flag_url
         url = flag_url(team)
@@ -385,7 +390,20 @@ def _badge_bytes(team):
         nonlocal payload
         try:
             from PIL import Image
-            r = requests.get(url, timeout=8, headers={"User-Agent": "Mozilla/5.0 (NETRATTLER match cards; crest lookup)"})
+            from netrattler_crest_identity import exact_official_crest
+            from urllib.parse import urlsplit
+            kwargs = {}
+            expected = ""
+            if urlsplit(url).hostname == "tantaclub.net":
+                official, expected = exact_official_crest(team)
+                if url != official or not expected:
+                    return False
+                kwargs["allow_redirects"] = False
+            r = requests.get(url, timeout=8, headers={"User-Agent": "Mozilla/5.0 (NETRATTLER match cards; crest lookup)"}, **kwargs)
+            if expected:
+                from hashlib import sha256
+                if r.status_code != 200 or sha256(r.content).hexdigest() != expected:
+                    return False
             if not r.ok or not r.content or len(r.content) > 8_000_000:
                 return False
             with Image.open(io.BytesIO(r.content)) as image:
