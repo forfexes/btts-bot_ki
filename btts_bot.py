@@ -23670,10 +23670,10 @@ def send_daily_report():
         now_utc = datetime.now(timezone.utc)
         today = now_utc.date()
         yesterday = today - timedelta(days=1)
-        week_ago = today - timedelta(days=7)
+        week_ago = today - timedelta(days=6)  # 7 Tage inkl. heute, wie Footer und Settlement
         # Rollierend 30 Tage statt Kalendermonat: am Monatsanfang war "Monat" sonst kleiner
         # als die 7-Tage-Basis (ROI 7 Tage vs Monat inkonsistent).
-        month_ago = today - timedelta(days=30)
+        month_ago = today - timedelta(days=29)
 
         r = requests.get(
             f"{SUPABASE_URL}/rest/v1/tips",

@@ -29,14 +29,36 @@ def clean(value):
     return re.sub(r"[^a-z0-9]+", "", s)
 
 
+_LEGAL_PREFIX = {"fc", "afc", "cf", "sc", "sv", "fk", "ac", "as", "1"}
+_LEGAL_SUFFIX = {"fc", "afc", "cf", "sc", "fk"}
+
+
+def _core_name(value):
+    """Club name without legal-form words and trailing founding numbers ("FC Augsburg",
+    "Red Star FC 93"). Women, youth and reserve markers stay, so those remain distinct."""
+    s = unicodedata.normalize("NFKD", str(value or "").casefold())
+    s = "".join(c for c in s if not unicodedata.combining(c))
+    tokens = re.findall(r"[a-z0-9]+", s)
+    while len(tokens) > 1 and tokens[0] in _LEGAL_PREFIX:
+        tokens = tokens[1:]
+    while len(tokens) > 1 and (tokens[-1] in _LEGAL_SUFFIX or re.fullmatch(r"\d{2}|\d{4}", tokens[-1])):
+        tokens = tokens[:-1]
+    return "".join(tokens)
+
+
 def club_same(a, b):
     aliases = {
+        "wolverhampton": "wolverhamptonwanderers",
         "athleticopr": "athleticoparanaense",
         "atleticopr": "athleticoparanaense",
         "atleticoparanaense": "athleticoparanaense",
         "athleticoparanaense": "athleticoparanaense",
         "chapecoensesc": "chapecoense",
     }
+    core_a, core_b = _core_name(a), _core_name(b)
+    core_a, core_b = aliases.get(core_a, core_a), aliases.get(core_b, core_b)
+    if len(core_a) >= 3 and core_a == core_b:
+        return True
     a, b = clean(a), clean(b)
     a, b = aliases.get(a, a), aliases.get(b, b)
     if not a or not b or len(a) < 4 or len(b) < 4:

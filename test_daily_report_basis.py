@@ -39,7 +39,8 @@ class DailyReportBasis(unittest.TestCase):
 
     def test_rolling_window_used(self):
         body = SRC[SRC.index("def send_daily_report"):SRC.index("def send_daily_report") + 4000]
-        self.assertIn("timedelta(days=30)", body)
+        self.assertIn("timedelta(days=29)", body)  # 30 Tage inkl. heute, wie Footer und Settlement
+        self.assertIn("timedelta(days=6)", body)
         self.assertNotIn("odds\", 1.5", body)
         self.assertNotIn("m_won", body)
 
