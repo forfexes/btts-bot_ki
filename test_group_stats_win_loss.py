@@ -24,7 +24,7 @@ class _Resp:
 
 def _load(rows, captured):
     nodes = [n for n in TREE.body if (isinstance(n, ast.FunctionDef) and n.name in NAMES)
-             or (isinstance(n, ast.Assign) and any(getattr(t, "id", "") == "_NTR_STATUS_NORM" for t in n.targets))]
+             or (isinstance(n, ast.Assign) and any(getattr(t, "id", "") in {"_NTR_STATUS_NORM", "NTR_MIN_ROI_BASE"} for t in n.targets))]
 
     class _Req:
         @staticmethod
@@ -73,6 +73,13 @@ def test_partial_priced_base_is_labelled():
                {"status": "loss", "odds": None, "group_key": "combo"}], {})
     text = g["_ntr_profit_roi_lines"](g["_ntr_group_stats"]("combo"))
     assert "Basis 1/2" in text and "+1.00" in text
+
+
+def test_thin_priced_base_shows_no_roi_percent():
+    g = _load([{"status": "loss", "odds": "3.0", "group_key": "builder"}]
+              + [{"status": "loss", "odds": None, "group_key": "builder"}] * 4, {})
+    text = g["_ntr_profit_roi_lines"](g["_ntr_group_stats"]("builder"))
+    assert "-100.0%" not in text and "ROI n/a (nur 1 mit echter Quote)" in text and "Basis 1/5" in text
 
 
 def test_format_settlement_never_prints_profit_na_for_any_group():

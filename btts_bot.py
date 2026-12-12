@@ -19501,7 +19501,10 @@ def _ntr_profit_roi_lines(st):
     pe = "🟢" if st["profit"] >= 0 else "🔴"
     ps = f"+{st['profit']:.2f}" if st["profit"] >= 0 else f"{st['profit']:.2f}"
     basis = "" if priced == settled else f" (Basis {priced}/{settled})"
-    return f"{pe} Profit: <b>{ps} Units</b>\n📊 ROI: <b>{st['roi']:.1f}%</b>{basis}"
+    # Gleiche Regel wie Footer und Settlement: unter NTR_MIN_ROI_BASE echten Quoten keine ROI-Prozentzahl.
+    roi = (f"📊 ROI: <b>{st['roi']:.1f}%</b>{basis}" if priced >= NTR_MIN_ROI_BASE
+           else f"📊 ROI n/a (nur {priced} mit echter Quote){basis}")
+    return f"{pe} Profit: <b>{ps} Units</b>\n{roi}"
 
 
 def _ntr_group_summary_text(group_key, tip_date=None):
@@ -19514,7 +19517,9 @@ def _ntr_group_summary_text(group_key, tip_date=None):
     pe = "🟢" if s["profit"] >= 0 else "🔴"
     ps = f"+{s['profit']:.2f}" if s["profit"] >= 0 else f"{s['profit']:.2f}"
     basis = "" if s["priced"] == s.get("settled", s["priced"]) else f" (Basis {s['priced']}/{s['settled']})"
-    return head + f" · {pe}<b>{ps}u</b> · ROI {s['roi']:.1f}%{basis}"
+    roi = (f"ROI {s['roi']:.1f}%" if int(s["priced"]) >= NTR_MIN_ROI_BASE
+           else f"ROI n/a (nur {s['priced']} mit echter Quote)")
+    return head + f" · {pe}<b>{ps}u</b> · {roi}{basis}"
 
 
 # ============================================================

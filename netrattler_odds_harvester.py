@@ -800,6 +800,18 @@ def _collapse_kambi_brands(rows: Sequence[Mapping[str, Any]]) -> List[Dict[str, 
     return out
 
 
+# raw-Felder ohne Leser in der DB (Buchmacher/Quelle stehen in eigenen Spalten). Jede Zeile kostet auf der
+# 500-MB-Hauptdatenbank; captured_at, commence_time, league, line, period, stat bleiben erhalten.
+_RAW_DB_DROP = ("host", "platform", "brand", "market_type")
+
+
+def _slim_raw(row: Mapping[str, Any]) -> Dict[str, Any]:
+    out = dict(row)
+    if isinstance(out.get("raw"), dict):
+        out["raw"] = {k: v for k, v in out["raw"].items() if k not in _RAW_DB_DROP and v not in (None, "")}
+    return out
+
+
 def persist_odds(rows: Sequence[Mapping[str, Any]], snapshot_path: str = "netrattler_odds_snapshot.json") -> Dict[str, int]:
     clean = [r for r in _dedupe(rows) if _storage_worthy(r)]
     payload = {
@@ -812,7 +824,8 @@ def persist_odds(rows: Sequence[Mapping[str, Any]], snapshot_path: str = "netrat
     Path(snapshot_path).write_text(json.dumps(payload, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
     saved = 0
     failed = 0
-    db_rows = _collapse_kambi_brands(clean)  # lokaler Snapshot behaelt alle Marken, DB nur distinkte Preise
+    # lokaler Snapshot behaelt alle Marken und Metadaten, DB nur distinkte Preise mit schlankem raw
+    db_rows = [_slim_raw(r) for r in _collapse_kambi_brands(clean)]
     if SUPABASE_URL and SUPABASE_KEY and db_rows:
         endpoint = f"{SUPABASE_URL}/rest/v1/odds_history"
         conflict = "source,match_id,market,bookmaker,captured_date,selection"
