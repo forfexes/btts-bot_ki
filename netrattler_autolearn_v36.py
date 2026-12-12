@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from netrattler_learning_engine import SupabaseRest, clamp, norm, to_float
+from netrattler_quote_quality import impossible_legacy_single_quote
 
 MODEL_FILE = Path(os.getenv("NETRATTLER_AUTOML_MODEL_FILE", "netrattler_autolearn_registry.json"))
 REPORT_FILE = Path(os.getenv("NETRATTLER_AUTOML_REPORT_FILE", "netrattler_autolearn_report.json"))
@@ -131,6 +132,8 @@ def _canonical_event(event: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     if odds <= 1 or raw_p <= 0:
         return None
     market = str(_first(event, payload, "market", "market_name", "category", default="unknown"))
+    if impossible_legacy_single_quote(market, odds):
+        return None
     league = str(_first(event, payload, "league", default="unknown"))
     source = str(_first(event, payload, "source", "edge_source", "bookie", default="unknown"))
     player = str(_first(event, payload, "player", "player_name", default=""))

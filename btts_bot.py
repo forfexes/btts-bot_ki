@@ -8402,7 +8402,7 @@ def fetch_all_closed_tips_from_supabase():
                 "Authorization": f"Bearer {SUPABASE_KEY}",
             },
             params={
-                "select": "league,status,odds,date",
+                "select": "league,status,market,odds,date",
                 "status": "in.(win,loss,won,lost)",
                 "date": f"gte.{since_date}",
                 "limit": "5000",
@@ -8425,6 +8425,8 @@ def calculate_league_performance(tips):
     """
     Berechnet pro Liga Performance-Metriken.
     """
+    from netrattler_quote_quality import impossible_legacy_single_quote
+
     stats = {}
     sorted_tips = sorted(tips, key=lambda t: t.get("date", ""), reverse=True)
 
@@ -8439,22 +8441,27 @@ def calculate_league_performance(tips):
                 "recent": {"won": 0, "lost": 0, "total": 0, "roi": 0.0, "winrate": 0.0}
             }
 
+        quarantine_quote = impossible_legacy_single_quote(t.get("market"), t.get("odds"))
         if status == "won":
             stats[league]["won"] += 1
-            try:
-                odds = float(str(t.get("odds", "1")).replace(",", "."))
-                stats[league]["roi"] += odds - 1
-                if stats[league]["total"] < 10:
-                    stats[league]["recent"]["won"] += 1
-                    stats[league]["recent"]["roi"] += odds - 1
-            except Exception:
-                pass
+            if stats[league]["total"] < 10:
+                stats[league]["recent"]["won"] += 1
+            if not quarantine_quote:
+                try:
+                    odds = float(str(t.get("odds", "1")).replace(",", "."))
+                    stats[league]["roi"] += odds - 1
+                    if stats[league]["total"] < 10:
+                        stats[league]["recent"]["roi"] += odds - 1
+                except Exception:
+                    pass
         elif status == "lost":
             stats[league]["lost"] += 1
-            stats[league]["roi"] -= 1
+            if not quarantine_quote:
+                stats[league]["roi"] -= 1
             if stats[league]["total"] < 10:
                 stats[league]["recent"]["lost"] += 1
-                stats[league]["recent"]["roi"] -= 1
+                if not quarantine_quote:
+                    stats[league]["recent"]["roi"] -= 1
         else:
             continue
 
@@ -18120,7 +18127,7 @@ def fetch_all_closed_tips_from_supabase():
                 "Authorization": f"Bearer {SUPABASE_KEY}",
             },
             params={
-                "select": "league,status,odds,date",
+                "select": "league,status,market,odds,date",
                 "status": "in.(win,loss,won,lost)",
                 "date": f"gte.{since_date}",
                 "limit": "5000",
@@ -18143,6 +18150,8 @@ def calculate_league_performance(tips):
     """
     Berechnet pro Liga Performance-Metriken.
     """
+    from netrattler_quote_quality import impossible_legacy_single_quote
+
     stats = {}
     sorted_tips = sorted(tips, key=lambda t: t.get("date", ""), reverse=True)
 
@@ -18157,22 +18166,27 @@ def calculate_league_performance(tips):
                 "recent": {"won": 0, "lost": 0, "total": 0, "roi": 0.0, "winrate": 0.0}
             }
 
+        quarantine_quote = impossible_legacy_single_quote(t.get("market"), t.get("odds"))
         if status == "won":
             stats[league]["won"] += 1
-            try:
-                odds = float(str(t.get("odds", "1")).replace(",", "."))
-                stats[league]["roi"] += odds - 1
-                if stats[league]["total"] < 10:
-                    stats[league]["recent"]["won"] += 1
-                    stats[league]["recent"]["roi"] += odds - 1
-            except Exception:
-                pass
+            if stats[league]["total"] < 10:
+                stats[league]["recent"]["won"] += 1
+            if not quarantine_quote:
+                try:
+                    odds = float(str(t.get("odds", "1")).replace(",", "."))
+                    stats[league]["roi"] += odds - 1
+                    if stats[league]["total"] < 10:
+                        stats[league]["recent"]["roi"] += odds - 1
+                except Exception:
+                    pass
         elif status == "lost":
             stats[league]["lost"] += 1
-            stats[league]["roi"] -= 1
+            if not quarantine_quote:
+                stats[league]["roi"] -= 1
             if stats[league]["total"] < 10:
                 stats[league]["recent"]["lost"] += 1
-                stats[league]["recent"]["roi"] -= 1
+                if not quarantine_quote:
+                    stats[league]["recent"]["roi"] -= 1
         else:
             continue
 
