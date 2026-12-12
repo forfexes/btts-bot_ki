@@ -28,6 +28,8 @@ from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Seque
 
 import requests
 
+from netrattler_quote_quality import impossible_legacy_single_quote
+
 UTC_NOW = lambda: datetime.now(timezone.utc).isoformat()
 UA = "NETRATTLER-SelfLearning/36D (+https://github.com/forfexes/btts-bot_ki)"
 POLICY_FILE = Path(os.getenv("NETRATTLER_POLICY_FILE", "netrattler_active_policy.json"))
@@ -675,9 +677,12 @@ def build_learning_events(tips: Sequence[Mapping[str, Any]], clv_rows: Sequence[
         outcome = _status_outcome(tip.get("status"))
         if outcome is None:
             continue
+        raw_odds = tip.get("odds") or tip.get("bet365_quote") or tip.get("oddsYes") or 1.01
+        if impossible_legacy_single_quote(tip.get("market") or tip.get("market_name"), raw_odds):
+            continue
         key = _pick_key(tip)
         probability = _tip_probability(tip)
-        odds = max(1.01, to_float(tip.get("odds") or tip.get("bet365_quote") or tip.get("oddsYes") or 1.01, 1.01))
+        odds = max(1.01, to_float(raw_odds, 1.01))
         clv_row = clv_by_tip.get(key) or {}
         closing_odds = to_float(clv_row.get("closing_odds") or tip.get("closing_odds") or 0)
         clv = to_float(clv_row.get("clv") or tip.get("clv") or 0)
