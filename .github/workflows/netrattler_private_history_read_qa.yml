@@ -1,0 +1,27 @@
+name: NETRATTLER Private History Read QA
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install requests pytest
+      - run: python -m pytest -q test_netrattler_private_history.py
+      - name: Read and verify private archive as the bot would
+        env:
+          NETRATTLER_PRIVATE_ARCHIVE_READ_TOKEN: ${{ secrets.NETRATTLER_PRIVATE_ARCHIVE_READ_TOKEN }}
+        run: |
+          python - <<'PY'
+          import netrattler_private_history as history
+          rows = history.load_private_match_history()
+          if len(rows) != sum(history.EXPECTED.values()):
+              raise SystemExit("Private read access or integrity is not confirmed; do not remove V2 history")
+          print(f"Private fallback readback passed: {len(rows)} historical fixtures")
+          PY
