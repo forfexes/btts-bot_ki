@@ -148,4 +148,93 @@ def observed_corner_receipts(home,away,day,*,now=None):
         record=max(rows,key=lambda r:r["quote_observed_at"])
         if line not in best or record["bookmaker_odds"]>best[line]["bookmaker_odds"]:
             best[line]=record
+    if not best:
+        # API-Football supplied the exact fixture and team IDs but no fresh corner
+        # prices: use prices harvested from 22bet/1xBet mirrors or Kambi into odds_history.
+        best=odds_history_corner_receipts(home,away,day,fid,hid,aid,ko,clock)
+    return best
+
+
+_OH_CACHE: dict = {}
+
+
+def _oh_rows(day):
+    """Corner over-rows harvested for one match day (read-only REST call, cached)."""
+    if day in _OH_CACHE:
+        return _OH_CACHE[day]
+    rows=[]
+    url=(os.getenv("SUPABASE_URL") or "").rstrip("/")
+    key=os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_KEY") or ""
+    if url and key:
+        try:
+            r=requests.get(url+"/rest/v1/odds_history",timeout=25,
+                headers={"apikey":key,"Authorization":"Bearer "+key},
+                params={"select":"bookmaker,home_team,away_team,market,selection,odds,imported_at,match_date",
+                        "market":"like.corners_*","selection":"like.over_*",
+                        "match_date":"gte."+str(day),"limit":"5000"})
+            if r.ok:
+                rows=r.json() or []
+        except Exception:
+            rows=[]
+    _OH_CACHE[day]=rows
+    return rows
+
+
+def odds_history_corner_receipts(home,away,day,fid,hid,aid,ko,clock,*,rows=None):
+    """Receipts from odds_history rows (22bet/1xBet mirrors, Kambi).
+
+    Identity (fixture_id, team IDs, kickoff) still comes from the exact API-Football
+    fixture; only the price comes from the harvested row. Rows must be recent
+    (NETRATTLER_CORNER_OH_MAX_AGE_MIN, default 240 min) and are stamped with their
+    real import time, never with the current time.
+    """
+    from datetime import datetime,timedelta
+    from math import isfinite
+    from netrattler_crest_identity import same_club
+    from netrattler_builder_engine import is_bookmaker_source
+    try:
+        max_age=timedelta(minutes=float(os.getenv("NETRATTLER_CORNER_OH_MAX_AGE_MIN","240")))
+    except ValueError:
+        max_age=timedelta(minutes=240)
+    def stamp(value):
+        try:
+            result=datetime.fromisoformat(str(value).replace("Z","+00:00"))
+            return result if result.tzinfo is not None and result.utcoffset() is not None else None
+        except (TypeError,ValueError):
+            return None
+    found={}
+    for row in (_oh_rows(str(day)) if rows is None else rows):
+        name=str(row.get("bookmaker") or "").strip()
+        if not is_bookmaker_source(name):
+            continue
+        if not (same_club(home,row.get("home_team")) and same_club(away,row.get("away_team"))):
+            continue
+        seen=stamp(row.get("imported_at"))
+        if not seen or not timedelta(0)<=clock-seen<=max_age:
+            continue
+        m=re.fullmatch(r"corners_(\d+)_(\d+)",str(row.get("market") or ""))
+        if not m or not re.fullmatch(r"over_\d+_\d+",str(row.get("selection") or "")):
+            continue
+        try:
+            line=float(m.group(1)+"."+m.group(2));price=float(row.get("odds"))
+        except (TypeError,ValueError):
+            continue
+        if not (isfinite(price) and 1.05<price<=10 and 6.5<=line<=14.5 and line%1==.5):
+            continue
+        found.setdefault((line,name),[]).append((seen,price))
+    best={}
+    for (line,name),obs in found.items():
+        latest=max(o[0] for o in obs)
+        prices={p for t,p in obs if t==latest}
+        if len(prices)!=1:
+            continue
+        price=prices.pop()
+        record={"fixture_id":str(fid),"fixture_provider":"api-football",
+            "home_id":str(hid),"away_id":str(aid),"kickoff":ko.isoformat(),
+            "quote_id":":".join(map(str,(fid,name,"corners","over",line))),
+            "quote_observed_at":latest.isoformat(),"quote_observed":True,
+            "odds_observed":True,"price_estimated":False,
+            "bookmaker":name,"bookmaker_odds":price}
+        if line not in best or price>best[line]["bookmaker_odds"]:
+            best[line]=record
     return best
