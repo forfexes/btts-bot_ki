@@ -23,3 +23,10 @@ def test_all_owner_crests_load_and_are_exact():
         assert identity.owner_supplied_crest_bytes(name).startswith(b"\x89PNG"), name
     for name in ("Inter", "Kashi", "Buriram City", "Africain Sports", "United"):
         assert identity.owner_supplied_crest_bytes(name) == b"", name
+
+
+def test_batch2_owner_crests_exact():
+    for name in ("RFC Seraing", "Beerschot", "West Ham United", "Bristol City"):
+        assert identity.owner_supplied_crest_bytes(name).startswith(b"\x89PNG"), name
+    for name in ("West Ham United Women", "Bristol Rovers", "Seraing United"):
+        assert identity.owner_supplied_crest_bytes(name) == b"", name

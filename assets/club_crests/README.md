@@ -7,3 +7,5 @@
 
 - ayutthaya_united.png, buriram_united.png, inter_kashi.png, northeast_united.png, club_africain.png:
   supplied by the project owner on 2026-12-13 (same provenance statement as above: owner-supplied, no documented re-use permission).
+
+- rfc_seraing.png, beerschot.png, west_ham_united.png, bristol_city.png: supplied by the project owner on 2026-12-13 (same provenance statement as above).
