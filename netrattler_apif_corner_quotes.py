@@ -102,7 +102,8 @@ def observed_corner_receipts(home,away,day,*,now=None):
             continue
         matches.append((f["id"],ht["id"],at["id"],ko))
     if len(set(matches))!=1:
-        return {}
+        # Free path: the 22bet/1xBet feed itself identifies the fixture (id, kickoff, observation time).
+        return feed_corner_receipts(home,away,day,clock) if not matches else {}
     fid,hid,aid,ko=matches[0]
     if fid not in _ODDS_CACHE:
         _ODDS_CACHE[fid]=_get("/odds",{"fixture":fid})
@@ -169,7 +170,7 @@ def _oh_rows(day):
         try:
             r=requests.get(url+"/rest/v1/odds_history",timeout=25,
                 headers={"apikey":key,"Authorization":"Bearer "+key},
-                params={"select":"bookmaker,home_team,away_team,market,selection,odds,imported_at,match_date",
+                params={"select":"bookmaker,home_team,away_team,market,selection,odds,imported_at,match_date,match_id,raw",
                         "market":"like.corners_*","selection":"like.over_*",
                         "match_date":"gte."+str(day),"limit":"5000"})
             if r.ok:
@@ -180,12 +181,12 @@ def _oh_rows(day):
     return rows
 
 
-def odds_history_corner_receipts(home,away,day,fid,hid,aid,ko,clock,*,rows=None):
+def odds_history_corner_receipts(home,away,day,fid,hid,aid,ko,clock,*,rows=None,provider="api-football"):
     """Receipts from odds_history rows (22bet/1xBet mirrors, Kambi).
 
     Identity (fixture_id, team IDs, kickoff) still comes from the exact API-Football
     fixture; only the price comes from the harvested row. Rows must be recent
-    (NETRATTLER_CORNER_OH_MAX_AGE_MIN, default 240 min) and are stamped with their
+    (NETRATTLER_CORNER_OH_MAX_AGE_MIN, default 15 min, same as the card gate) and are stamped with their
     real import time, never with the current time.
     """
     from datetime import datetime,timedelta
@@ -193,9 +194,9 @@ def odds_history_corner_receipts(home,away,day,fid,hid,aid,ko,clock,*,rows=None)
     from netrattler_crest_identity import same_club
     from netrattler_builder_engine import is_bookmaker_source
     try:
-        max_age=timedelta(minutes=float(os.getenv("NETRATTLER_CORNER_OH_MAX_AGE_MIN","240")))
+        max_age=timedelta(minutes=float(os.getenv("NETRATTLER_CORNER_OH_MAX_AGE_MIN","15")))
     except ValueError:
-        max_age=timedelta(minutes=240)
+        max_age=timedelta(minutes=15)
     def stamp(value):
         try:
             result=datetime.fromisoformat(str(value).replace("Z","+00:00"))
@@ -229,7 +230,7 @@ def odds_history_corner_receipts(home,away,day,fid,hid,aid,ko,clock,*,rows=None)
         if len(prices)!=1:
             continue
         price=prices.pop()
-        record={"fixture_id":str(fid),"fixture_provider":"api-football",
+        record={"fixture_id":str(fid),"fixture_provider":provider,
             "home_id":str(hid),"away_id":str(aid),"kickoff":ko.isoformat(),
             "quote_id":":".join(map(str,(fid,name,"corners","over",line))),
             "quote_observed_at":latest.isoformat(),"quote_observed":True,
@@ -238,3 +239,44 @@ def odds_history_corner_receipts(home,away,day,fid,hid,aid,ko,clock,*,rows=None)
         if line not in best or price>best[line]["bookmaker_odds"]:
             best[line]=record
     return best
+
+
+def feed_corner_receipts(home,away,day,clock,*,rows=None):
+    """Receipts identified by the bookmaker feed alone (no API-Football, no ESPN).
+
+    One unique match per day (same_club on both names, kickoff in the future and on `day`
+    in Zurich time) with its own feed match_id. The observation time is the feed's captured_at,
+    never the import or current time. Team ids are normalized club names: usable for corners only.
+    """
+    import json
+    from datetime import datetime,timedelta
+    from zoneinfo import ZoneInfo
+    from netrattler_crest_identity import same_club,identity
+    def stamp(v):
+        try:
+            r=datetime.fromisoformat(str(v).replace("Z","+00:00"))
+            return r if r.tzinfo is not None and r.utcoffset() is not None else None
+        except (TypeError,ValueError):
+            return None
+    src=_oh_rows(str(day)) if rows is None else rows
+    hit={}
+    for row in src:
+        if not (same_club(home,row.get("home_team")) and same_club(away,row.get("away_team"))):
+            continue
+        raw=row.get("raw")
+        if isinstance(raw,str):
+            try: raw=json.loads(raw)
+            except ValueError: raw={}
+        raw=raw or {}
+        ko=stamp(raw.get("commence_time"))
+        mid=str(row.get("match_id") or "").strip()
+        if not mid or not ko or ko<=clock or ko.astimezone(ZoneInfo("Europe/Zurich")).date().isoformat()!=str(day):
+            continue
+        hit.setdefault((mid,ko),[]).append(dict(row,imported_at=raw.get("captured_at") or row.get("imported_at")))
+    if len(hit)!=1:
+        return {}
+    (mid,ko),mine=next(iter(hit.items()))
+    hid,aid="name:"+identity(home),"name:"+identity(away)
+    if not identity(home) or hid==aid:
+        return {}
+    return odds_history_corner_receipts(home,away,day,mid,hid,aid,ko,clock,rows=mine,provider="1xbet-feed")
