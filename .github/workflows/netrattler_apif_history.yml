@@ -22,7 +22,7 @@ concurrency:
 jobs:
   import:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -39,7 +39,7 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           APIF_HISTORY_MAX_MB: '6000'
-          APIF_HISTORY_MAX_CALLS: '500'
-          APIF_HISTORY_MAX_TEAMS: '32'
-          APIF_HISTORY_MAX_PLAYER_ROWS: '2400'
+          APIF_HISTORY_MAX_CALLS: '2500'
+          APIF_HISTORY_MAX_TEAMS: '120'
+          APIF_HISTORY_MAX_PLAYER_ROWS: '24000'
         run: python netrattler_apif_history.py
