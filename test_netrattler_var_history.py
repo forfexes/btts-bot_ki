@@ -53,3 +53,24 @@ def test_swiss_super_league_requests_own_metadata_and_keeps_absence_unknown():
     assert row['league']['id'] == 207 and row['events'] == []
     assert not row['no_var_inferred'] and not row['tip_eligible']
     assert MAX_CALLS == 2 * len(LEAGUES) + MAX_FIXTURES == 56
+
+
+def test_provider_limit_pauses_instead_of_failing(monkeypatch, capsys):
+    import netrattler_var_history as var
+    for message in ('API-Football plan limit (request outside plan window)',
+                    'API-Football provider error (account suspended; fields: access)'):
+        def boom(message=message):
+            raise RuntimeError(message)
+        monkeypatch.setattr(var, 'main', boom)
+        var.run()
+        assert 'PAUSED:' in capsys.readouterr().out
+
+
+def test_other_errors_still_fail(monkeypatch):
+    import pytest
+    import netrattler_var_history as var
+    def boom():
+        raise RuntimeError('API-Football response list missing')
+    monkeypatch.setattr(var, 'main', boom)
+    with pytest.raises(RuntimeError):
+        var.run()

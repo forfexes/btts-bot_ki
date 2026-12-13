@@ -75,5 +75,16 @@ def main():
     print(json.dumps({k:v for k,v in result.items() if k!='fixtures'}))
 
 
+def run():
+    try:
+        main()
+    except RuntimeError as exc:
+        # Gesperrtes Konto / Plan- oder Quotengrenze ist eine Pause, kein Workflow-Fehler.
+        if 'plan limit' in str(exc) or 'provider error' in str(exc):
+            print('PAUSED:', exc)
+            return
+        raise
+
+
 if __name__=='__main__':
-    main()
+    run()
