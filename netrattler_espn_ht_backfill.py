@@ -3,7 +3,9 @@ falling back to the event summary when the scoreboard carries none.
 Only real reported period-1 scores are written; nothing is estimated."""
 import os, json, datetime as dt
 import requests
-_ESPN_LEAGUES = ("eng.1", "eng.2", "eng.3", "esp.1", "esp.2", "ger.1", "ger.2", "ita.1", "ita.2", "fra.1", "fra.2",
+# "all" covers every competition with one request per day; the named leagues stay as
+# fallback. Without it 0 of 379 open rows were found (friendlies, cups, smaller leagues).
+_ESPN_LEAGUES = ("all", "eng.1", "eng.2", "eng.3", "esp.1", "esp.2", "ger.1", "ger.2", "ita.1", "ita.2", "fra.1", "fra.2",
                  "ned.1", "por.1", "bel.1", "sco.1", "tur.1", "uefa.champions", "uefa.europa", "uefa.europa.conf",
                  "usa.1", "swe.1", "nor.1", "den.1", "aut.1", "sui.1", "gre.1")
 
@@ -53,6 +55,30 @@ def _report(stats):
         pass
 
 
+def pending_ht_rows(since):
+    """Older ESPN rows without half-time score that an open half-time tip refers to."""
+    try:
+        tips = requests.get(f"{SB}/rest/v1/tips", headers=H, timeout=30, params={
+            "select": "date,match", "status": "eq.pending", "market": "in.(over15_ht,btts_ht)",
+            "date": f"lt.{since}", "order": "date.desc", "limit": "5000"}).json()
+        wanted = set()
+        for t in tips if isinstance(tips, list) else []:
+            home, sep, away = str(t.get("match") or "").partition(" vs ")
+            if sep and t.get("date"):
+                wanted.add((str(t["date"])[:10], home.strip().lower(), away.strip().lower()))
+        out, days = [], sorted({w[0] for w in wanted}, reverse=True)
+        for day in days:  # one day per request stays below the row cap
+            rows = requests.get(f"{SB}/rest/v1/match_results", headers=H, timeout=30, params={
+                "select": "id,event_id,match_date,home_team,away_team,home_score,away_score",
+                "source": "eq.espn", "ht_home": "is.null", "match_date": f"eq.{day}", "limit": "2000"}).json()
+            out += [r for r in rows if isinstance(rows, list) and
+                    (day, str(r.get("home_team") or "").lower(), str(r.get("away_team") or "").lower()) in wanted]
+        return out
+    except Exception as exc:
+        print("espn ht pending lookup", type(exc).__name__)
+        return []
+
+
 def run(days=14, max_summaries=200):
     if not SB or not SK:
         return 0
@@ -60,11 +86,15 @@ def run(days=14, max_summaries=200):
     rows = requests.get(f"{SB}/rest/v1/match_results", headers=H, timeout=30, params={
         "select": "id,event_id,match_date,home_score,away_score", "source": "eq.espn", "ht_home": "is.null",
         "match_date": f"gte.{since}", "order": "match_date.desc", "limit": "2000"}).json()
-    if not isinstance(rows, list) or not rows:
+    if not isinstance(rows, list):
+        return 0
+    older = pending_ht_rows(since)
+    rows = older + rows  # tips waiting for a half-time score come first
+    if not rows:
         return 0
     wanted = {str(r["event_id"]): r for r in rows if r.get("event_id")}
-    dates = sorted({str(r["match_date"])[:10] for r in rows}, reverse=True)
-    stats = {"wanted": len(wanted), "on_scoreboard": 0, "from_scoreboard": 0, "from_summary": 0,
+    dates = list(dict.fromkeys(str(r["match_date"])[:10] for r in rows))
+    stats = {"wanted": len(wanted), "for_pending_tips": len(older), "on_scoreboard": 0, "from_scoreboard": 0, "from_summary": 0,
              "summary_calls": 0, "summary_without_ht": 0, "implausible": 0, "errors": 0}
 
     def write(event_id, ht, key):
@@ -83,7 +113,7 @@ def run(days=14, max_summaries=200):
             if not wanted:
                 break
             try:
-                sb = requests.get(f"{BASE}/{slug}/scoreboard", params={"dates": d.replace("-", "")}, timeout=15)
+                sb = requests.get(f"{BASE}/{slug}/scoreboard", params={"dates": d.replace("-", ""), "limit": "1000"}, timeout=25)
                 if not sb.ok:
                     continue
                 for ev in sb.json().get("events", []):

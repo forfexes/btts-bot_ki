@@ -19662,7 +19662,12 @@ def _ntr_group_performance_footer(group_key, ref_date=None, include_title=True):
         medals = ["🥇", "🥈", "🥉"]
         for i, (lg, st) in enumerate(leagues):
             ps = f"+{st['profit']:.1f}" if st["profit"] >= 0 else f"{st['profit']:.1f}"
-            out += nl + f"{medals[i] if i < 3 else '•'} {lg}: {st['w']}/{st['settled']} · ROI {st['roi']:.1f}% · {ps}U"
+            money = ""
+            if st["priced"] >= NTR_MIN_ROI_BASE:
+                money = f" · ROI {st['roi']:.1f}% · {ps}U"
+            elif st["priced"] > 0:  # zu kleine Basis: Units ja, ROI-Prozent nein
+                money = f" · {ps}U (Basis {st['priced']}/{st['settled']})"
+            out += nl + f"{medals[i] if i < 3 else '•'} {lg}: {st['w']}/{st['settled']}{money}"
     return out
 
 

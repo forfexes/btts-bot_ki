@@ -35,6 +35,17 @@ class PostRunTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("RUN-FEHLER", msg)
 
+    def test_cancelled_without_any_job_was_only_superseded(self):
+        import io, json as j
+        from unittest import mock
+        import netrattler_post_run_check as mod
+        for total, expected in ((0, True), (2, False)):
+            body = io.BytesIO(j.dumps({"total_count": total}).encode())
+            with mock.patch.dict("os.environ", {"GITHUB_TOKEN": "t", "GITHUB_REPOSITORY": "o/r"}), \
+                    mock.patch.object(mod.urllib.request, "urlopen") as opened:
+                opened.return_value.__enter__.return_value = body
+                self.assertIs(mod.never_started({"id": 1}), expected)
+
     def test_cancelled_manual_run_still_warns(self):
         ok, _ = evaluate({"name": "NETRATTLER AI Tipp Bot",
                           "status": "completed", "conclusion": "cancelled",

@@ -34,7 +34,9 @@ class Fallback(unittest.TestCase):
         row = {"id": 1, "event_id": "7", "match_date": "2026-12-06", "home_score": 2, "away_score": 1}
 
         def get(url, **kw):
-            if "match_results" in url:
+            if url.endswith("/tips"):
+                data = []
+            elif "match_results" in url:
                 data = [row]
             elif url.endswith("/summary"):
                 data = {"header": ev()}
@@ -48,6 +50,39 @@ class Fallback(unittest.TestCase):
                 mock.patch.object(m.requests, "post"):
             self.assertEqual(m.run(), 1)
         self.assertEqual(patched.call_args.kwargs["json"], {"ht_home": 1, "ht_away": 0})
+
+    def test_all_scoreboard_is_queried_first(self):
+        e = ev(); e["id"] = "9"
+        row = {"id": 2, "event_id": "9", "match_date": "2026-12-06", "home_score": 2, "away_score": 1}
+        urls = []
+
+        def get(url, **kw):
+            urls.append(url)
+            if url.endswith("/tips"):
+                data = []
+            else:
+                data = [row] if "match_results" in url else {"events": [e]}
+            return mock.Mock(ok=True, json=lambda: data)
+
+        with mock.patch.object(m, "SB", "https://x.test"), mock.patch.object(m, "SK", "k"), \
+                mock.patch.object(m.requests, "get", side_effect=get), \
+                mock.patch.object(m.requests, "patch", return_value=mock.Mock(ok=True)), \
+                mock.patch.object(m.requests, "post"):
+            self.assertEqual(m.run(), 1)
+        self.assertEqual(urls[2], m.BASE + "/all/scoreboard")
+        self.assertEqual(len(urls), 3)
+
+    def test_old_pending_ht_tip_is_included(self):
+        def get(url, **kw):
+            if url.endswith("/tips"):
+                data = [{"date": "2026-09-04", "match": "Alpha vs Beta"}]
+            else:
+                data = [{"id": 1, "event_id": "1", "match_date": "2026-09-04", "home_team": "Alpha", "away_team": "Beta"},
+                        {"id": 2, "event_id": "2", "match_date": "2026-09-04", "home_team": "Other", "away_team": "Club"}]
+            return mock.Mock(ok=True, json=lambda: data)
+
+        with mock.patch.object(m, "SB", "https://x.test"), mock.patch.object(m.requests, "get", side_effect=get):
+            self.assertEqual([r["id"] for r in m.pending_ht_rows("2026-12-01")], [1])
 
 
 if __name__ == "__main__":

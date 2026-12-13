@@ -130,6 +130,22 @@ def fetch_job_logs(run):
     return logs
 
 
+def never_started(run):
+    """True if a cancelled run had no job at all: a newer run replaced it in the concurrency queue."""
+    token = os.getenv('GITHUB_TOKEN') or ''
+    repo = os.getenv('GITHUB_REPOSITORY') or ''
+    if not (token and repo and run.get('id')):
+        return False
+    url = f"https://api.github.com/repos/{repo}/actions/runs/{int(run['id'])}/jobs?per_page=1"
+    request = urllib.request.Request(url, headers={'Authorization': 'Bearer ' + token,
+                                                   'Accept': 'application/vnd.github+json'})
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            return json.load(response).get('total_count') == 0
+    except (urllib.error.URLError, ValueError, TimeoutError):
+        return False  # unknown state still warns
+
+
 def evaluate(run):
     name = run.get("name") or "unknown"
     status = run.get("status")
@@ -180,6 +196,10 @@ def main():
         event = json.load(handle)
     run = event.get("workflow_run") or {}
     ok, message = evaluate(run)
+    if not ok and run.get('conclusion') == 'cancelled' and never_started(run):
+        ok = True
+        message = ('NETRATTLER | IN DER WARTESCHLANGE ERSETZT (kein Job gestartet): '
+                   + str(run.get('name') or 'unknown') + '\n' + str(run.get('html_url') or ''))
     if ok and run.get('conclusion') == 'success' and run.get('name') == 'NETRATTLER AI Tipp Bot':
         try:
             production_logs = fetch_job_logs(run)
