@@ -11,7 +11,7 @@ SB = (os.getenv("SUPABASE_URL") or "").rstrip("/")
 SK = os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_KEY") or ""
 H = {"apikey": SK, "Authorization": f"Bearer {SK}"}
 SELECT = ("match_id,player_id,player_name,team,league,match_date,minutes,shots,shots_on,goals,assists,"
-          "fouls_committed,fouls_drawn,tackles,yellow,red,saves,xg,source")
+          "fouls_committed,fouls_drawn,tackles,yellow,red,saves,xg,source,opponent,is_home")
 
 
 def norm_name(s):
@@ -74,7 +74,12 @@ def to_log_row(r):
                 return None
         except (TypeError, ValueError):
             return None
-    return {
+    sides = {}
+    if r.get("is_home") in (True, False) and r.get("team") and r.get("opponent"):
+        # Only a measured side (ESPN home/away flag) is written; unknown stays absent, never NULL-overwritten.
+        sides = {"home_team": r["team"] if r["is_home"] else r["opponent"],
+                 "away_team": r["opponent"] if r["is_home"] else r["team"]}
+    return {**sides,
         "player_key": key_of(name), "event_id": f"{r['match_date']}:{key_of(name)}", "source": r.get("source") or "fplci",
         "player_id": str(r.get("player_id") or ""), "player_name": name, "team": r.get("team"),
         "league": r.get("league"), "match_date": r["match_date"], "minutes": r.get("minutes"),
@@ -220,8 +225,13 @@ def plan_writes(out, existing, today=None, refresh_days=None):
 
 def sync_update(write):
     written = 0
-    for i in range(0, len(write), 800):
-        part = write[i:i + 800]
+    # PostgREST fills missing keys with NULL per batch: group by key set so rows without a known
+    # home/away side never overwrite a value that was patched earlier.
+    groups = {}
+    for row in write:
+        groups.setdefault(tuple(sorted(row)), []).append(row)
+    batches = [g[i:i + 800] for g in groups.values() for i in range(0, len(g), 800)]
+    for part in batches:
         try:
             w = requests.post(f"{SB}/rest/v1/player_game_log?on_conflict=player_key,event_id",
                               timeout=60, json=part,
