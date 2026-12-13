@@ -1,0 +1,15 @@
+name: Probe V4 connect (read-only)
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install psycopg2-binary
+      - run: python scripts/probe_v4_connect.py
+        env:
+          V4_DATABASE_URL: ${{ secrets.V4_DATABASE_URL }}
