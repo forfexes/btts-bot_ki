@@ -1,0 +1,27 @@
+name: NETRATTLER V2 history copy to V1
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Nur zaehlen
+        type: boolean
+        default: true
+permissions:
+  contents: read
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -q requests
+      - run: python netrattler_v2_history_copy.py
+        env:
+          DRY_RUN: ${{ inputs.dry_run == true && 'true' || 'false' }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          V2_SUPABASE_URL: ${{ secrets.V2_SUPABASE_URL }}
+          V2_SUPABASE_SERVICE_KEY: ${{ secrets.V2_SUPABASE_SERVICE_KEY }}
