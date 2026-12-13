@@ -46,6 +46,32 @@ _OFFICIAL_CRESTS = {
 }
 
 
+# Owner-supplied crest files (provided by the project owner, 2026-12-13).
+# Exact club identity only; sha256 pins the committed bytes.
+_OWNER_CRESTS = {
+    "js el omrane": ("assets/club_crests/js_el_omrane.png",
+                     "e13de31a9420a649debe99168ff38494967b41bb8431f3d5529e810fe0434e09"),
+    "js omrane": ("assets/club_crests/js_el_omrane.png",
+                  "e13de31a9420a649debe99168ff38494967b41bb8431f3d5529e810fe0434e09"),
+}
+
+
+def owner_supplied_crest_bytes(team):
+    """Bytes of an owner-supplied crest for an exact club identity, else b""."""
+    import os
+    from hashlib import sha256
+    path, expected = _OWNER_CRESTS.get(identity(team), ("", ""))
+    if not path:
+        return b""
+    full = os.path.join(os.path.dirname(os.path.abspath(__file__)), path)
+    try:
+        with open(full, "rb") as fh:
+            data = fh.read()
+    except OSError:
+        return b""
+    return data if sha256(data).hexdigest() == expected else b""
+
+
 def exact_official_crest(team):
     return _OFFICIAL_CRESTS.get(identity(team), ("", ""))
 
