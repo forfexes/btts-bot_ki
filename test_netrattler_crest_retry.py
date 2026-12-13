@@ -137,7 +137,9 @@ def test_strict_send_rejects_wrong_or_opaque_cache_no_placeholder(monkeypatch):
     monkeypatch.setattr(cards, "save_card", no_send)
     row = _regular_fixture("UD Leiria vs Chaves", "Portugal - Liga 2")
     assert send_regular(cards, "mock-token", "mock-chat", "btts", row, "2099-12-07", logs.append) is None
-    assert len(calls) == 1
+    assert [url.rsplit("/", 1)[-1] for url, _ in calls] == [
+        "match_results", "match_results", "netrattler_crest_cache",
+    ]
     assert "Real team crest missing: UD Leiria" in logs[0]
     assert not cards._LOGO_CACHE
 
@@ -149,9 +151,14 @@ def test_configured_catalogue_off_also_rejects_existing_cached_urls(monkeypatch)
         _receipt_row("burgos", "Burgos", home), _receipt_row("cadiz", "Cadiz", away),
     ], {})
     monkeypatch.setenv("ENABLE_FOOTBALL_LOGOS_CC", "false")
+    deliveries = []
+    monkeypatch.setattr(cards, "_send_photo", lambda *args: deliveries.append(args))
     row = _regular_fixture("Burgos vs Cadiz", "Spain - LaLiga 2")
     assert send_regular(cards, "mock-token", "mock-chat", "btts", row, "2099-12-07") is None
-    assert len(calls) == 1
+    assert not deliveries
+    assert [url.rsplit("/", 1)[-1] for url, _ in calls] == [
+        "match_results", "match_results", "netrattler_crest_cache",
+    ]
 
 
 def test_catalogue_checks_every_known_candidate_instead_of_first_opponent(monkeypatch):
