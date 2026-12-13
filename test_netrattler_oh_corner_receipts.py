@@ -57,3 +57,16 @@ def test_feed_rejects_started_ambiguous_or_missing_kickoff():
     assert q.feed_corner_receipts("Alverca", "Casa Pia", "2026-12-13", NOW, rows=[feed_row(), other]) == {}
     bare = feed_row(); bare["raw"] = {}
     assert q.feed_corner_receipts("Alverca", "Casa Pia", "2026-12-13", NOW, rows=[bare]) == {}
+
+
+def test_rows_captured_in_this_run_are_used_before_the_database(monkeypatch):
+    import netrattler_keyless_odds as k
+    live = feed_row(); live.pop("imported_at")
+    live["match_date"] = "2026-12-13"
+    live["raw"]["captured_at"] = (NOW - timedelta(minutes=2)).isoformat()
+    monkeypatch.setattr(k, "RUN_CORNER_ROWS", [live])
+    monkeypatch.setattr(q, "_oh_db_rows", lambda day: [])
+    rows = q._oh_rows("2026-12-13")
+    assert rows and rows[0]["imported_at"] == live["raw"]["captured_at"]
+    got = q.feed_corner_receipts("Alverca", "Casa Pia", "2026-12-13", NOW, rows=rows)
+    assert got[9.5]["quote_observed_at"] == live["raw"]["captured_at"]
