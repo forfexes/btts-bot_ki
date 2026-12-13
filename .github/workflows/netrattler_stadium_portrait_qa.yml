@@ -5,6 +5,7 @@ name: NETRATTLER Portrait Stadium Master QA
     paths:
       - 'netrattler_stadium_portrait.py'
       - 'test_netrattler_stadium_portrait.py'
+      - 'test_netrattler_card_single_handle.py'
       - 'netrattler_card_team_form.py'
       - 'test_netrattler_card_team_form.py'
       - 'test_netrattler_premium_dispatch_gate.py'
@@ -30,7 +31,7 @@ jobs:
           python-version: '3.11'
       - run: pip install pillow pytest requests cairosvg
       - run: python -m compileall -q netrattler_stadium_portrait.py netrattler_stats_match_cards.py netrattler_premium_telegram_adapter.py
-      - run: python -m pytest -q -rs test_netrattler_stadium_portrait.py test_netrattler_card_team_form.py
+      - run: python -m pytest -q -rs test_netrattler_stadium_portrait.py test_netrattler_card_team_form.py test_netrattler_card_single_handle.py
         env:
           NETRATTLER_STADIUM_QA_PREVIEW_DIR: qa-stadium-previews
       - uses: actions/upload-artifact@v4
@@ -73,5 +74,5 @@ jobs:
         env:
           NETRATTLER_BLOCK_OVERPAINTED_MASTERS: '1'
         run: |
-          python -m pytest -q test_netrattler_stadium_portrait.py test_netrattler_card_team_form.py
+          python -m pytest -q test_netrattler_stadium_portrait.py test_netrattler_card_team_form.py test_netrattler_card_single_handle.py
           python -c "from netrattler_stadium_portrait import load_master; load_master()"
