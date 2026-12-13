@@ -41,7 +41,8 @@ def player_rows(payload, fx):
             row = dict(match_id='apif:' + str(fx['fixture']['id']), player_id=person['id'],
                        player_name=person['name'], team=own['name'], opponent=opp['name'],
                        league=fx['league']['name'], match_date=fx['fixture']['date'][:10],
-                       minutes=number(g.get('minutes')), position=g.get('position'), source='apif')
+                       minutes=number(g.get('minutes')), position=g.get('position'), source='apif',
+                       is_home=(tid == teams['home']['id']))
             for col, group, field in [('shots','shots','total'),('shots_on','shots','on'),
                 ('fouls_committed','fouls','committed'),('fouls_drawn','fouls','drawn'),
                 ('tackles','tackles','total'),('interceptions','tackles','interceptions'),
