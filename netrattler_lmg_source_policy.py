@@ -40,6 +40,24 @@ DECISIONS = {
     "sporteden": SourceDecision(
         "consumer live scores and statistics", "automated_extraction_prohibited",
         "not_eligible", "Terms prohibit scraping and extraction without permission"),
+    "opta": SourceDecision(
+        "football player-stat definitions; licensed feed candidate", "licence_required",
+        "reference_only", "Feed requires documented scope and entitlement; a bookmaker's Opta label is not access"),
+    "statmuse_fc": SourceDecision(
+        "football statistics glossary and coverage", "separate_api_licence_required",
+        "reference_only", "No automated aggregation or model-data use without applicable licence"),
+    "rotowire_soccer": SourceDecision(
+        "football player-stat and fantasy research pages", "consumer_automation_restricted",
+        "reference_only", "Public site is not a licensed bot feed"),
+    "bigdataball_soccer": SourceDecision(
+        "football offering mentioned in provider FAQ", "football_dataset_unverified",
+        "not_eligible", "No matching football dataset and reuse terms verified"),
+    "swish_analytics": SourceDecision(
+        "commercial sports pricing and odds product", "account_docs_required",
+        "not_eligible", "No verified football player-event schema and entitlement"),
+    "fantasy_team_advice": SourceDecision(
+        "US-sports fantasy and projections", "football_dataset_unverified",
+        "not_relevant", "No association-football player-event dataset verified"),
     "iscore_sports": SourceDecision(
         "user-entered local scorekeeping", "operator_controlled",
         "not_relevant", "Not a global live professional fixture feed"),
@@ -49,6 +67,25 @@ DECISIONS = {
     "keepthescore": SourceDecision(
         "self-managed scoreboards and scores", "own_scoreboards_api",
         "not_relevant", "API controls own scoreboards, not external leagues"),
+}
+
+
+# Manual documentation links only. These are not addresses for a collector and
+# must never be treated as a second proof of an observed player statistic.
+REFERENCE_URLS = {
+    "opta": (
+        "https://optaplayerstats.statsperform.com/en_GB/opta-event-definitions",
+        "https://www.statsperform.com/products/live-player-stats-and-opta-for-betting/",
+        "https://www.statsperform.com/faqs/stats-perform-faqs-pricing-licensing/",
+    ),
+    "statmuse_fc": (
+        "https://www.statmuse.com/product/data/fc",
+        "https://www.statmuse.com/terms/",
+    ),
+    "rotowire_soccer": (
+        "https://www.rotowire.com/soccer/stats.php",
+        "https://www.rotowire.com/termsandconditions.php",
+    ),
 }
 
 
@@ -126,3 +163,11 @@ def may_provide_live_tip_data(provider: str) -> bool:
 
 def may_provide_shadow_discovery(provider: str) -> bool:
     return decision(provider).goal_hunter in {"existing", "shadow_only"}
+
+def reference_links(provider: str) -> tuple[str, ...]:
+    """Return reviewed links for manual lookup, not a fetch or ingest target."""
+    source = decision(provider)
+    if source.goal_hunter != "reference_only":
+        return ()
+    key = str(provider or "").strip().casefold().replace(" ", "_")
+    return REFERENCE_URLS.get(key, ())
