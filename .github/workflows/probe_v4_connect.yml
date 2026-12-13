@@ -11,9 +11,13 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - run: pip install psycopg2-binary
+      - run: pip install requests
       - run: python scripts/probe_v4_connect.py
         env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          V2_SUPABASE_URL: ${{ secrets.V2_SUPABASE_URL }}
+          V2_SUPABASE_SERVICE_KEY: ${{ secrets.V2_SUPABASE_SERVICE_KEY }}
           V2_DATABASE_URL: ${{ secrets.V2_DATABASE_URL }}
           V3_DATABASE_URL: ${{ secrets.V3_DATABASE_URL }}
           V4_DATABASE_URL: ${{ secrets.V4_DATABASE_URL }}

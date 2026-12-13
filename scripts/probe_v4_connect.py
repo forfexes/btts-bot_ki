@@ -1,16 +1,14 @@
-"""Read-only: can GitHub reach V2/V3/V4 with the *_DATABASE_URL secrets? No secrets printed."""
-import os, re, socket
-from urllib.parse import urlsplit
-import psycopg2
-for name in ("V2_DATABASE_URL", "V3_DATABASE_URL", "V4_DATABASE_URL"):
-    url = os.getenv(name, "").strip()
-    if not url:
-        print(name, "NICHT GESETZT"); continue
+"""Read-only REST reachability for V1 (SUPABASE_*) and V2 (V2_SUPABASE_*). No secrets printed."""
+import os, requests
+for label, url_env, key_envs in (("V1", "SUPABASE_URL", ("SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_KEY")),
+                                 ("V2", "V2_SUPABASE_URL", ("V2_SUPABASE_SERVICE_KEY",))):
+    url = (os.getenv(url_env) or "").strip().rstrip("/")
+    key = next((os.getenv(k) for k in key_envs if os.getenv(k)), "")
+    if not url or not key:
+        print(label, "REST: URL oder Key nicht gesetzt"); continue
     try:
-        u = urlsplit(url); host = u.hostname or ""
-        kind = "pooler" if "pooler.supabase.com" in host else ("direkt" if host.startswith("db.") else "anderer")
-        c = psycopg2.connect(url, connect_timeout=15); cur = c.cursor()
-        cur.execute("select current_database(), round(pg_database_size(current_database())/1048576.0)")
-        print(name, "OK", kind, cur.fetchone()); c.close()
+        r = requests.get(url + "/rest/v1/", headers={"apikey": key, "Authorization": "Bearer " + key}, timeout=20)
+        paths = len((r.json() or {}).get("paths", {})) if r.ok else None
+        print(label, "REST HTTP", r.status_code, "| host:", url.split("//")[-1].split(".")[0][:6] + "…", "| Tabellen/Pfade:", paths)
     except Exception as e:
-        print(name, "FEHLER", kind if 'kind' in dir() else "", type(e).__name__, "|", re.sub(r"postgres(ql)?://\S+", "<url>", str(e))[:140].replace(url, "<url>"))
+        print(label, "REST FEHLER", type(e).__name__)
