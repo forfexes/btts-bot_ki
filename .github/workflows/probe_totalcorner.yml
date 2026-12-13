@@ -1,0 +1,15 @@
+name: Probe TotalCorner (read-only)
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [probe/totalcorner]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install requests
+      - run: python scripts/probe_totalcorner.py
