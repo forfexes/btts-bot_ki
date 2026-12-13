@@ -69,6 +69,20 @@ _OWNER_CRESTS = {
                      "396719f9fe7a03b45e174c5bb762921e2c19281c11fb28899ba4292901d23868"),
     "africain": ("assets/club_crests/club_africain.png",
                      "feedba84f933aa481772596a342f0c7c6fa1d1eae8113287cd802c1ffb89a0c0"),
+    "rfc seraing": ("assets/club_crests/rfc_seraing.png",
+                     "e8a2e1e748bf6eb63bf52db7354ae68caee494e212cd95af25936eac726da1dd"),
+    "seraing": ("assets/club_crests/rfc_seraing.png",
+                     "e8a2e1e748bf6eb63bf52db7354ae68caee494e212cd95af25936eac726da1dd"),
+    "beerschot": ("assets/club_crests/beerschot.png",
+                     "30947743ac50d1aaf357fb7f76ff6550bfc3b5973f6055fd58e0350937540361"),
+    "beerschot va": ("assets/club_crests/beerschot.png",
+                     "30947743ac50d1aaf357fb7f76ff6550bfc3b5973f6055fd58e0350937540361"),
+    "west ham united": ("assets/club_crests/west_ham_united.png",
+                     "dedfa7411ae58e066e8d10794cd428980eb19c616ed84ed9eeb29ee0d2b9391d"),
+    "west ham": ("assets/club_crests/west_ham_united.png",
+                     "dedfa7411ae58e066e8d10794cd428980eb19c616ed84ed9eeb29ee0d2b9391d"),
+    "bristol city": ("assets/club_crests/bristol_city.png",
+                     "72619dd41f09e2ab0823de5137b872048cf9df3e3b1bcaff5b7a8b3e6872e9d5"),
 }
 
 
