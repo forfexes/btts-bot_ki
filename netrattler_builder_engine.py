@@ -2045,7 +2045,17 @@ def run_builder_engine(
     logger: Optional[Callable[[str], Any]] = None,
     chat_id: Any = None,
     send_pick: Optional[Callable[[BuilderPick, str], Any]] = None,
+    verified_fixture_contexts: Optional[Dict] = None,
+    context_decision_at: Any = None,
 ) -> Tuple[int, List[BuilderPick]]:
+    if logger and verified_fixture_contexts is not None:
+        try:
+            from netrattler_matchup_context import production_snapshot
+            context_coverage = production_snapshot(raw_props, verified_fixture_contexts, context_decision_at)
+            logger(f"Pregame context coverage (shadow): {context_coverage}")
+        except Exception:
+            # Diagnostics cannot alter existing picks or prevent delivery.
+            pass
     normalized = deduplicate_props(raw_props)
     if logger and raw_props and len(normalized) < len(raw_props) * 0.5:
         # Report schema/provenance issues without dumping player names or full quote payloads.
