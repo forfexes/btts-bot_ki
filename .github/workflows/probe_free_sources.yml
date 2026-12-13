@@ -1,0 +1,15 @@
+name: Probe free data sources (read-only)
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [probe/free-sources]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install requests
+      - run: python scripts/probe_free_sources.py 2026-12-12
