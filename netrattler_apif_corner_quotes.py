@@ -159,7 +159,29 @@ def observed_corner_receipts(home,away,day,*,now=None):
 _OH_CACHE: dict = {}
 
 
+def _run_rows(day):
+    """Corner rows captured by the 1xBet/22bet collector in this very process (seconds old)."""
+    try:
+        from netrattler_keyless_odds import RUN_CORNER_ROWS
+    except Exception:
+        return []
+    out=[]
+    for r in list(RUN_CORNER_ROWS):
+        if str(r.get("match_date") or "")<str(day) or not str(r.get("selection") or "").startswith("over_"):
+            continue
+        out.append(dict(r,imported_at=(r.get("raw") or {}).get("captured_at")))
+    return out
+
+
 def _oh_rows(day):
+    """Corner over-rows for one match day: this run's own capture first, then the database copy."""
+    live=_run_rows(day)
+    if live:
+        return live+_oh_db_rows(day)
+    return _oh_db_rows(day)
+
+
+def _oh_db_rows(day):
     """Corner over-rows harvested for one match day (read-only REST call, cached)."""
     if day in _OH_CACHE:
         return _OH_CACHE[day]

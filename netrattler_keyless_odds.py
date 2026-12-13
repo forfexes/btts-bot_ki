@@ -291,7 +291,19 @@ def _x1_ht_rows(g: Mapping[str, Any], sub: Mapping[str, Any], host: str) -> List
     return out
 
 
+# Corner rows seen in THIS process, so the corner path can use them seconds after capture
+# (the database copy is only imported later and would be too old for the 15-minute card gate).
+RUN_CORNER_ROWS: List[Dict[str, Any]] = []
+
+
 def _x1_corner_rows(g: Mapping[str, Any], sub: Mapping[str, Any], host: str) -> List[Dict[str, Any]]:
+    rows = _x1_corner_rows_raw(g, sub, host)
+    RUN_CORNER_ROWS.extend(rows)
+    del RUN_CORNER_ROWS[:-20000]
+    return rows
+
+
+def _x1_corner_rows_raw(g: Mapping[str, Any], sub: Mapping[str, Any], host: str) -> List[Dict[str, Any]]:
     """Corners-Unterspiel von 22bet/1xBet (Titel im LineFeed): G4 Total, T9 = Over, T10 = Under (P = Linie).
     Nur Linien >= 6.5 (Gesamtspiel); Halbzeit-/Team-Totals haben kleinere Linien bzw. andere Gruppen. Echte Preise."""
     out: List[Dict[str, Any]] = []
