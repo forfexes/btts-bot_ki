@@ -385,6 +385,14 @@ def _badge_bytes(team):
     if _BADGE_CACHE.get(key):
         return _BADGE_CACHE[key]
     payload = b""
+    try:
+        from netrattler_crest_identity import owner_supplied_crest_bytes
+        payload = owner_supplied_crest_bytes(team)
+    except Exception:
+        payload = b""
+    if payload:
+        _BADGE_CACHE[key] = payload
+        return payload
 
     def accept(url):
         nonlocal payload
