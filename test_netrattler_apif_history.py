@@ -120,3 +120,14 @@ def test_plan_limit_on_one_date_does_not_abort_run():
     with pytest.raises(RuntimeError) as e:
         checked_response(resp)
     assert not isinstance(e.value, PlanLimitError)
+
+
+def test_player_rows_carry_is_home():
+    import netrattler_apif_history as h
+    fx = {'fixture': {'id': 9, 'date': '2026-12-01T15:00:00+00:00'}, 'league': {'name': 'L'},
+          'teams': {'home': {'id': 1, 'name': 'A'}, 'away': {'id': 2, 'name': 'B'}}}
+    payload = [{'team': {'id': t}, 'players': [{'player': {'id': 10 + t, 'name': 'P%d' % t},
+                'statistics': [{'games': {'minutes': 90}}]}]} for t in (1, 2)]
+    fn = [getattr(h, n) for n in dir(h) if n.endswith('player_rows') or n == 'player_rows']
+    rows = fn[0](payload, fx) if fn else []
+    assert {r['team']: r['is_home'] for r in rows} == {'A': True, 'B': False}
