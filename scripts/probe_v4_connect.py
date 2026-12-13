@@ -1,15 +1,11 @@
-"""Read-only: Tabellen und Zeilenzahlen von V2/V3 per REST. Keine Schluessel im Log."""
 import os, requests
-for label, url_env, key_env, dflt in (("V2","V2_SUPABASE_URL","V2_SUPABASE_SERVICE_KEY",""),
-                                      ("V3","V3_SUPABASE_URL","V3_SUPABASE_SERVICE_KEY","https://pqbfnfwnxdcofeufqeql.supabase.co")):
-    url=(os.getenv(url_env) or dflt).strip().rstrip("/"); key=os.getenv(key_env) or ""
-    h={"apikey":key,"Authorization":"Bearer "+key}
-    try:
-        spec=requests.get(url+"/rest/v1/",headers=h,timeout=20).json()
-        for t in sorted(p.strip("/") for p in spec.get("paths",{}) if p!="/" and "rpc" not in p):
-            r=requests.get(f"{url}/rest/v1/{t}?select=*&limit=1",headers={**h,"Prefer":"count=exact"},timeout=30)
-            cnt=r.headers.get("content-range","?").split("/")[-1]
-            cols=list(r.json()[0].keys())[:12] if r.ok and r.json() else []
-            print(label,t,"rows",cnt,"cols",cols)
-    except Exception as e:
-        print(label,"FEHLER",type(e).__name__)
+url=os.environ["V2_SUPABASE_URL"].rstrip("/"); k=os.environ["V2_SUPABASE_SERVICE_KEY"]
+h={"apikey":k,"Authorization":"Bearer "+k}
+def q(t,qs): return requests.get(f"{url}/rest/v1/{t}?{qs}",headers=h,timeout=60).json()
+for t in ("netrattler_match_history","player_match_stats"):
+    lo=q(t,"select=match_date&order=match_date.asc&limit=1"); hi=q(t,"select=match_date&order=match_date.desc&limit=1")
+    print("V2",t,"von",lo[0]["match_date"],"bis",hi[0]["match_date"])
+r=requests.get(f"{url}/rest/v1/player_match_stats?select=id&match_date=gte.2026-10-01&limit=1",headers={**h,"Prefer":"count=exact"},timeout=60)
+print("V2 player_match_stats ab 2026-10-01:",r.headers.get("content-range"))
+print("V2 stat_names:",sorted({x["stat_name"] for x in q("player_match_stats","select=stat_name&limit=2000")})[:25])
+print("V2 sources:",sorted({x["source"] for x in q("player_match_stats","select=source&limit=2000")}))
