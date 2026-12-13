@@ -19,7 +19,7 @@ GITHUB_TOKEN = os.getenv("GITHUB_TOKEN") or ""
 GITHUB_REPO = os.getenv("GITHUB_REPOSITORY") or "forfexes/btts-bot_ki"
 TG_TOKEN = os.getenv("TELEGRAM_TOKEN") or ""
 TG_CHAT = os.getenv("TELEGRAM_GROUP_STATS") or os.getenv("TELEGRAM_CHAT_ID") or ""
-DB_WARN_MB = float(os.getenv("DB_WARN_MB", "470"))
+DB_WARN_MB = float(os.getenv("DB_WARN_MB", "520"))
 
 
 def _sb(path: str, params: Optional[dict] = None, method: str = "GET", json_body: Any = None):

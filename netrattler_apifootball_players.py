@@ -141,7 +141,7 @@ def fetch_players(H, fixture_id, wait=65):
             raise
 
 
-BULK_PAUSE_MB = 440.0  # identisch mit DB-Trigger netrattler_bulk_capacity_guard
+BULK_PAUSE_MB = 6000.0  # Pro-Tarif; hart begrenzt der DB-Trigger netrattler_bulk_capacity_guard
 
 
 def db_paused():

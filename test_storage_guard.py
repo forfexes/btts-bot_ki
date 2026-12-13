@@ -1,17 +1,16 @@
 import netrattler_storage_guard as g
 
 def test_decide():
-    assert g.decide(327) == "ok"
-    assert g.decide(405) == "warn"
-    assert g.decide(425) == "trim"
-    assert g.decide(470) == "trim"
+    assert g.decide(455) == "ok"  # Pro-Tarif: 455 MB sind unkritisch
+    assert g.decide(530) == "warn"  # DB-Sperre greift bei 550 MiB
+    assert g.decide(5500) == "trim"
+    assert g.decide(7000) == "trim"
 
 
 def test_trim_keep_days_tiers():
-    assert g.trim_keep_days(418) == g.TRIM_KEEP_DAYS == 2
-    assert g.trim_keep_days(430) == 1
-    assert g.trim_keep_days(480) == 1
-    assert g.trim_keep_days(495) == 1
+    assert g.trim_keep_days(5500) == g.TRIM_KEEP_DAYS == 2
+    assert g.trim_keep_days(5600) == 1
+    assert g.trim_keep_days(7000) == 1
 
 
 def test_measurement_error_fails_closed(monkeypatch):

@@ -139,7 +139,7 @@ def capacity_reason(response):
     return ""
 
 
-STOP_MB = float(os.getenv("FPLCI_STOP_MB", "430"))  # <=0 disables; main DB limit is 500 MB
+STOP_MB = float(os.getenv("FPLCI_STOP_MB", "6000"))  # <=0 disables; main DB is on Pro (8 GB disk)
 
 
 def db_too_full():

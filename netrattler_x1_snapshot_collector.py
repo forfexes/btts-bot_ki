@@ -68,11 +68,11 @@ def already_snapshotted() -> set:
     return {x["match_name"] for x in r.json()} if r.ok and isinstance(r.json(), list) else set()
 
 
-STOP_MB = float(os.getenv("X1_SNAP_STOP_MB", "450"))
+STOP_MB = float(os.getenv("X1_SNAP_STOP_MB", "6000"))
 
 
 def db_too_full() -> bool:
-    """Backpressure: ab STOP_MB (Limit 500) keine neuen Snapshots schreiben (regenerierbare Schattendaten)."""
+    """Backpressure: ab STOP_MB (Pro, 8 GB Platte) keine neuen Snapshots schreiben (regenerierbare Schattendaten)."""
     try:
         r = requests.post(f"{SB}/rest/v1/rpc/db_size_mb", headers=H, json={}, timeout=20)
         d = r.json() if r.ok else {}

@@ -1,4 +1,4 @@
-"""Storage guard for the main Supabase project (limit 500 MB).
+"""Storage guard for the main Supabase project (Pro plan, 8 GB disk).
 Reads db_size_mb() RPC. Read-only diagnostics and optional alerting only.
 No automatic snapshot deletion, REINDEX, or other database maintenance."""
 import os
@@ -10,8 +10,8 @@ import requests
 SB = (os.getenv("SUPABASE_URL") or "").rstrip("/")
 KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_KEY") or ""
 H = {"apikey": KEY, "Authorization": f"Bearer {KEY}", "Content-Type": "application/json"}
-WARN_MB = float(os.getenv("STORAGE_WARN_MB", "400"))
-TRIM_MB = float(os.getenv("STORAGE_TRIM_MB", "415"))
+WARN_MB = float(os.getenv("STORAGE_WARN_MB", "520"))
+TRIM_MB = float(os.getenv("STORAGE_TRIM_MB", "5500"))
 TRIM_KEEP_DAYS = int(os.getenv("STORAGE_TRIM_KEEP_DAYS", "2"))
 
 
@@ -25,7 +25,7 @@ def decide(mb: float) -> str:
 
 def trim_keep_days(mb: float) -> int:
     """Gestaffelt: je voller die DB, desto kuerzer bleiben die (regenerierbaren) x1-Snapshots erhalten."""
-    if mb >= TRIM_MB + 10:  # 425+ MiB: only retain one day (430 MB reached with 2 days kept)
+    if mb >= TRIM_MB + 100:  # nahe der Grenze: nur noch ein Tag
         return 1
     return TRIM_KEEP_DAYS
 
@@ -69,7 +69,7 @@ def run() -> dict:
         info.update(mb=mb, action=action, tables=d.get("tables"))
         if action != "ok":
             info["maintenance"] = "manual_review_required_no_destructive_operations"
-            alert(f"⚠️ Supabase Hauptdatenbank {mb:.0f} MB (Limit 500). Aktion: {action}")
+            alert(f"⚠️ Supabase Hauptdatenbank {mb:.0f} MB (Pro, 8 GB Platte). Aktion: {action}")
     if SB and KEY:
         requests.post(f"{SB}/rest/v1/netrattler_card_diag", headers=H, json={"info": info}, timeout=20)
     print(json.dumps(info)[:400])
