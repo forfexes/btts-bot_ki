@@ -44,3 +44,16 @@ def test_same_match_from_two_sources_is_counted_once(monkeypatch):
     bot = SimpleNamespace(_fd_co_uk_load_csv=lambda league: [], API_FOOTBALL_LEAGUES={"L": 1}, log=Mock())
     st.install(bot)
     assert len(bot._ntr_corner_history("L")) == 2
+
+
+def test_player_rows_carry_home_flag():
+    import netrattler_espn_player_import as pi
+    js = {"rosters": [
+        {"homeAway": "home", "team": {"id": "1", "displayName": "A"}, "roster": [
+            {"athlete": {"id": "9", "displayName": "X Y"}, "stats": [{"name": "appearances", "value": 1}]}]},
+        {"team": {"id": "2", "displayName": "B"}, "roster": [
+            {"athlete": {"id": "8", "displayName": "Z W"}, "stats": [{"name": "appearances", "value": 1}]}]}],
+        "header": {"competitions": [{"competitors": [
+            {"homeAway": "home", "team": {"id": "1"}}, {"homeAway": "away", "team": {"id": "2"}}]}]}}
+    rows = pi.rows_from_summary(js, {"id": "5", "date": "2026-12-12T10:00Z"}, "L")
+    assert {r["player_name"]: r["is_home"] for r in rows} == {"X Y": True, "Z W": False}
