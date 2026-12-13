@@ -75,21 +75,14 @@ class T(unittest.TestCase):
         self.assertTrue(all(r["player_key"] == "a" for r in out))
         self.assertEqual(max(r["match_date"] for r in out), "2026-10-20")
 
-    def test_plan_writes_delta_only_new_and_recent(self):
-        out = [{"event_id": "2026-10-01:a", "match_date": "2026-10-01"},   # unveraendert, alt -> skip
-               {"event_id": "2026-11-30:a", "match_date": "2026-11-30"},   # juengst -> refresh
-               {"event_id": "2026-10-05:b", "match_date": "2026-10-05"}]   # neu -> schreiben
-        existing = {"2026-10-01:a": ("a", "2026-10-01"), "2026-11-30:a": ("a", "2026-11-30"),
-                    "2026-09-01:c": ("c", "2026-09-01"), "legacyc": ("c", "2026-09-01")}
-        write, stale = g.plan_writes(out, existing, today="2026-12-03", refresh_days=7)
-        self.assertEqual({o["event_id"] for o in write}, {"2026-11-30:a", "2026-10-05:b"})
-        self.assertEqual(stale, ["2026-09-01:c", "legacyc"])
+    def test_same_event_id_for_another_player_does_not_block_new_key(self):
+        old = {("a", "same"): {"match_date": "2026-10-01"}}
+        row = {"player_key": "b", "event_id": "same", "match_date": "2026-10-01"}
+        self.assertEqual(g.plan_writes([row], old, {}, "2026-11-30"), [row])
 
-    def test_plan_writes_unknown_existing_falls_back_to_full_write(self):
-        out = [{"event_id": "x", "match_date": "2026-01-01"}]
-        write, stale = g.plan_writes(out, None, today="2026-12-03")
-        self.assertEqual(write, out)
-        self.assertEqual(stale, [])
+    def test_storage_inventory_failure_never_defaults_to_full_write(self):
+        with self.assertRaises(ValueError):
+            g.plan_writes([], None, {}, "2026-11-30")
 
 
 if __name__ == "__main__":

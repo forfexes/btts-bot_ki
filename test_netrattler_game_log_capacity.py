@@ -25,7 +25,7 @@ class SyncTests(unittest.TestCase):
         rows=[dict(self.row, event_id=f'id{i}') for i in range(1001)]
         with patch.multiple(sync,SB='https://example.invalid',SK='mock',fetch_all=Mock(return_value=[]),
                             build_canonical=Mock(return_value=[]),trim_rows=Mock(return_value=rows),
-                            fetch_existing_keys=Mock(return_value={'old':('other','2025-01-01')})):
+                            fetch_existing_keys=Mock(return_value={}),fetch_recent_values=Mock(return_value={})):
             self.assertEqual(sync.main(),75)
         delete.assert_not_called()
     @patch.object(sync.requests,'post')
