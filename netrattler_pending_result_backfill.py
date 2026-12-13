@@ -137,24 +137,35 @@ def _get_retry(url: str, params: Dict[str, str], tries: int = 3) -> Any:
     raise QuotaThrottled(f"HTTP {last} nach {tries} Versuchen: {url.rsplit('/', 1)[-1]}")
 
 
+def _all_pages(table: str, params: Dict[str, str], page: int = 1000, max_pages: int = 30) -> List[Dict[str, Any]]:
+    """Supabase liefert hoechstens 1000 Zeilen je Antwort, auch bei groesserem limit.
+
+    Ohne Blaettern sah der Nachtrag von den aelteren offenen Tipps nur eine zufaellige
+    Teilmenge (2026-12-13: ~2900 offen, 1000 gelesen), viele Spieltage nie."""
+    out: List[Dict[str, Any]] = []
+    for n in range(max_pages):
+        data = _get_retry(f"{SB}/rest/v1/{table}", {
+            **params, "order": "tip_id.asc", "limit": str(page), "offset": str(n * page)}).json()
+        if not isinstance(data, list):
+            raise RuntimeError("Invalid pending-tip response")
+        out.extend(data)
+        if len(data) < page:
+            return out
+    raise RuntimeError("Incomplete pending backfill read")
+
+
 def pending_tips(since_days: int = None, until_days: float = None) -> List[Dict[str, Any]]:
     now = datetime.now(timezone.utc)
     since = (now - timedelta(days=MAX_DAYS if since_days is None else since_days)).isoformat()
     until = (now - (timedelta(hours=6) if until_days is None else timedelta(days=until_days))).isoformat()
-    r = _get_retry(f"{SB}/rest/v1/tips", {
+    tips = _all_pages("tips", {
         "select": "tip_id,market,match,date,builder_legs,message_text,created_at", "status": "eq.pending",
-        "created_at": f"gte.{since}", "and": f"(created_at.lte.{until})", "limit": "5000"})
-    tips = r.json()
-    if not isinstance(tips, list):
-        raise RuntimeError("Invalid pending-tip response")
+        "created_at": f"gte.{since}", "and": f"(created_at.lte.{until})"})
     # Builders are stored separately; include all published legs and their own dates.
-    r = _get_retry(f"{SB}/rest/v1/netrattler_builder_picks", {
+    builders = _all_pages("netrattler_builder_picks", {
         "select": "tip_id,match_date,legs,created_at", "status": "eq.pending",
         "telegram_msg_id": "not.is.null", "created_at": f"gte.{since}",
-        "and": f"(created_at.lte.{until})", "limit": "5000"})
-    builders = r.json()
-    if not isinstance(builders, list) or len(tips) >= 5000 or len(builders) >= 5000:
-        raise RuntimeError("Incomplete pending backfill read")
+        "and": f"(created_at.lte.{until})"})
     return tips + builders
 
 
