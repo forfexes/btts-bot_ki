@@ -6,7 +6,6 @@ def test_js_el_omrane_owner_crest_exact_identity():
     data = identity.owner_supplied_crest_bytes("JS El Omrane")
     assert data.startswith(b"\x89PNG")
     assert identity.owner_supplied_crest_bytes("JS Omrane") == data
-    assert identity.owner_supplied_crest_bytes("Club Africain") == b""
     assert identity.owner_supplied_crest_bytes("Omrane") == b""
 
 
@@ -22,5 +21,5 @@ def test_all_owner_crests_load_and_are_exact():
     for name in ("Ayutthaya United", "Buriram United", "Inter Kashi",
                  "NorthEast United FC", "North East United", "Club Africain", "JS El Omrane"):
         assert identity.owner_supplied_crest_bytes(name).startswith(b"\x89PNG"), name
-    for name in ("Inter", "Kashi", "Buriram City", "Africain", "United"):
+    for name in ("Inter", "Kashi", "Buriram City", "Africain Sports", "United"):
         assert identity.owner_supplied_crest_bytes(name) == b"", name

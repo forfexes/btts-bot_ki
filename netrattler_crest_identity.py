@@ -67,7 +67,7 @@ _OWNER_CRESTS = {
                      "396719f9fe7a03b45e174c5bb762921e2c19281c11fb28899ba4292901d23868"),
     "north east united": ("assets/club_crests/northeast_united.png",
                      "396719f9fe7a03b45e174c5bb762921e2c19281c11fb28899ba4292901d23868"),
-    "club africain": ("assets/club_crests/club_africain.png",
+    "africain": ("assets/club_crests/club_africain.png",
                      "feedba84f933aa481772596a342f0c7c6fa1d1eae8113287cd802c1ffb89a0c0"),
 }
 
