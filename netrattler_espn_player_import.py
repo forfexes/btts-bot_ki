@@ -128,6 +128,12 @@ def rows_from_summary(js, event, league_name):
     for i, ros in enumerate(rosters):
         team = names[i]
         opp = names[1 - i] if len(names) == 2 else None
+        side = ros.get("homeAway")
+        if side not in ("home", "away"):
+            tid = str((ros.get("team") or {}).get("id") or "")
+            for c in (((js or {}).get("header") or {}).get("competitions") or [{}])[0].get("competitors") or []:
+                if str((c.get("team") or {}).get("id") or "") == tid and c.get("homeAway") in ("home", "away"):
+                    side = c["homeAway"]
         for p in ros.get("roster") or []:
             ath = p.get("athlete") or {}
             stats = {s.get("name"): s.get("value") for s in (p.get("stats") or []) if s.get("name")}
@@ -140,6 +146,8 @@ def rows_from_summary(js, event, league_name):
             row = {"match_id": f"espn-{event.get('id')}", "player_id": pid, "player_name": ath.get("displayName"),
                    "team": team, "opponent": opp, "league": league_name, "match_date": day,
                    "position": (p.get("position") or {}).get("abbreviation"), "source": "espn"}
+            if side in ("home", "away"):
+                row["is_home"] = side == "home"
             for k, col in STAT_MAP.items():
                 if k in stats and stats[k] is not None:
                     row[col] = int(round(float(stats[k])))

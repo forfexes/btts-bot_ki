@@ -4,6 +4,14 @@ import os
 import requests
 
 
+def _ident(name):
+    try:
+        from netrattler_crest_identity import identity
+        return identity(name)
+    except Exception:
+        return str(name or '').strip().lower()
+
+
 def install(bot):
     original = getattr(bot, '_fd_co_uk_load_csv', None)
     if not callable(original) or getattr(getattr(bot, '_ntr_corner_history', None), '_api_corner_store', False):
@@ -45,8 +53,16 @@ def install(bot):
                         _source='api-football') for x in rows]
                 except (requests.RequestException, ValueError, TypeError, KeyError):
                     bot.log('API corner history unavailable; using existing measured history', 'WARN')
+        # The same match can arrive from API-Football and ESPN: keep one row per match.
+        merged, seen = [], set()
+        for row in cache[lid]:
+            key = (str(row.get('Date'))[:10], _ident(row.get('HomeTeam')), _ident(row.get('AwayTeam')))
+            if key in seen:
+                continue
+            seen.add(key)
+            merged.append(row)
         # Prefer the existing CSV when both sources contain the same match.
-        return cache[lid] + base
+        return merged + base
 
     load._api_corner_store = True
     bot._ntr_corner_history = load
