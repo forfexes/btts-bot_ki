@@ -1,6 +1,8 @@
 name: Probe V4 connect (read-only)
 on:
   workflow_dispatch: {}
+  push:
+    branches: [probe/v4-connect]
 permissions:
   contents: read
 jobs:
