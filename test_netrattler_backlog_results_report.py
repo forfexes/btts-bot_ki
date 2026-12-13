@@ -31,5 +31,17 @@ class BacklogTests(unittest.TestCase):
         self.assertEqual(R.resolve({"match": "A vs B", "date": "2026-11-08"}, idx)[1], "ambiguous fixture match")
 
 
+class FotmobShape(unittest.TestCase):
+    def test_fotmob_shape(self):
+        import unittest.mock as m
+        import netrattler_fotmob_results as fm
+        rows = [{"home_team": "A", "away_team": "B", "home_score": 2, "away_score": 1, "ht_home": None, "ht_away": None}]
+        with m.patch.object(fm, "fetch_results", return_value=rows):
+            fx_ = R.fotmob_fixtures("2026-11-08")
+        idx = R.build_index(fx_)
+        self.assertEqual(list(idx.values())[0][0][1], (2, 1))
+        self.assertIsNone(list(idx.values())[0][0][2])
+
+
 if __name__ == "__main__":
     unittest.main()
