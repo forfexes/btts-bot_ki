@@ -94,3 +94,16 @@ class T(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HomeAwayTests(unittest.TestCase):
+    def test_home_flag_sets_both_teams_and_unknown_stays_absent(self):
+        import netrattler_game_log_sync as g
+        base = {"match_id": 5, "player_id": 9, "player_name": "Chase Adams", "match_date": "2026-10-14",
+                "minutes": 90, "team": "Leeds", "opponent": "Bury"}
+        a = g.to_log_row({**base, "is_home": False})
+        self.assertEqual((a["home_team"], a["away_team"]), ("Bury", "Leeds"))
+        b = g.to_log_row({**base, "is_home": True})
+        self.assertEqual((b["home_team"], b["away_team"]), ("Leeds", "Bury"))
+        c = g.to_log_row({**base, "is_home": None})
+        self.assertNotIn("home_team", c)
