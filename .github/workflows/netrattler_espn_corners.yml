@@ -1,0 +1,36 @@
+name: NETRATTLER ESPN Ecken- und Torhistorie
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: Anzahl Tage
+        default: "3"
+      offset:
+        description: Start in Tagen vor heute
+        default: "0"
+  schedule:
+    - cron: "50 4,10,16,22 * * *"
+permissions:
+  contents: read
+concurrency:
+  group: netrattler-espn-corners
+  cancel-in-progress: false
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install requests pytest
+      - run: python -m pytest -q test_netrattler_espn_corners.py test_netrattler_corner_history_pagination.py
+      - name: Import
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          ESPN_DAYS: ${{ github.event.inputs.days || '3' }}
+          ESPN_START_OFFSET: ${{ github.event.inputs.offset || '0' }}
+        run: python netrattler_espn_corners.py
