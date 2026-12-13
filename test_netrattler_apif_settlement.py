@@ -74,3 +74,15 @@ def test_adjacent_utc_day_is_fetched_without_relabeling_or_duplicate_details():
         rows,_=api.collect([tip],settlement.match_parts,settlement.row_date,lambda a,b:a==b,lambda s:None)
     assert len(rows)==1 and rows[0]['match_date']==actual
     assert sum(url.endswith('/fixtures/players') for url,params in requests_seen)==1
+
+
+def test_goal_only_markets_skip_detail_calls_and_old_days_are_reachable():
+    day=(datetime.now(timezone.utc).date()-timedelta(days=90)).isoformat()
+    tip={'match':'Alpha vs Beta','match_date':day,'market':'over25'}
+    with patch.dict('os.environ',{'API_FOOTBALL_KEYS':'test','SETTLEMENT_APIF_ADJACENT_DAYS':'0',
+                                  'SETTLEMENT_APIF_LOOKBACK_DAYS':'120'}), \
+         patch.object(api.requests,'get',side_effect=[response([fixture(day)])]) as get:
+        rows,people=api.collect([tip],settlement.match_parts,settlement.row_date,lambda a,b:a==b,lambda s:None)
+    assert len(rows)==1 and people==[] and get.call_count==1
+    assert api.detail_needs({'market':'corners'})==(False,True)
+    assert api.detail_needs({'market':'scorer'})==(True,True)

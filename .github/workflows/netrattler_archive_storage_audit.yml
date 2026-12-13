@@ -105,9 +105,9 @@ jobs:
               if "tenant/user" in msg and "not found" in msg:
                   cause = "PROJECT_NOT_FOUND_BY_POOLER: check V3 project ref, pooler region and user"
               elif "password authentication failed" in msg:
-                  cause = "AUTH_FAILURE: check V3_DATABASE_URL password"
+                  cause = f"AUTH_FAILURE: check {target.upper()}_DATABASE_URL password"
               elif "name or service not known" in msg or "could not translate host" in msg:
-                  cause = "DNS_FAILURE: check V3_DATABASE_URL hostname"
+                  cause = f"DNS_FAILURE: check {target.upper()}_DATABASE_URL hostname"
               elif "timeout" in msg or "connection refused" in msg:
                   cause = "NETWORK_FAILURE: check V3 project status/connection route"
               else:

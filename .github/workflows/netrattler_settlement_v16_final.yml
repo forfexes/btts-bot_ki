@@ -47,7 +47,7 @@ concurrency:
 jobs:
   settlement:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -83,12 +83,12 @@ jobs:
           python -m pytest -q test_settlement_final_tip_sync.py test_stale_pending_void.py test_stale_void.py test_void_reconcile.py test_settlement_changed_only.py test_builder_result_settlement.py test_settlement_club_prefix.py test_settlement_german_1x2_and_source_sync.py test_confirmed_void_not_reopened.py test_espn_ht_backfill.py test_settlement_adjacent_day.py test_settlement_adjacent_day_load.py test_card_only_results.py test_builder_synthetic_quote.py test_rapid_result_day.py test_pending_stored_results.py test_settlement_womens_slug.py test_settlement_category_names.py test_settlement_beer_sheva_alias.py test_learning_events_changed_only.py
           python -m unittest -v test_pending_result_backfill.py
       - name: Pending tips result backfill (published singles and builder legs)
-        timeout-minutes: 15
+        timeout-minutes: 20
         env:
-          BACKFILL_APIF_LOOKBACK_DAYS: "14"
-          BACKFILL_APIF_MAX_DAYS: "30"
+          BACKFILL_APIF_LOOKBACK_DAYS: "120"  # API-Football Ultra: 1 call per day of fixtures
+          BACKFILL_APIF_MAX_DAYS: "130"
           BACKFILL_DEEP_DAYS: "120"
-          BACKFILL_DEEP_MAX_DAYS: "20"
+          BACKFILL_DEEP_MAX_DAYS: "120"
           API_FOOTBALL_KEYS: ${{ secrets.API_FOOTBALL_KEYS }}
           RAPIDAPI_KEY: ${{ secrets.RAPIDAPI_KEY }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -105,8 +105,9 @@ jobs:
       - name: Run Settlement V25 MULTISOURCE
         env:
           API_FOOTBALL_KEYS: ${{ secrets.API_FOOTBALL_KEYS }}
-          SETTLEMENT_APIF_LOOKBACK_DAYS: "14"
-          SETTLEMENT_APIF_MAX_CALLS: "250"
+          SETTLEMENT_APIF_LOOKBACK_DAYS: "120"
+          SETTLEMENT_APIF_MAX_CALLS: "3000"
+          SETTLEMENT_APIF_MAX_SECONDS: "900"
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}

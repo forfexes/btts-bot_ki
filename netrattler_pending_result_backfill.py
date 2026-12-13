@@ -29,7 +29,7 @@ H = {"apikey": SK, "Authorization": f"Bearer {SK}"}
 MAX_DAYS = int(os.getenv("BACKFILL_MAX_DAYS", "21"))
 MAX_HT = int(os.getenv("BACKFILL_MAX_HT", "400"))
 APIF_MAX_DAYS = int(os.getenv("BACKFILL_APIF_MAX_DAYS", "10"))
-APIF_LOOKBACK_DAYS = max(1,min(30,int(os.getenv('BACKFILL_APIF_LOOKBACK_DAYS','1'))))
+APIF_LOOKBACK_DAYS = max(1,min(180,int(os.getenv('BACKFILL_APIF_LOOKBACK_DAYS','1'))))
 RAPID_MAX_DAYS = int(os.getenv("BACKFILL_RAPID_MAX_DAYS", "1"))  # free plan: 100 requests/MONTH
 # Deep window: tips older than MAX_DAYS were never revisited, so their days
 # stayed PENDING forever (e.g. 2026-09-01..13 had no stored results at all).
