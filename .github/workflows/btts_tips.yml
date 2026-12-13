@@ -368,8 +368,10 @@ jobs:
           NETRATTLER_OVER25_MIN_PROB: "54"
           NETRATTLER_OVER25_MIN_EDGE: "0.02"
           # Keine erzwungenen Tipps: brauchbare Modelle, echte Quoten und valide Historie bleiben erforderlich.
-          NETRATTLER_OVER15_HT_MIN_PROB: "50"
-          NETRATTLER_OVER15_HT_MIN_EDGE: "0.02"
+          # Over 1.5 HT: 4 of 23 settled tips won since 2026-11-01 (17 %) although the model
+          # stated 50-59 %; a 50 % floor therefore sends mostly losing tips. Raised on 2026-12-13.
+          NETRATTLER_OVER15_HT_MIN_PROB: "65"
+          NETRATTLER_OVER15_HT_MIN_EDGE: "0.05"
           NETRATTLER_BTTS_HT_MIN_PROB: "32"
           NETRATTLER_BTTS_HT_MIN_EDGE: "0.01"
           NETRATTLER_CORNER_MIN_PROB: "58"
