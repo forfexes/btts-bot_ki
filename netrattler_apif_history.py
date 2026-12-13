@@ -4,7 +4,15 @@ import json
 from datetime import datetime, timezone, timedelta
 import requests
 from netrattler_apif_response import PlanLimitError, checked_response, number
-from netrattler_apifootball_players import PRIORITY
+from netrattler_apifootball_players import PRIORITY as _BASE_PRIORITY
+
+# Ultra plan (75k requests/day): history for every league the bot can tip, small ones included
+# (Egypt 233, Indonesia 274, Thailand 296, India 323, Saudi 307, Greece 197, Ukraine 235, Poland 106,
+# Denmark 119, Sweden 113, Norway 103, Scotland 179, Brazil 71, Argentina 128, Mexico 262, Japan 98,
+# Australia 188, Korea 292, MLS 253, Honduras 234, Czech 345, Romania 283, Croatia 210, Serbia 286).
+PRIORITY = list(_BASE_PRIORITY) + [lid for lid in (
+    233, 274, 296, 323, 307, 197, 235, 106, 119, 113, 103, 179, 71, 128, 262, 98, 188, 292, 253, 234, 345, 283, 210, 286)
+    if lid not in _BASE_PRIORITY]
 
 BASE = 'https://v3.football.api-sports.io'
 
@@ -71,7 +79,7 @@ class Importer:
         if not self.api_key:
             raise RuntimeError('API-Football configuration missing')
         self.calls = 0
-        self.max_calls = min(600, int(os.getenv('APIF_HISTORY_MAX_CALLS', '550')))
+        self.max_calls = min(6000, int(os.getenv('APIF_HISTORY_MAX_CALLS', '2500')))
         self.ceiling = min(6000, float(os.getenv('APIF_HISTORY_MAX_MB', '6000')))
         self.initial_mb = self.capacity()
 
@@ -139,7 +147,7 @@ class Importer:
                 if tid not in teams:
                     targets.append((tid, fx['league']['id'], fx['league']['season']))
                     teams.add(tid)
-        targets = targets[:min(32, int(os.getenv('APIF_HISTORY_MAX_TEAMS', '16')))]
+        targets = targets[:min(200, int(os.getenv('APIF_HISTORY_MAX_TEAMS', '16')))]
         history = {}
         for tid, lid, season in targets:
             for fx in self.api('/fixtures', {'team': tid, 'league': lid, 'last': 15, 'status': 'FT'}):
@@ -148,7 +156,7 @@ class Importer:
         # Prioritise complete team windows in target order, not random leagues.
         saved_players = saved_corners = player_calls = corner_calls = 0
         player_budget_full = False
-        max_rows = min(3000, int(os.getenv('APIF_HISTORY_MAX_PLAYER_ROWS', '2400')))
+        max_rows = min(40000, int(os.getenv('APIF_HISTORY_MAX_PLAYER_ROWS', '2400')))
         for fid, fx in history.items():
             if self.calls + 2 > self.max_calls:
                 break
