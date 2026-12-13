@@ -1,5 +1,5 @@
 from datetime import date
-from netrattler_var_history import history
+from netrattler_var_history import LEAGUES, MAX_CALLS, MAX_FIXTURES, history
 
 
 def test_bounded_history_preserves_unknown_absence():
@@ -12,7 +12,7 @@ def test_bounded_history_preserves_unknown_absence():
             return [{'fixture':{'id':params['league'],'date':'2026-11-01T12:00:00Z','status':{'short':'FT'}},'league':{'id':params['league']},'teams':{}}]
         return [{'type':'Var','detail':'Goal cancelled'}] if params['fixture']==39 else []
     result=history(api,date(2026,11,4),2)
-    assert len(calls)==20 and result['fixture_count']==2 and result['var_events']==1
+    assert len(calls)==2 * len(LEAGUES) + 2 and result['fixture_count']==2 and result['var_events']==1
     assert all(not r['no_var_inferred'] and not r['tip_eligible'] for r in result['fixtures'])
     assert {r['fixture_id'] for r in result['fixtures']}=={39,140}
 
@@ -23,6 +23,33 @@ def test_missing_event_coverage_skips_fixture_downloads():
         calls.append(path)
         return []
     result=history(api,date(2026,11,5))
-    assert calls==['/leagues']*9
+    assert calls==['/leagues']*len(LEAGUES)
     assert result['fixture_count']==0
     assert not any(c['events_available'] for c in result['league_coverage'].values())
+
+def test_swiss_super_league_requests_own_metadata_and_keeps_absence_unknown():
+    calls = []
+
+    def api(path, params):
+        calls.append((path, params))
+        if path == '/leagues':
+            return [{'league': {'id': 207}, 'seasons': [{'year': 2026, 'coverage': {
+                'fixtures': {'events': True},
+            }}]}] if params['id'] == 207 else []
+        if path == '/fixtures':
+            assert params['league'] == 207
+            return [{
+                'fixture': {'id': 1234, 'status': {'short': 'FT'}, 'date': '2026-11-05T19:30:00Z'},
+                'league': {'id': 207},
+            }]
+        assert path == '/fixtures/events' and params['fixture'] == 1234
+        return []
+
+    result = history(api, date(2026, 11, 6))
+    assert result['league_coverage']['207'] == {
+        'events_available': True, 'var_coverage': 'unverified',
+    }
+    row, = result['fixtures']
+    assert row['league']['id'] == 207 and row['events'] == []
+    assert not row['no_var_inferred'] and not row['tip_eligible']
+    assert MAX_CALLS == 2 * len(LEAGUES) + MAX_FIXTURES == 56
