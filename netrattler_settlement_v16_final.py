@@ -84,6 +84,8 @@ RESULT_TABLES = {
     "match_results": ["match_date"],  # 🆕 Primär: SofaScore post-match (alle Ligen!)
     "international_results": ["date", "match_date", "Date", "game_date", "event_date"],
     "football_historical_matches": ["match_date", "Date", "game_date", "utc_date", "event_date"],
+    # Gemessene Ecken + Tore (API-Football /fixtures/statistics und ESPN wonCorners); Seiten per Team-ID gemappt.
+    "netrattler_api_corner_history": ["match_date"],
 }
 PLAYER_STATS_TABLES = {
     "player_match_stats": ["match_date", "date", "event_date", "created_at"],
