@@ -1716,6 +1716,7 @@ def build_builder_picks(
     match_contexts: Optional[Sequence[Dict[str, Any]]] = None,
     match_date: Optional[str] = None,
     max_builders: Optional[int] = None,
+    leg_filter: Optional[Callable[[Any], bool]] = None,
 ) -> List[BuilderPick]:
     props = deduplicate_props(raw_props)
     FUNNEL.clear()
@@ -1739,6 +1740,11 @@ def build_builder_picks(
     props = [p for p in props if p.edge >= 0]
     FUNNEL['after_edge_ge0'] = len(props)
     FUNNEL['cats_after_edge'] = _cat_counts(props)
+    if leg_filter is not None:
+        # Nur Beine kombinieren, die die Karten-Pruefung bestehen koennen; sonst
+        # wird jeder Builder erst beim Senden verworfen und nichts kommt an.
+        props = [p for p in props if leg_filter(p)]
+        FUNNEL['after_card_gate'] = len(props)
 
     candidates: List[BuilderPick] = []
     _ext(candidates, '_shot_ladders', _shot_ladders, props, match_contexts or [], run_date)
@@ -2045,6 +2051,7 @@ def run_builder_engine(
     logger: Optional[Callable[[str], Any]] = None,
     chat_id: Any = None,
     send_pick: Optional[Callable[[BuilderPick, str], Any]] = None,
+    leg_filter: Optional[Callable[[Any], bool]] = None,
 ) -> Tuple[int, List[BuilderPick]]:
     normalized = deduplicate_props(raw_props)
     if logger and raw_props and len(normalized) < len(raw_props) * 0.5:
@@ -2108,7 +2115,7 @@ def run_builder_engine(
         logger("MASTER BUILDER rejected by category: " + ", ".join(
             f"{k}={v}" for k, v in sorted(category_rejections.items())
         ))
-    picks = build_builder_picks(raw_props, match_contexts, match_date)
+    picks = build_builder_picks(raw_props, match_contexts, match_date, leg_filter=leg_filter)
     if logger:
         _strict = str(os.getenv("NETRATTLER_BUILDER_STRICT_EDGE", "false")).lower() in {"1", "true", "yes", "on"}
         logger(f"MASTER BUILDER mode={'STRICT_EDGE' if _strict else 'COMPAT_REAL_ODDS'}")

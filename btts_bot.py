@@ -20734,7 +20734,7 @@ def get_top_scorers(league_id, season):
     scorers = []
     for entry in response[:20]:
         player = entry.get("player", {})
-        stats = entry.get("statistics", [{}])[0]
+        stats = (entry.get("statistics") or [{}])[0]  # API liefert teils leere Liste
         goals = stats.get("goals", {})
         games = stats.get("games", {})
         goals_total = goals.get("total", 0) or 0
@@ -28354,8 +28354,16 @@ def main():
                     log("   🏗️ Builder nicht gesendet: Originalkarte unvollständig; kein Text-Fallback", "WARN")
                     return None
 
+                _card_gate_stats = {}
+                try:
+                    from netrattler_visual_gate import builder_leg_filter
+                    _card_leg_filter = builder_leg_filter(str(target_date), _card_gate_stats)
+                except Exception as _gate_exc:
+                    log(f"   🏗️ Karten-Vorfilter nicht verfuegbar: {type(_gate_exc).__name__}", "WARN")
+                    _card_leg_filter = None
                 _sent_n, _picks = run_builder_engine(
                     raw_props=_builder_prop_pool,
+                    leg_filter=_card_leg_filter,
                     send_message=_send_builder,
                     send_pick=_send_builder_pick,
                     match_date=str(target_date),
@@ -28371,7 +28379,7 @@ def main():
                     import netrattler_builder_engine as _be_mod
                     requests.post(f"{SUPABASE_URL}/rest/v1/netrattler_card_diag", timeout=15,
                                   headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}", "Content-Type": "application/json"},
-                                  json={"info": {"probe": "builder_funnel", "sent": int(_sent_n or 0), "reject": dict(getattr(_be_mod, "REJECT", {}) or {}), **dict(_be_mod.FUNNEL)}})
+                                  json={"info": {"probe": "builder_funnel", "sent": int(_sent_n or 0), "card_gate": _card_gate_stats, "reject": dict(getattr(_be_mod, "REJECT", {}) or {}), **dict(_be_mod.FUNNEL)}})
                 except Exception:
                     pass
                 try:  # Modell-Builder (Fouls/Tackles, ohne Buchmacherquote)

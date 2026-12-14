@@ -291,6 +291,59 @@ def _with(leg, **kwargs):
     return cp
 
 
+def _check_leg(leg, day, neon, engine, cards, *, cheap_first=False):
+    """Per-leg card requirements. Returns (updated_leg_or_None, reasons)."""
+    reasons = set()
+    match, player = str(getattr(leg, "match", "") or ""), str(getattr(leg, "player", "") or "")
+    h, a = _match_teams(match)
+    club = str(getattr(leg, "team", "") or "")
+    if not club or not (club_same(club, h) or club_same(club, a)):
+        club = club_for_player(player, match, day)
+    if not club:
+        return None, {"missing_verified_team"}
+    kickoff = (_iso_swiss_fixture_day(getattr(leg, "kickoff", ""), day)
+               or kickoff_for_match(match, day, exact_swiss_day=True))
+    if not kickoff:
+        return None, {"missing_confirmed_kickoff"}
+    updated = _with(leg, team=club, kickoff=kickoff)
+    series = neon._stat_series(updated, engine, day)
+    if len(series) < 15:
+        reasons.add("missing_measured_l15")
+    book_quote = neon._number(getattr(leg, "odds", None))
+    if (book_quote is None or book_quote <= 1.01 or
+        getattr(leg, "estimated", False) or not getattr(leg, "source", None)):
+        reasons.add("missing_real_leg_price")
+    if reasons and cheap_first:
+        return updated, reasons  # the leg is out; skip the slow image lookups
+    # Explicit images rather than any generic initials/FC fallback.
+    if not _real_player_photo(cards._player_photo(player, club)):
+        reasons.add("missing_verified_photo")
+    if not _picture_ok(cards._badge_bytes(club)):
+        reasons.add("missing_verified_crest")
+    return updated, reasons
+
+
+def builder_leg_filter(day, stats=None):
+    """Pre-selection filter so builders are only combined from legs that can be
+    drawn on a card. Same requirements as validate_builder; None if not strict."""
+    if not strict_enabled():
+        return None
+    import netrattler_neon_design as neon
+    import netrattler_builder_engine as engine
+    import netrattler_stats_match_cards as cards
+
+    day = str(day or "")[:10]
+
+    def allow(leg):
+        _, reasons = _check_leg(leg, day, neon, engine, cards, cheap_first=True)
+        if stats is not None:
+            for reason in reasons or {"ok"}:
+                stats[reason] = stats.get(reason, 0) + 1
+        return not reasons
+
+    return allow
+
+
 def validate_builder(pick):
     """Return (prepared_pick, reasons); reasons!=[] means no photo send."""
     if not strict_enabled():
@@ -312,33 +365,10 @@ def validate_builder(pick):
 
     reasons, fixed = set(), []
     for leg in legs:
-        match, player = str(getattr(leg, "match", "") or ""), str(getattr(leg, "player", "") or "")
-        h, a = _match_teams(match)
-        club = str(getattr(leg, "team", "") or "")
-        if not club or not (club_same(club, h) or club_same(club, a)):
-            club = club_for_player(player, match, day)
-        if not club:
-            reasons.add("missing_verified_team")
-            continue
-        kickoff = (_iso_swiss_fixture_day(getattr(leg, "kickoff", ""), day)
-                   or kickoff_for_match(match, day, exact_swiss_day=True))
-        if not kickoff:
-            reasons.add("missing_confirmed_kickoff")
-            continue
-        updated = _with(leg, team=club, kickoff=kickoff)
-        series = neon._stat_series(updated, engine, day)
-        if len(series) < 15:
-            reasons.add("missing_measured_l15")
-        # Explicit images rather than any generic initials/FC fallback.
-        if not _real_player_photo(cards._player_photo(player, club)):
-            reasons.add("missing_verified_photo")
-        if not _picture_ok(cards._badge_bytes(club)):
-            reasons.add("missing_verified_crest")
-        book_quote = neon._number(getattr(leg, "odds", None))
-        if (book_quote is None or book_quote <= 1.01 or
-            getattr(leg, "estimated", False) or not getattr(leg, "source", None)):
-            reasons.add("missing_real_leg_price")
-        fixed.append(updated)
+        updated, leg_reasons = _check_leg(leg, day, neon, engine, cards)
+        reasons.update(leg_reasons)
+        if updated is not None:
+            fixed.append(updated)
     if len(fixed) != len(legs):
         reasons.add("incomplete_player_identity")
     if len(fixed) == len(legs):
