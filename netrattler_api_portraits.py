@@ -3,11 +3,12 @@ import os
 import requests
 from netrattler_scorer_identity import norm,club
 _CALLS=0
+_MAX=int(os.getenv('NETRATTLER_PORTRAIT_MAX_CALLS','250'))  # war fest 20: blockierte Builder-Fotos
 
 
 def portrait(name,team):
     global _CALLS
-    if not name or not team or _CALLS>=20:return ''
+    if not name or not team or _CALLS>=_MAX:return ''
     base=(os.getenv('SUPABASE_URL') or '').rstrip('/')
     key=os.getenv('SUPABASE_SERVICE_ROLE_KEY') or os.getenv('SUPABASE_KEY')
     if not base or not key:return ''
