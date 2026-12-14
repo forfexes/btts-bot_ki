@@ -12,13 +12,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: pip install requests
-      - run: pip install -q psycopg2-binary && python scripts/probe_v4_connect.py
+      - run: pip install -q requests psycopg2-binary && python scripts/probe_v4_connect.py
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           V2_SUPABASE_URL: ${{ secrets.V2_SUPABASE_URL }}
           V2_SUPABASE_SERVICE_KEY: ${{ secrets.V2_SUPABASE_SERVICE_KEY }}
           V3_SUPABASE_SERVICE_KEY: ${{ secrets.V3_SUPABASE_SERVICE_KEY }}
+          BIGBALLS_API_KEY: ${{ secrets.BIGBALLS_API_KEY }}
           V2_DATABASE_URL: ${{ secrets.V2_DATABASE_URL }}
           V3_DATABASE_URL: ${{ secrets.V3_DATABASE_URL }}
           V4_DATABASE_URL: ${{ secrets.V4_DATABASE_URL }}
