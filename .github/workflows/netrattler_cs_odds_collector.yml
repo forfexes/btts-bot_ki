@@ -1,0 +1,29 @@
+name: NETRATTLER Correct-Score odds collector
+on:
+  schedule:
+    - cron: '41 7 * * *'
+    - cron: '41 12 * * *'
+    - cron: '41 17 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: netrattler-cs-odds
+  cancel-in-progress: false
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -q requests pytest
+      - run: python -m pytest -q test_netrattler_cs_odds_collector.py
+      - run: python netrattler_cs_odds_collector.py
+        env:
+          CS_MAX_CALLS: '250'
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          API_FOOTBALL_KEYS: ${{ secrets.API_FOOTBALL_KEYS }}
