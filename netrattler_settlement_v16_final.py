@@ -1583,7 +1583,7 @@ def _merge_corners(keep: Dict[str, Any], other: Dict[str, Any]) -> None:
     """Duplikat-Ergebniszeile (z.B. ESPN) bekommt Ecken der Schwesterquelle (z.B. FotMob), statt sie zu verlieren."""
     if _has_corners(keep) or not _has_corners(other):
         return
-    raw_other = unpack(other.get("raw") or {})
+    raw_other = {**unpack(other.get("raw") or {}), **{k: v for k, v in other.items() if k != "raw" and v is not None}}
     raw_keep = dict(unpack(keep.get("raw") or {}))
     for k in ("home_corners", "away_corners", "corners_source"):
         if raw_other.get(k) is not None:
@@ -2373,7 +2373,9 @@ def settle_score_market(tip: Dict[str, Any], result: Dict[str, Any]) -> Tuple[st
 
 
 def _result_team_pair(result: Dict[str, Any], home_keys: Sequence[str], away_keys: Sequence[str]) -> Tuple[Optional[float], Optional[float]]:
-    raw = unpack(result.get("raw") or {})
+    # API-Football/FotMob-Zeilen tragen Statistiken auf oberster Ebene, DB-Zeilen in raw.
+    top = {k: v for k, v in result.items() if k != "raw" and v not in (None, "")}
+    raw = {**unpack(result.get("raw") or {}), **top}
     home_v = anyv(raw, home_keys, None)
     away_v = anyv(raw, away_keys, None)
     if home_v in (None, "") or away_v in (None, ""):
@@ -2848,9 +2850,16 @@ def _original_update_allowed(settlement: Dict[str, Any]) -> bool:
             or _confirmed_scorer_no_appearance(settlement))
 
 
+def _odds_guard_void(settlement: Dict[str, Any]) -> bool:
+    """Spiel bewertbar, aber die gespeicherte Quote ist unmoeglich (z.B. 239.0 auf 1X2)."""
+    return normalized_status(settlement.get("status")) == "void" and str(
+        settlement.get("reason") or "").startswith("unplausible odds ")
+
+
 def _writes_to_source(settlement: Dict[str, Any]) -> bool:
     """Write results only with sporting proof; never convert data gaps to VOID."""
     return (settlement.get("status") in {"win", "loss"}
+            or _odds_guard_void(settlement)
             or _confirmed_all_void(settlement)
             or _confirmed_scorer_no_appearance(settlement))
 

@@ -200,6 +200,13 @@ def settlement_evidence(state,settled):
     expected=original.get("legs") or [original]
     data=settled.get("tip_payload") or {}
     raw=settled.get("raw") or {}
+    # Die tips-Zeile eines Einzeltipps speichert keine fixture_id/quote_id. Die Identitaet
+    # kommt dann aus dem Original derselben Telegram-Nachricht, aber nur bei exakt gleicher
+    # Auswahl (Spiel, Markt, Tipp). Das Ergebnis muss weiterhin dieselbe fixture_id tragen.
+    if not original.get("legs") and not data.get("fixture_id") and all(
+            str(data.get(k) or "").strip() and str(data.get(k)).strip()==str(original.get(k) or "").strip()
+            for k in ("match","market","tip")):
+        data={**data,"fixture_id":original.get("fixture_id"),"quote_id":original.get("quote_id")}
     if raw.get("strict_match") is not True:
         raise ValueError("No strict settlement evidence")
     items=settled.get("legs_payload") if original.get("legs") else [
