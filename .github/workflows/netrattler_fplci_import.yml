@@ -12,7 +12,7 @@ concurrency:
 jobs:
   import:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 45  # Import ~1 min + game_log_sync 13-26 min
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
