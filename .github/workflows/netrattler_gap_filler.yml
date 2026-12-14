@@ -1,0 +1,38 @@
+name: NETRATTLER gap filler (sides / is_home)
+on:
+  schedule:
+    - cron: '25 7 * * *'
+    - cron: '25 14 * * *'
+    - cron: '25 22 * * *'
+  workflow_dispatch:
+    inputs:
+      since_days:
+        default: '45'
+permissions:
+  contents: read
+concurrency:
+  group: netrattler-gap-filler
+  cancel-in-progress: false
+jobs:
+  fill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+      API_FOOTBALL_KEYS: ${{ secrets.API_FOOTBALL_KEYS }}
+      SINCE_DAYS: ${{ inputs.since_days || '45' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -q requests
+      - name: Seiten aus Ergebnis-Historie
+        run: python netrattler_gap_filler.py
+      - name: Seiten aus API-Football (exakter Teamname)
+        run: |
+          export SINCE=$(date -u -d "-${SINCE_DAYS} days" +%F)
+          DRY_RUN=false MAX_CALLS=120 python netrattler_apif_side_backfill.py
+      - name: is_home aus den neuen Seiten
+        run: python netrattler_gap_filler.py
