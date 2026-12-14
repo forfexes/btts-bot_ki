@@ -1,9 +1,7 @@
 name: NETRATTLER Correct-Score odds collector
 on:
   schedule:
-    - cron: '41 7 * * *'
-    - cron: '41 12 * * *'
-    - cron: '41 17 * * *'
+    - cron: '41 */3 * * *'
   workflow_dispatch:
     inputs:
       back_days:
@@ -28,8 +26,9 @@ jobs:
       - run: python -m pytest -q test_netrattler_cs_odds_collector.py
       - run: python netrattler_cs_odds_collector.py
         env:
-          CS_MAX_CALLS: ${{ inputs.max_calls || '250' }}
-          CS_BACK_DAYS: ${{ inputs.back_days || '0' }}
+          CS_MAX_CALLS: ${{ inputs.max_calls || '400' }}
+          CS_BACK_DAYS: ${{ inputs.back_days || '1' }}
+          CS_DAYS: '3'
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           API_FOOTBALL_KEYS: ${{ secrets.API_FOOTBALL_KEYS }}
