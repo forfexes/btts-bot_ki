@@ -109,6 +109,28 @@ def tip_pair(row: Dict[str, Any]) -> Optional[Tuple[str, str]]:
     return None
 
 
+_AGE_RE = re.compile(r"\bu[- ]?(17|18|19|20|21|23)\b", re.I)
+_WOMEN_RE = re.compile(r"\b(womens?|femenino|feminino|feminine|ladies)\b", re.I)
+
+
+def category_variant(league: Any, home: str, away: str) -> Optional[Tuple[str, str]]:
+    """Feed names of a youth/women fixture ('Arsenal U21', 'Racing Club W').
+
+    Tip feeds name such sides like the senior club and put the category only in
+    the league, so the exact-identity match never found their result. Returns
+    the suffixed pair, or None when the league names no category or the team
+    names already carry one."""
+    league = str(league or "")
+    if any(_AGE_RE.search(n) or _WOMEN_RE.search(n) or re.search(r"\sW$", n) for n in (home, away)):
+        return None
+    age = _AGE_RE.search(league)
+    if age:
+        return f"{home} U{age.group(1)}", f"{away} U{age.group(1)}"
+    if _WOMEN_RE.search(league):
+        return f"{home} W", f"{away} W"
+    return None
+
+
 def tip_day(row: Dict[str, Any]) -> Optional[str]:
     explicit = row.get("date") or row.get("match_date")
     if explicit:
@@ -159,7 +181,7 @@ def pending_tips(since_days: int = None, until_days: float = None) -> List[Dict[
     since = (now - timedelta(days=MAX_DAYS if since_days is None else since_days)).isoformat()
     until = (now - (timedelta(hours=6) if until_days is None else timedelta(days=until_days))).isoformat()
     tips = _all_pages("tips", {
-        "select": "tip_id,market,match,date,builder_legs,message_text,created_at", "status": "eq.pending",
+        "select": "tip_id,market,match,league,date,builder_legs,message_text,created_at", "status": "eq.pending",
         "created_at": f"gte.{since}", "and": f"(created_at.lte.{until})"})
     # Builders are stored separately; include all published legs and their own dates.
     builders = _all_pages("netrattler_builder_picks", {
@@ -190,8 +212,12 @@ def plan(tips: List[Dict[str, Any]]):
             base = datetime.fromisoformat(d).date()
         except ValueError:
             continue
+        variant = category_variant(t.get("league"), *pair)
         for off in (0, 1, -1):
-            by_day.setdefault((base + timedelta(days=off)).isoformat(), []).append((pair[0], pair[1], needs_ht))
+            wanted = by_day.setdefault((base + timedelta(days=off)).isoformat(), [])
+            wanted.append((pair[0], pair[1], needs_ht))
+            if variant:  # additional only; settlement still enforces the category
+                wanted.append((variant[0], variant[1], needs_ht))
     return by_day
 
 
