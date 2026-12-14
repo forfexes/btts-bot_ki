@@ -5,6 +5,11 @@ on:
     - cron: '41 12 * * *'
     - cron: '41 17 * * *'
   workflow_dispatch:
+    inputs:
+      back_days:
+        default: '0'
+      max_calls:
+        default: '250'
 permissions:
   contents: read
 concurrency:
@@ -23,7 +28,8 @@ jobs:
       - run: python -m pytest -q test_netrattler_cs_odds_collector.py
       - run: python netrattler_cs_odds_collector.py
         env:
-          CS_MAX_CALLS: '250'
+          CS_MAX_CALLS: ${{ inputs.max_calls || '250' }}
+          CS_BACK_DAYS: ${{ inputs.back_days || '0' }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           API_FOOTBALL_KEYS: ${{ secrets.API_FOOTBALL_KEYS }}

@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 BASE = "https://v3.football.api-sports.io"
 MAX_CALLS = int(os.getenv("CS_MAX_CALLS", "250"))
 DAYS = int(os.getenv("CS_DAYS", "2"))
+BACK = int(os.getenv("CS_BACK_DAYS", "0"))  # vergangene Tage: letzte Vorspiel-Quoten + Endstand
 
 
 def best_prices(books):
@@ -68,10 +69,12 @@ class Collector:
         now = datetime.now(timezone.utc)
         stamp = now.replace(second=0, microsecond=0).isoformat()
         rows = []
-        for d in range(DAYS):
+        for d in range(-BACK, DAYS):
+            past = d < 0
             day = (now + timedelta(days=d)).date().isoformat()
+            ok = ("FT", "AET", "PEN") if past else ("NS",)
             fx = {f["fixture"]["id"]: f for f in self.api("/fixtures", {"date": day}).get("response", [])
-                  if f["fixture"]["status"]["short"] == "NS"}
+                  if f["fixture"]["status"]["short"] in ok}
             page, total = 1, 1
             while page <= total:
                 js = self.api("/odds", {"date": day, "bet": 10, "page": page})
@@ -82,7 +85,10 @@ class Collector:
                     if not f:
                         continue
                     ko = datetime.fromisoformat(f["fixture"]["date"].replace("Z", "+00:00"))
-                    if ko <= now:
+                    if not past and ko <= now:
+                        continue
+                    g = (f.get("score") or {}).get("fulltime") or {}
+                    if past and (g.get("home") is None or g.get("away") is None):
                         continue
                     books = parse_books(item)
                     if not books:
@@ -90,7 +96,8 @@ class Collector:
                     rows.append(dict(fixture_id=fid, captured_at=stamp, kickoff=ko.isoformat(),
                                      league_id=f["league"]["id"], league=f["league"]["name"],
                                      country=f["league"]["country"], home=f["teams"]["home"]["name"],
-                                     away=f["teams"]["away"]["name"], books=books, best=best_prices(books)))
+                                     away=f["teams"]["away"]["name"], books=books, best=best_prices(books),
+                                     ft_home=g.get("home") if past else None, ft_away=g.get("away") if past else None))
                 page += 1
         self.upsert(rows)
         return len(rows)
