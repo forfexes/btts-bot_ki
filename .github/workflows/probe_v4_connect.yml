@@ -20,6 +20,7 @@ jobs:
           V2_SUPABASE_SERVICE_KEY: ${{ secrets.V2_SUPABASE_SERVICE_KEY }}
           V3_SUPABASE_SERVICE_KEY: ${{ secrets.V3_SUPABASE_SERVICE_KEY }}
           BIGBALLS_API_KEY: ${{ secrets.BIGBALLS_API_KEY }}
+          API_FOOTBALL_KEYS: ${{ secrets.API_FOOTBALL_KEYS }}
           V2_DATABASE_URL: ${{ secrets.V2_DATABASE_URL }}
           V3_DATABASE_URL: ${{ secrets.V3_DATABASE_URL }}
           V4_DATABASE_URL: ${{ secrets.V4_DATABASE_URL }}
