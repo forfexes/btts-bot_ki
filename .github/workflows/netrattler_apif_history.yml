@@ -39,7 +39,7 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           APIF_HISTORY_MAX_MB: '6000'
-          APIF_HISTORY_MAX_CALLS: '2500'
-          APIF_HISTORY_MAX_TEAMS: '120'
-          APIF_HISTORY_MAX_PLAYER_ROWS: '24000'
+          APIF_HISTORY_MAX_CALLS: '5000'
+          APIF_HISTORY_MAX_TEAMS: '200'
+          APIF_HISTORY_MAX_PLAYER_ROWS: '40000'
         run: python netrattler_apif_history.py
