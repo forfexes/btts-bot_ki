@@ -281,6 +281,92 @@ def _multi(category, base, record, now, *, settlement=None):
     return canvas, extra
 
 
+def _compact_corner(record, now, settlement):
+    """Render the approved two-column Corner layout on the clean stadium."""
+    from zoneinfo import ZoneInfo
+    import netrattler_master_cards as master
+    from netrattler_candidate_settlement import grades, LABELS, COLORS
+    from netrattler_corner_template import first, fmt
+
+    _fixture(record)
+    kickoff = _observed(record, now).astimezone(ZoneInfo("Europe/Zurich"))
+    _required(record, ("market", "selection", "bookmaker_odds"))
+    if not any(word in str(record["market"]).upper() for word in ("ECKE", "CORNER")):
+        raise ValueError("Wrong market on Corner Sniper card")
+    price = _price(record["bookmaker_odds"])
+    states = grades(record, settlement)
+    canvas = master._master()
+    cyan, gold, white = "#61DFFA", "#FFD064", "#F6F7FC"
+    muted, rail, body = "#ABCBDD", "#2A5870", "#071525"
+    draw = ImageDraw.Draw(canvas)
+
+    def label(text, x, y, width, size, color=white):
+        _text(draw, str(text), (x, y), max_width=width, max_height=size + 12,
+              start_size=size, color=color)
+
+    def panel(bounds, outline, fill=body):
+        draw.rounded_rectangle(bounds, radius=24, fill=fill, outline=outline, width=2)
+
+    draw.line((108, 296, 280, 296), fill=cyan, width=2)
+    draw.line((842, 296, 1014, 296), fill=cyan, width=2)
+    panel((286, 264, 836, 328), gold)
+    label("CORNER SNIPER", 561, 296, 500, 41, gold)
+    meta = " · ".join(filter(None, (str(record.get("league") or "").strip(),
+                                  kickoff.strftime("%d.%m.%Y · %H:%M Uhr"))))
+    label(meta, 561, 354, 770, 20, muted)
+    for side, x in (("home", 278), ("away", 844)):
+        master._crest(canvas, record[side + "_crest"], (x, 487), 158)
+        label(record[side], x, 592, 405, 36)
+    label("VS", 561, 495, 135, 58, gold)
+
+    rows = []
+    for window in (10, 15):
+        values = [first(record, f"{side}_corners_l{window}", f"{side}_l{window}_corners",
+                        f"{side}_avg_corners_l{window}", f"{side}_corners_l{window}_avg")
+                  for side in ("home", "away")]
+        if all(v is not None for v in values):
+            rows.append((f"Ø Ecken · L{window}", *map(fmt, values)))
+    # Older receipts can carry verified averages without a labelled window.
+    # Show those as averages, never as L10/L15 or as empty placeholder boxes.
+    averages = [first(record, side + "_avg_corners") for side in ("home", "away")]
+    if len(rows) < 2 and all(v is not None for v in averages):
+        rows.append(("Ø Ecken · Historie", *map(fmt, averages)))
+    h2h = first(record, "h2h_avg_corners")
+    if rows or h2h is not None:
+        panel((60, 636, 1063, 969), cyan)
+        label("ECKENPROFIL", 188, 670, 205, 27, cyan)
+        draw.line((86, 702, 1037, 702), fill=rail, width=2)
+        if rows:
+            label(record["home"].upper(), 291, 733, 372, 27)
+            label(record["away"].upper(), 832, 733, 372, 27)
+            draw.line((561, 713, 561, 892), fill=rail, width=2)
+            for i, (caption, home, away) in enumerate(rows):
+                y = 798 + 62 * i
+                draw.line((88, y-31, 1037, y-31), fill=rail, width=2)
+                for start, value in ((0, home), (558, away)):
+                    label(caption, 199+start, y, 224, 21, muted)
+                    label(value, 393+start, y, 107, 34, gold)
+        if h2h is not None:
+            label("H2H · Ø " + fmt(h2h) + " Ecken", 561, 928, 620, 23, muted)
+
+    y = 994 if rows or h2h is not None else 854
+    panel((60, y, 780, y+145), cyan)
+    panel((796, y, 1063, y+145), gold)
+    label("ECKENMARKT", 164, y+37, 156, 22, cyan)
+    label(record["selection"], 407, y+90, 624, 50)
+    label("QUOTE", 930, y+37, 228, 22, muted)
+    label(f"{price:.2f}".replace(".", ","), 930, y+93, 227, 59, gold)
+    if any(" L" in caption for caption, *_ in rows):
+        label("L10 = 10 Spiele · L15 = 15 Spiele", 561, 1175, 732, 21, muted)
+
+    panel((60, 1230, 1063, 1290), gold)
+    label("AUSWERTUNG", 186, 1260, 202, 25)
+    label(LABELS[states[0]] if states else "OFFEN", 942, 1260, 208, 25,
+          COLORS[states[0]] if states else gold)
+    # The shared Telegram transport supplies @prophunter as the caption.
+    return master._png(canvas)
+
+
 def render_owner_reference_qa(category, record, *, now=None, settlement=None, production=False):
     """Return a watermarked synthetic-data preview only, never an approved tip."""
     if not isinstance(record, Mapping):
@@ -289,6 +375,8 @@ def render_owner_reference_qa(category, record, *, now=None, settlement=None, pr
     if production:
         from netrattler_candidate_production import validate_release_and_data
         validate_release_and_data(category,record,now=now,settlement=settlement)
+        if category == "corner" and record.get("corner_layout") == "compact-v1":
+            return _compact_corner(record, now, settlement)
     image, meta = _open_source(category)
     if category in ("builder", "combo"):
         image, extra = _multi(category, image, record, now, settlement=settlement)
