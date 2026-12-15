@@ -231,3 +231,57 @@ def test_builder_renders_each_verified_player_name_and_alpha_photo():
     assert all(any(f"QA PLAYER {i}" in label for label in labels) for i in range(2))
     with Image.open(BytesIO(png)) as im:
         assert im.getpixel((300, BODY_TOP+15+48))[:3] == (250,220,15)
+
+
+def test_compact_corner_send_uses_verified_values_and_old_art_still_renders(monkeypatch):
+    from types import SimpleNamespace
+    import netrattler_candidate_production as prod
+    import netrattler_five_owner_dynamic_qa as cards
+    import netrattler_master_cards as master
+
+    # A production-path render with an isolated test release and transport.
+    monkeypatch.setattr(prod, "require_release", lambda family: "test-release")
+    row = dict(one(), ticket_id="corner-unit-test", market="corners",
+               selection="Über 9,5 Ecken", bookmaker="Pinnacle", league="Testliga",
+               home_corners_l10=5.8, away_corners_l10=5.6,
+               home_corners_l15=5.5, away_corners_l15=5.3)
+    old = prod.render("corner", row, now=NOW)
+    seen = []
+    saved = []
+    text = []
+    original_text = cards._text
+
+    def capture(*args, **kwargs):
+        text.append(str(args[1]))
+        return original_text(*args, **kwargs)
+
+    monkeypatch.setattr(cards, "_text", capture)
+    transport = SimpleNamespace(_send_photo=lambda _t, _c, _cap, png, _log: seen.append(png) or 123)
+    assert prod.send(transport, "offline", "123", "corner", row, now=NOW,
+                     reserve=lambda state: saved.append(state) or True,
+                     confirm=lambda state: state["message_id"] == 123) == 123
+    assert old != seen[0]
+    assert saved[0]["original"]["corner_layout"] == "compact-v1"
+    assert "corner_layout" not in row
+    row["corner_layout"] = "compact-v1"  # layout from the persisted new receipt
+    assert {"5,8", "5,6", "5,5", "5,3", "1,81", "OFFEN",
+            "Testliga · 23.11.2026 · 17:46 Uhr"} <= set(text)
+    assert row["fixture_id"] not in text
+    assert not any("DEMO" in value or "—" in value or "@prophunter" in value for value in text)
+    with Image.open(BytesIO(seen[0])) as result:
+        assert result.size == (W, H)
+        assert ImageChops.difference(result.crop((0, 0, W, 255)).convert("RGB"),
+                master._master().crop((0, 0, W, 255)).convert("RGB")).getbbox() is None
+    preview_dir = os.environ.get("NETRATTLER_FIVE_DYNAMIC_QA")
+    if preview_dir:
+        (Path(preview_dir) / "corner_compact_offline.png").write_bytes(seen[0])
+    settlement = {"verified": True, "legs": [{"fixture_id": row["fixture_id"],
+                  "quote_id": row["quote_id"], "status": "won", "source": "test"}]}
+    assert prod.render("corner", row, now=NOW, settlement=settlement) != seen[0]
+    assert "GEWONNEN" in text
+    text.clear()
+    bare = {k: v for k, v in row.items() if "_corners_l" not in k}
+    prod.render("corner", bare, now=NOW)
+    assert "ECKENPROFIL" not in text
+    with pytest.raises(ValueError):
+        prod.render("corner", {**row, "quote_observed_at": NOW-timedelta(minutes=16)}, now=NOW)
