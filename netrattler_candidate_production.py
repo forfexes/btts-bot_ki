@@ -118,6 +118,10 @@ def render(family,record,*,now=None,settlement=None):
     from netrattler_five_owner_dynamic_qa import render_owner_reference_qa
     from netrattler_clean_card_renderer import render_qa_card,render_cross_mix_qa
     from netrattler_clean_master_builder import render_clean_master
+    if family == "fouls_cards" and record.get("booking_layout") == "floating-l15-v1":
+        from netrattler_goal_hunter_card import render_goal_hunter
+        validate_release_and_data(family,record,now=now,settlement=settlement)
+        return render_goal_hunter(record, now, settlement, booking=True)
     if family in FIVE:
         return render_owner_reference_qa(family,record,now=now,settlement=settlement,production=True)
     if family=="cross_mix":
@@ -159,6 +163,10 @@ def send(cards,token,chat,family,record,*,reserve,confirm,log=print,now=None):
         record = dict(record, corner_layout="compact-v2")
     elif family == "goal" and record.get("player_name"):
         record = dict(record, goal_layout="floating-l15-v1")
+    elif family == "fouls_cards":
+        from netrattler_goal_hunter_card import yellow_card_selection
+        if yellow_card_selection(record):
+            record = dict(record, booking_layout="floating-l15-v1")
     payload=render(family,record,now=clock)
     state=snapshot(family,record,clock,chat)
     if reserve(state) is not True:
