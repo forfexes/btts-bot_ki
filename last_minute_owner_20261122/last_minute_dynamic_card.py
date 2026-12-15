@@ -99,29 +99,21 @@ def _bar(draw,value,other,*,x,y,direction,color):
 
 
 def _live_brand(image):
-    """Brand only the live card; leave the hash-pinned plate and results intact."""
-    draw=ImageDraw.Draw(image)
-    # Preserve the stadium and masthead. Cover only the obsolete title interior.
-    draw.rounded_rectangle((104,43,407,68),radius=9,fill=(255,194,37),outline=(255,236,136),width=1)
-    _text(draw,'LAST MINUTE GOAL',256,55,24,max_width=282,color=(10,17,22))
-    # Move the entire existing masthead down so the crown is not clipped.
-    branded=Image.new('RGBA',(512,548),(3,13,24,255))
-    branded.paste(image,(0,36))
-    d=ImageDraw.Draw(branded)
-    gold=(255,194,41)
-    crown=[(222,13),(236,20),(244,9),(252,18),(256,5),
-           (260,18),(268,9),(276,20),(290,13),(282,29),(230,29)]
-    d.polygon(crown,fill=gold,outline=(255,237,157),width=2)
-    d.line((230,27,282,27),fill=(137,76,16),width=2)
-    for x,y in ((222,13),(244,9),(256,5),(268,9),(290,13)):
-        d.ellipse((x-2,y-2,x+2,y+2),fill=(255,240,189))
-    # Clean footer and use a white Telegram paper-plane glyph (not an emoji font).
-    d.rounded_rectangle((157,527,356,546),radius=8,fill=(4,18,27),outline=gold,width=1)
-    d.polygon(((176,534),(190,530),(186,541),(181,537),(179,540),(179,536)),
-              fill=WHITE)
-    d.line((180,536,186,533),fill=(4,18,27),width=1)
-    _text(d,'@prophunter',263,537,13,max_width=145,color=WHITE)
-    return branded
+    """Use only fixture-free, owner-approved branding; render the match body dynamically."""
+    import base64
+    import hashlib
+    source=HERE/'live_brand_header.png.b64'
+    raw=base64.b64decode(''.join(source.read_text(encoding='ascii').split()),validate=True)
+    if hashlib.sha256(raw).hexdigest()!='b69307807b8ddb1f0c638076a6e940d9f9e9f982bd68974265038030f1c3c7bf':
+        raise ValueError('Unapproved Last Minute live branding bytes')
+    with Image.open(BytesIO(raw)) as art:
+        if art.size!=(512,148):
+            raise ValueError('Invalid Last Minute live branding dimensions')
+        out=Image.new('RGBA',(512,563))
+        out.paste(art.crop((0,0,512,104)),(0,0))
+        out.paste(image.crop((0,76,512,491)),(0,104))
+        out.paste(art.crop((0,104,512,148)),(0,519))
+    return out
 
 
 def render_card(data,*,home_crest:bytes|None=None,away_crest:bytes|None=None,
