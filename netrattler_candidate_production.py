@@ -156,7 +156,7 @@ def send(cards,token,chat,family,record,*,reserve,confirm,log=print,now=None):
     clock=_stamp(now or datetime.now(timezone.utc))
     if family == "corner":
         # Save the layout in new receipts, without rebranding old originals.
-        record = dict(record, corner_layout="compact-v1")
+        record = dict(record, corner_layout="compact-v2")
     payload=render(family,record,now=clock)
     state=snapshot(family,record,clock,chat)
     if reserve(state) is not True:
