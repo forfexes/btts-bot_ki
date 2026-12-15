@@ -387,6 +387,9 @@ def render_owner_reference_qa(category, record, *, now=None, settlement=None, pr
         validate_release_and_data(category,record,now=now,settlement=settlement)
         if category == "corner" and record.get("corner_layout") in ("compact-v1", "compact-v2"):
             return _compact_corner(record, now, settlement)
+        if category == "goal" and record.get("goal_layout") == "floating-l15-v1":
+            from netrattler_goal_hunter_card import render_goal_hunter
+            return render_goal_hunter(record, now, settlement)
     image, meta = _open_source(category)
     if category in ("builder", "combo"):
         image, extra = _multi(category, image, record, now, settlement=settlement)

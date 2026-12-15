@@ -21005,6 +21005,8 @@ def analyze_scorer_tips(fixture, league, scorers, observed_props=None, diag=None
             "team": scorer.get("team", ""), "goals_per_game": gpg,
             "form_games": _goal_form["games"], "form_series": _goal_form["series"],
             "form_source": _goal_form["source"], "goals_per_game_l15": _goal_form["l15_avg"],
+            "form_goal_l15_series": _goal_form.get("l15_series") or [],
+            "form_goal_l10_series": _goal_form.get("l10_series") or [],
             "goals_total": scorer.get("goals_total", 0), "probability": prob,
             "odds": round(quote, 3), "oddsYes": round(quote, 3),
             "fair_odds": round(100 / prob, 2), "fairOdds": round(100 / prob, 2),
