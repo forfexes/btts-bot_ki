@@ -295,6 +295,8 @@ def _compact_corner(record, now, settlement):
         raise ValueError("Wrong market on Corner Sniper card")
     price = _price(record["bookmaker_odds"])
     states = grades(record, settlement)
+    pitch_first = record.get("corner_layout") == "compact-v2"
+    body_shift = 178 if pitch_first else 0
     canvas = master._master()
     cyan, gold, white = "#61DFFA", "#FFD064", "#F6F7FC"
     muted, rail, body = "#ABCBDD", "#2A5870", "#071525"
@@ -333,25 +335,29 @@ def _compact_corner(record, now, settlement):
         rows.append(("Ø Ecken · Historie", *map(fmt, averages)))
     h2h = first(record, "h2h_avg_corners")
     if rows or h2h is not None:
-        panel((60, 636, 1063, 969), cyan)
-        label("ECKENPROFIL", 188, 670, 205, 27, cyan)
-        draw.line((86, 702, 1037, 702), fill=rail, width=2)
+        panel((60, 636+body_shift, 1063, 969+body_shift), cyan)
+        label("ECKENPROFIL", 188, 670+body_shift, 205, 27, cyan)
+        draw.line((86, 702+body_shift, 1037, 702+body_shift), fill=rail, width=2)
         if rows:
-            label(record["home"].upper(), 291, 733, 372, 27)
-            label(record["away"].upper(), 832, 733, 372, 27)
-            draw.line((561, 713, 561, 892), fill=rail, width=2)
+            label(record["home"].upper(), 291, 733+body_shift, 372, 27)
+            label(record["away"].upper(), 832, 733+body_shift, 372, 27)
+            draw.line((561, 713+body_shift, 561, 892+body_shift), fill=rail, width=2)
             for i, (caption, home, away) in enumerate(rows):
-                y = 798 + 62 * i
+                y = 798 + body_shift + 62 * i
                 draw.line((88, y-31, 1037, y-31), fill=rail, width=2)
                 for start, value in ((0, home), (558, away)):
                     label(caption, 199+start, y, 224, 21, muted)
                     label(value, 393+start, y, 107, 34, gold)
         if h2h is not None:
-            label("H2H · Ø " + fmt(h2h) + " Ecken", 561, 928, 620, 23, muted)
+            label("H2H · Ø " + fmt(h2h) + " Ecken", 561, 928+body_shift, 620, 23, muted)
 
-    y = 994 if rows or h2h is not None else 854
-    panel((60, y, 780, y+145), cyan)
-    panel((796, y, 1063, y+145), gold)
+    y = 645 if pitch_first else (994 if rows or h2h is not None else 854)
+    if pitch_first:
+        panel((60, y, 1063, y+145), gold)
+        draw.line((785, y+23, 785, y+120), fill=rail, width=2)
+    else:
+        panel((60, y, 780, y+145), cyan)
+        panel((796, y, 1063, y+145), gold)
     label("ECKENMARKT", 164, y+37, 156, 22, cyan)
     label(record["selection"], 407, y+90, 624, 50)
     label("QUOTE", 930, y+37, 228, 22, muted)
@@ -361,8 +367,12 @@ def _compact_corner(record, now, settlement):
 
     panel((60, 1230, 1063, 1290), gold)
     label("AUSWERTUNG", 186, 1260, 202, 25)
-    label(LABELS[states[0]] if states else "OFFEN", 942, 1260, 208, 25,
-          COLORS[states[0]] if states else gold)
+    status = LABELS[states[0]] if states else "OFFEN"
+    count = settlement["legs"][0].get("corners_total") if states and pitch_first else None
+    if type(count) is int and 0 <= count <= 60:
+        status = f"{count} {'Ecke' if count == 1 else 'Ecken'} · {status.capitalize()}"
+    label(status, 841 if pitch_first else 942, 1260, 380 if pitch_first else 208,
+          31 if pitch_first else 25, COLORS[states[0]] if states else gold)
     # The shared Telegram transport supplies @prophunter as the caption.
     return master._png(canvas)
 
@@ -375,7 +385,7 @@ def render_owner_reference_qa(category, record, *, now=None, settlement=None, pr
     if production:
         from netrattler_candidate_production import validate_release_and_data
         validate_release_and_data(category,record,now=now,settlement=settlement)
-        if category == "corner" and record.get("corner_layout") == "compact-v1":
+        if category == "corner" and record.get("corner_layout") in ("compact-v1", "compact-v2"):
             return _compact_corner(record, now, settlement)
     image, meta = _open_source(category)
     if category in ("builder", "combo"):

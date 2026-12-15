@@ -192,6 +192,50 @@ def restore_record(cards,state):
             row[field]=image
     return record
 
+def _corner_total_for_card(original, settled, fixture):
+    """Use exact fixture, paired full-time counts and the original total market."""
+    import re
+    if original.get("corner_layout") != "compact-v2":
+        return None
+    selection = re.fullmatch(r"(over|under|über|unter)\s*(\d+[.,]5)\s*(?:ecken|corners)",
+                             str(original.get("selection") or original.get("tip") or "").strip(),
+                             re.IGNORECASE)
+    match = settled.get("match_result")
+    if not selection or not isinstance(match, dict):
+        return None
+    if any(original.get(field) for field in ("team", "selection_team", "player")):
+        return None
+    raw = match.get("raw")
+    raw = raw if isinstance(raw, dict) else {}
+    ids = {str(layer[key]) for layer in (match, raw) for key in ("fixture_id", "event_id")
+           if layer.get(key) not in (None, "")}
+    if ids != {fixture}:
+        return None
+    sides = []
+    for aliases in (("home_corners", "corners_home", "HC", "homeCorners"),
+                    ("away_corners", "corners_away", "AC", "awayCorners")):
+        values = set()
+        for layer in (match, raw):
+            for key in aliases:
+                value = layer.get(key)
+                if value is None or value == "":
+                    continue
+                if not re.fullmatch(r"\d{1,2}(?:[.,]0+)?", str(value)):
+                    return None
+                number = int(float(str(value).replace(",", ".")))
+                if not 0 <= number <= 30:
+                    return None
+                values.add(number)
+        if len(values) != 1:
+            return None
+        sides.append(values.pop())
+    total = sum(sides)
+    line = float(selection[2].replace(",", "."))
+    is_over = selection[1].lower() in ("over", "über")
+    won = total > line if is_over else total < line
+    return total if settled.get("status") == ("win" if won else "loss") else None
+
+
 def settlement_evidence(state,settled):
     """Only exact original provider fixture/quote IDs and independently sourced final grades."""
     from netrattler_candidate_settlement import grades
@@ -233,6 +277,10 @@ def settlement_evidence(state,settled):
         result.append(dict(fixture_id=fixture,quote_id=quote,source=source,status=status))
     evidence={"verified":True,"legs":result}
     grades(original,evidence)
+    if state.get("family") == "corner" and not original.get("legs"):
+        total = _corner_total_for_card(original, settled, result[0]["fixture_id"])
+        if total is not None:
+            result[0]["corners_total"] = total
     return evidence
 
 def try_edit_settlement(cards,token,chat,message_id,settled,log=print):
