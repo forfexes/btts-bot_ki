@@ -97,8 +97,35 @@ def _bar(draw,value,other,*,x,y,direction,color):
     draw.rounded_rectangle(box,radius=4,fill=color)
     draw.line((box[0]+3,box[1]+1,box[2]-3,box[1]+1),fill=(178,247,248) if direction=='left' else (255,217,132),width=1)
 
+
+def _live_brand(image):
+    """Brand only the live card; leave the hash-pinned plate and results intact."""
+    draw=ImageDraw.Draw(image)
+    # Preserve the stadium and masthead. Cover only the obsolete title interior.
+    draw.rounded_rectangle((104,43,407,68),radius=9,fill=(255,194,37),outline=(255,236,136),width=1)
+    _text(draw,'LAST MINUTE GOAL',256,55,24,max_width=282,color=(10,17,22))
+    # Move the entire existing masthead down so the crown is not clipped.
+    branded=Image.new('RGBA',(512,548),(3,13,24,255))
+    branded.paste(image,(0,36))
+    d=ImageDraw.Draw(branded)
+    gold=(255,194,41)
+    crown=[(222,13),(236,20),(244,9),(252,18),(256,5),
+           (260,18),(268,9),(276,20),(290,13),(282,29),(230,29)]
+    d.polygon(crown,fill=gold,outline=(255,237,157),width=2)
+    d.line((230,27,282,27),fill=(137,76,16),width=2)
+    for x,y in ((222,13),(244,9),(256,5),(268,9),(290,13)):
+        d.ellipse((x-2,y-2,x+2,y+2),fill=(255,240,189))
+    # Clean footer and use a white Telegram paper-plane glyph (not an emoji font).
+    d.rounded_rectangle((157,527,356,546),radius=8,fill=(4,18,27),outline=gold,width=1)
+    d.polygon(((176,534),(190,530),(186,541),(181,537),(179,540),(179,536)),
+              fill=WHITE)
+    d.line((180,536,186,533),fill=(4,18,27),width=1)
+    _text(d,'@prophunter',263,537,13,max_width=145,color=WHITE)
+    return branded
+
+
 def render_card(data,*,home_crest:bytes|None=None,away_crest:bytes|None=None,
-                preview_only=False,plate=CLEAN,scale=2):
+                preview_only=False,plate=CLEAN,scale=2,live_brand=False):
     """Render from data-free master; never write to or repaint the original.
 
     Required: league, home, away, minute, hg, ag, real logo bytes. Optional:
@@ -213,9 +240,11 @@ def render_card(data,*,home_crest:bytes|None=None,away_crest:bytes|None=None,
         d.rounded_rectangle((142,473,367,488),fill=(5,17,25),outline=YELLOW,width=1)
         _text(d,'SANDBOX · KEIN TIPP',254,480,10,color=YELLOW,max_width=213)
     if scale not in (1,2,3):raise ValueError('Allowed pixel scales: 1,2,3')
-    image=image.convert('RGB').resize((512*scale,512*scale),Image.Resampling.LANCZOS)
+    if final is None and live_brand:
+        image=_live_brand(image)
+    image=image.convert('RGB').resize((512*scale,image.height*scale),Image.Resampling.LANCZOS)
     # Blank Telegram clock/edited margin BELOW the original artwork.
-    out=Image.new('RGB',(512*scale,512*scale+27*scale),(2,11,17))
+    out=Image.new('RGB',(512*scale,image.height+27*scale),(2,11,17))
     out.paste(image,(0,0))
     buf=BytesIO();out.save(buf,'PNG',optimize=True)
     return buf.getvalue()
