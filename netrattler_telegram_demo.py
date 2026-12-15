@@ -15,23 +15,24 @@ from PIL import Image
 # first listed rendered family represents it. No catch-all chat for missing
 # destinations. Alias fallbacks only for the same documented group.
 ROUTES = {
-    "fouls_cards": ("TELEGRAM_GROUP_PLAYER_PROPS", "TELEGRAM_GROUP_PROPS"),
+    "fouls_cards": ("TELEGRAM_GROUP_PLAYER_PROPS",),
     "corner": ("TELEGRAM_GROUP_CORNERS", "TELEGRAM_GROUP_HZ_LIVE"),
     "goal": ("TELEGRAM_GROUP_LATE_GOALS",),
     "last_minute_goal": ("TELEGRAM_GROUP_LATE_GOALS",),
     "live_halftime": ("TELEGRAM_GROUP_HZ_LIVE",),
     "late_goals": ("TELEGRAM_GROUP_LATE_GOALS",),
     "builder": ("TELEGRAM_GROUP_BUILDER",),
-    "cross_mix": ("TELEGRAM_GROUP_COMBOS",),
-    "combo": ("TELEGRAM_GROUP_COMBO",),
+    "combo": ("TELEGRAM_GROUP_COMBOS",),
+    "combo_btts": ("TELEGRAM_GROUP_COMBO",),
     "btts": ("TELEGRAM_GROUP_BTTS",),
     "over": ("TELEGRAM_GROUP_OVER25",),
     "btts_halftime": ("TELEGRAM_GROUP_BTTS_HT",),
     "over_halftime": ("TELEGRAM_GROUP_OVER15_HT", "TELEGRAM_GROUP_BTTS_HT"),
-    "match_result": ("TELEGRAM_CHAT_ID",),
-    "player_props": ("TELEGRAM_GROUP_PLAYER_PROPS", "TELEGRAM_GROUP_PROPS"),
-    # No established outward VAR-specific Telegram route.
+    "match_result": ("TELEGRAM_GROUP_LATE_GOALS",),
+    "player_props": ("TELEGRAM_GROUP_PLAYER_PROPS",),
+    # A saved exact group in a settlement receipt is not a send route.
     "var": (),
+    "cross_mix": (),
 }
 MARK = "TEST – KEIN TIPP"
 CHAT_ID = re.compile(r"^-[1-9][0-9]{5,19}$")
