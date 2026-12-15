@@ -1,6 +1,9 @@
 """Offline NETRATTLER examples. No secrets, network, bot sends or current picks."""
 import argparse
 import json
+from hashlib import sha256
+from base64 import b64decode
+from datetime import datetime, timedelta, timezone
 import os
 from io import BytesIO
 from pathlib import Path
@@ -26,7 +29,7 @@ CLUBS = (
     ("JS El Omrane", "js_el_omrane"),
 )
 REGULAR = {"btts": "btts", "over": "over25", "btts_halftime": "btts_ht",
-           "over_halftime": "over15_ht", "match_result": "1x2", "var": "var"}
+           "over_halftime": "over15_ht", "match_result": "1x2", "var": "var", "combo_btts":"combo"}
 
 
 def badge(name):
@@ -51,7 +54,54 @@ def watermark(payload):
     return out.getvalue()
 
 
-def build(rows):
+def load_bowen(path, digest):
+    """Verify the locally approved transparent edit of the CC0 Bowen photo.
+
+    Source: https://commons.wikimedia.org/wiki/File:Jarrod_Bowen,_Paco_Jemez_and_Jean-Clair_Todibo_04032026_(1).jpg
+    The editor must confirm identity and preserve the photo subject before pinning bytes.
+    """
+    if not path and not digest:
+        return None
+    if path is None or digest is None:
+        raise ValueError("Both approved Bowen PNG and its SHA256 are required")
+    raw = path.read_bytes()
+    if path.suffix == ".b64":
+        raw = b64decode(raw.strip(), validate=True)
+    if sha256(raw).hexdigest() != digest.lower():
+        raise ValueError("Bowen portrait SHA256 mismatch")
+    with Image.open(BytesIO(raw)) as asset:
+        if asset.format != "PNG" or "A" not in asset.getbands() or min(asset.size) < 80:
+            raise ValueError("Bowen must be a genuine transparent PNG")
+        low, high = asset.getchannel("A").getextrema()
+        if low != 0 or high < 100:
+            raise ValueError("Bowen portrait has no verified visible floating artwork")
+        return asset.copy()
+
+
+def player_record(family,bowen):
+    """Official 7 Jan 2024 West Ham–Bristol example; mock quotes/forms, not historical picks."""
+    from test_netrattler_five_owner_dynamic_qa import one
+    now = datetime(2024,1,7,13,0,tzinfo=timezone.utc)
+    home,away = "West Ham United","Bristol City"
+    row = dict(one("DEMO-BOWEN-2024"),home=home,away=away,home_crest=image(home),
+               away_crest=image(away),quote_id="DEMO-Q-"+family,ticket_id="OFFLINE-"+family,
+               kickoff=now+timedelta(hours=1),quote_observed_at=now-timedelta(seconds=20),
+               bookmaker="Pinnacle",bookmaker_odds=1.87,player_name="Jarrod Bowen",
+               player_id="DEMO-BOWEN",player_team_id="H1",confirmed_starter=True,
+               player_photo_source="Wikimedia CC0; edited background only",player_photo=bowen,
+               probability=58,stats={})
+    if family=="goal":
+        row.update(market="GOAL SCORER",selection="PLAYER TO SCORE",goal_layout="floating-l15-v1")
+    elif family=="player_props":
+        row.update(market="PLAYER SHOTS",selection="PLAYER SHOTS OVER 2.5")
+    else:
+        row.update(market="Jarrod Bowen Will Get Yellow Card - Yes",
+                   selection="Jarrod Bowen Will Get Yellow Card - Yes",
+                   category="yellow_cards",line=.5,booking_layout="floating-l15-v1")
+    return row,now
+
+
+def build(rows,bowen=None):
     # Reuse isolated historical fixtures from the repository's transport QA.
     # No tester fixtures or their synthetic art leave this function untouched.
     from test_netrattler_full_transport_qa import formula
@@ -60,6 +110,10 @@ def build(rows):
     from last_minute_owner_20261122.test_live_data_bridge import FIXTURE, METRICS
     home, away = CLUBS[0][0], CLUBS[1][0]
     for family in rows:
+        if bowen is not None and family in ('goal','player_props','booking'):
+            row,now=player_record(family,bowen)
+            yield ('fouls_cards' if family=='booking' else family),render('fouls_cards' if family=='booking' else family,row,now=now)
+            continue
         if family in REGULAR:
             market=REGULAR[family]
             item={"match":f"{home} vs {away}","league":"OFFLINE TEST",
@@ -98,15 +152,29 @@ def build(rows):
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--output-dir", required=True, type=Path)
+    p.add_argument('--bowen-png',type=Path)
+    p.add_argument('--bowen-sha256')
     args=p.parse_args()
+    bundled=ROOT / "assets/demo/bowen-cc0.png.b64"
+    if args.bowen_png is None and args.bowen_sha256 is None and bundled.exists():
+        args.bowen_png,args.bowen_sha256=bundled,"ad4864cd637c36920e0fc89ad64c54afebd418e9fc7a4d7f32b085ef9a2df346"
+    bowen=load_bowen(args.bowen_png,args.bowen_sha256)
     os.environ["NETRATTLER_BLOCK_OVERPAINTED_MASTERS"]="1"
     names=(*REGULAR, "last_minute_goal","corner","builder","combo","cross_mix",
            "fouls_cards","late_goals","live_halftime")
+    if bowen is not None:
+        from netrattler_goal_hunter_card import render_goal_hunter
+        from inspect import signature
+        names+=("goal","player_props")
+        if "booking" in signature(render_goal_hunter).parameters:
+            names=tuple("booking" if name=="fouls_cards" else name for name in names)
+        else:
+            print("booking: draft production renderer not available; use team cards example")
     args.output_dir.mkdir(parents=True,exist_ok=True)
     manifest={"version":1,"cards":[]}
     for family in names:
         try:
-            [(kind,payload)]=build([family])
+            [(kind,payload)]=build([family],bowen)
             file=f"{kind}.png"
             (args.output_dir/file).write_bytes(watermark(payload))
             manifest["cards"].append({"family":kind,"file":file})
@@ -115,7 +183,7 @@ def main():
     if not manifest["cards"]:
         raise RuntimeError("No offline preview images generated")
     (args.output_dir/"manifest.json").write_text(json.dumps(manifest,indent=2)+"\n")
-    print(f"Rendered {len(manifest['cards'])}/{len(names)} non-player examples")
+    print(f"Rendered {len(manifest['cards'])}/{len(names)} examples")
 
 
 if __name__=="__main__":
