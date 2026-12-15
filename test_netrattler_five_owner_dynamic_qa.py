@@ -261,9 +261,9 @@ def test_compact_corner_send_uses_verified_values_and_old_art_still_renders(monk
                      reserve=lambda state: saved.append(state) or True,
                      confirm=lambda state: state["message_id"] == 123) == 123
     assert old != seen[0]
-    assert saved[0]["original"]["corner_layout"] == "compact-v1"
+    assert saved[0]["original"]["corner_layout"] == "compact-v2"
     assert "corner_layout" not in row
-    row["corner_layout"] = "compact-v1"  # layout from the persisted new receipt
+    row["corner_layout"] = "compact-v2"  # layout from the persisted new receipt
     assert {"5,8", "5,6", "5,5", "5,3", "1,81", "OFFEN",
             "Testliga · 23.11.2026 · 17:46 Uhr"} <= set(text)
     assert row["fixture_id"] not in text
@@ -279,6 +279,14 @@ def test_compact_corner_send_uses_verified_values_and_old_art_still_renders(monk
                   "quote_id": row["quote_id"], "status": "won", "source": "test"}]}
     assert prod.render("corner", row, now=NOW, settlement=settlement) != seen[0]
     assert "GEWONNEN" in text
+    settlement["legs"][0]["corners_total"] = 11
+    prod.render("corner", row, now=NOW, settlement=settlement)
+    assert "11 Ecken · Gewonnen" in text
+    old_v1 = prod.render("corner", {**row, "corner_layout": "compact-v1"}, now=NOW)
+    with Image.open(BytesIO(seen[0])) as v2, Image.open(BytesIO(old_v1)) as v1:
+        # At the top of the new gold quote row, the old design used cyan.
+        assert v2.getpixel((561, 645)) == (255, 208, 100)
+        assert v1.getpixel((561, 645)) != (255, 208, 100)
     text.clear()
     bare = {k: v for k, v in row.items() if "_corners_l" not in k}
     prod.render("corner", bare, now=NOW)
