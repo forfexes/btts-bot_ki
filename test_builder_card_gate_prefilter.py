@@ -75,3 +75,18 @@ def test_filter_reaches_wrapped_builders_and_is_reset():
     engine.run_builder_engine(rows, lambda m: 1, match_date="2026-12-14", leg_filter=lambda l: seen.append(l.player) or False)
     engine.build_builder_picks = orig
     assert engine._LEG_FILTER is None and len(seen) == 4
+
+
+def test_budget_stops_slow_checks(monkeypatch):
+    _patch(monkeypatch)
+    monkeypatch.setenv("NETRATTLER_BUILDER_GATE_BUDGET_S", "0")
+    stats = {}
+    assert gate.builder_leg_filter("2026-12-14", stats)(Leg()) is False
+    assert stats == {"budget_exhausted": 1}
+
+
+def test_same_leg_is_checked_once(monkeypatch):
+    calls = _patch(monkeypatch)
+    f = gate.builder_leg_filter("2026-12-14")
+    assert f(Leg()) and f(Leg())
+    assert calls == ["photo"]

@@ -332,14 +332,30 @@ def builder_leg_filter(day, stats=None):
     import netrattler_builder_engine as engine
     import netrattler_stats_match_cards as cards
 
+    import time
     day = str(day or "")[:10]
+    # Jedes Bein kostet Netzwerkabfragen (Spielhistorie, Anstoss, Foto). Die Beine kommen
+    # nach Qualitaet sortiert; nach Ablauf des Budgets gelten die restlichen als ungeprueft.
+    deadline = time.monotonic() + float(os.getenv("NETRATTLER_BUILDER_GATE_BUDGET_S", "420"))
+    cache = {}
 
     def allow(leg):
-        _, reasons = _check_leg(leg, day, neon, engine, cards, cheap_first=True)
+        key = (str(getattr(leg, "player", "")), str(getattr(leg, "match", "")), str(getattr(leg, "category", "")))
+        if key in cache:
+            return cache[key]
+        if time.monotonic() > deadline:
+            if stats is not None:
+                stats["budget_exhausted"] = stats.get("budget_exhausted", 0) + 1
+            return False  # nicht gecacht: nur dieses Bein, kein Urteil ueber das Bein
+        try:
+            _, reasons = _check_leg(leg, day, neon, engine, cards, cheap_first=True)
+        except Exception:
+            reasons = {"gate_error"}
         if stats is not None:
             for reason in reasons or {"ok"}:
                 stats[reason] = stats.get(reason, 0) + 1
-        return not reasons
+        cache[key] = not reasons
+        return cache[key]
 
     return allow
 
