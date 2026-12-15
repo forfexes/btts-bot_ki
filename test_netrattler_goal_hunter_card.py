@@ -68,3 +68,37 @@ def test_new_goal_payload_real_route_has_no_fake_stats(monkeypatch,series15,seri
     assert prod.edit(transport,"offline",saved[0],restored,grade)
     assert transport._edit_photo.call_args.args[2]==717
     assert "GEWONNEN" in text
+
+
+@pytest.mark.parametrize(("l15","l10","text"), [
+    ([1]*5+[0]*10, [1]*10, ("MIT GELB · L15","5/15","0,33")),
+    ([], [1]*3+[0]*7, ("MIT GELB · L10","3/10","0,30")),
+    ([None]*15, [0]*9, ("MIT GELB","GELBE/SPIEL","–")),
+])
+def test_booking_send_and_settlement(monkeypatch,l15,l10,text):
+    monkeypatch.setattr(prod, "require_release", lambda family: "offline-test")
+    row = dict(goal(), player_name="Mbappé", category="yellow_cards", line=.5,
+               selection="Mbappé wird verwarnt", market="Mbappé Will Get Yellow Card - Yes",
+               form_yellow_l15_series=l15, form_yellow_l10_series=l10)
+    assert not renderer.yellow_card_selection(dict(row, market="Mbappé Total Cards Over 0.5"))
+    assert not renderer.yellow_card_selection(dict(row, line=1.5))
+    assert not renderer.yellow_card_selection(dict(row, player_name="Another player"))
+    labels = []
+    original_text = renderer._text
+    def capture(draw, value, *args, **kwargs):
+        labels.append(str(value))
+        return original_text(draw, value, *args, **kwargs)
+    monkeypatch.setattr(renderer,"_text",capture)
+    transport=Mock()
+    transport._send_photo.return_value=717
+    transport._edit_photo.return_value=True
+    saved=[]
+    assert prod.send(transport,"offline","123","fouls_cards",row,now=NOW,
+          reserve=lambda _: True,confirm=lambda state: saved.append(state) or True)==717
+    assert set(text) | {"KARTE","Mbappé wird verwarnt","@prophunter"} <= set(labels)
+    assert saved[0]["original"]["booking_layout"] == "floating-l15-v1"
+    assert "booking_layout" not in row
+    grade={"verified":True,"legs":[{"fixture_id":row["fixture_id"],
+           "quote_id":row["quote_id"],"status":"won","source":"offline"}]}
+    assert prod.edit(transport,"offline",saved[0],dict(row,booking_layout="floating-l15-v1"),grade)
+    assert transport._edit_photo.call_args.args[2]==717
