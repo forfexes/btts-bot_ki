@@ -12,3 +12,9 @@ def test_unique_and_finished_only():
     assert pick_fixture(pool, "Acassuso", "All Boys")["fixture"]["id"] == 1
     assert pick_fixture(pool, "All Boys", "Acassuso") is None
     assert pick_fixture(pool + [fx(4, "Acassuso", "All Boys")], "Acassuso", "All Boys") is None
+
+def test_contained_names_unique():
+    pool = [fx(1, "Club Atletico Acassuso", "All Boys"), fx(2, "Bedford", "Radcliffe Borough")]
+    assert pick_fixture(pool, "Acassuso", "All Boys")["fixture"]["id"] == 1
+    assert pick_fixture(pool, "Bedford Town", "Radcliffe")["fixture"]["id"] == 2
+    assert pick_fixture(pool + [fx(3, "Acassuso Reserves", "All Boys")], "Acassuso", "All Boys") is None
