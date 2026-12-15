@@ -517,7 +517,16 @@ def deduplicate_props(rows: Iterable[Dict[str, Any]]) -> List[PropLeg]:
             return (has_receipt, item.quality, not item.estimated, item.odds)
         if old is None or rank(leg) > rank(old):
             best[dkey] = leg
-    return sorted(best.values(), key=lambda x: (x.quality, x.probability), reverse=True)
+    legs = sorted(best.values(), key=lambda x: (x.quality, x.probability), reverse=True)
+    if _LEG_FILTER is not None:
+        # Nur Beine kombinieren, die die Karten-Pruefung bestehen koennen; sonst wird
+        # jeder Builder erst beim Senden verworfen. Gilt fuer alle Builder-Stile.
+        legs = [x for x in legs if _LEG_FILTER(x)]
+        FUNNEL['after_card_gate'] = len(legs)
+    return legs
+
+
+_LEG_FILTER: Optional[Callable[[Any], bool]] = None
 
 
 def parse_match(match: str) -> Tuple[str, str]:
@@ -1716,7 +1725,6 @@ def build_builder_picks(
     match_contexts: Optional[Sequence[Dict[str, Any]]] = None,
     match_date: Optional[str] = None,
     max_builders: Optional[int] = None,
-    leg_filter: Optional[Callable[[Any], bool]] = None,
 ) -> List[BuilderPick]:
     props = deduplicate_props(raw_props)
     FUNNEL.clear()
@@ -1740,12 +1748,6 @@ def build_builder_picks(
     props = [p for p in props if p.edge >= 0]
     FUNNEL['after_edge_ge0'] = len(props)
     FUNNEL['cats_after_edge'] = _cat_counts(props)
-    if leg_filter is not None:
-        # Nur Beine kombinieren, die die Karten-Pruefung bestehen koennen; sonst
-        # wird jeder Builder erst beim Senden verworfen und nichts kommt an.
-        props = [p for p in props if leg_filter(p)]
-        FUNNEL['after_card_gate'] = len(props)
-
     candidates: List[BuilderPick] = []
     _ext(candidates, '_shot_ladders', _shot_ladders, props, match_contexts or [], run_date)
     _ext(candidates, '_goalkeeper_save_builders', _goalkeeper_save_builders, props, run_date)
@@ -2115,7 +2117,14 @@ def run_builder_engine(
         logger("MASTER BUILDER rejected by category: " + ", ".join(
             f"{k}={v}" for k, v in sorted(category_rejections.items())
         ))
-    picks = build_builder_picks(raw_props, match_contexts, match_date, leg_filter=leg_filter)
+    global _LEG_FILTER
+    _LEG_FILTER = leg_filter
+    try:
+        picks = build_builder_picks(raw_props, match_contexts, match_date)
+    finally:
+        _LEG_FILTER = None
+    if leg_filter is not None:
+        FUNNEL['after_card_gate'] = FUNNEL.get('after_card_gate', 0)
     if logger:
         _strict = str(os.getenv("NETRATTLER_BUILDER_STRICT_EDGE", "false")).lower() in {"1", "true", "yes", "on"}
         logger(f"MASTER BUILDER mode={'STRICT_EDGE' if _strict else 'COMPAT_REAL_ODDS'}")

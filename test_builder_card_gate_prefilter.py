@@ -60,12 +60,18 @@ def test_disabled_strict_mode_has_no_filter(monkeypatch):
     assert gate.builder_leg_filter("2026-12-14") is None
 
 
-def test_engine_applies_filter_before_combining():
+def test_filter_reaches_wrapped_builders_and_is_reset():
+    """Style/concept wrappers replace build_builder_picks; the filter must still apply."""
     engine = _fresh_engine()
     rows = [{"player": f"P{i}", "match": "Home vs Away", "market": f"P{i} fouls", "category": "fouls",
              "line": 0.5, "odds": 1.6, "source": "kambi_ub", "model_prob": 80, "games": 15} for i in range(4)]
-    engine.build_builder_picks(rows, [], "2026-12-14", leg_filter=lambda p: False)
-    assert engine.FUNNEL["after_card_gate"] == 0 and engine.FUNNEL["unique"] == 0
+    assert len(engine.deduplicate_props(rows)) == 4
+    engine._LEG_FILTER = lambda leg: leg.player != "P0"
+    assert {x.player for x in engine.deduplicate_props(rows)} == {"P1", "P2", "P3"}
+    engine._LEG_FILTER = None
+    orig = engine.build_builder_picks
+    engine.build_builder_picks = lambda *a, **k: engine.deduplicate_props(rows) and []  # wrapper without leg_filter kwarg
     seen = []
-    engine.build_builder_picks(rows, [], "2026-12-14", leg_filter=lambda p: seen.append(p.player) or True)
-    assert seen and engine.FUNNEL["after_card_gate"] == engine.FUNNEL["after_edge_ge0"]
+    engine.run_builder_engine(rows, lambda m: 1, match_date="2026-12-14", leg_filter=lambda l: seen.append(l.player) or False)
+    engine.build_builder_picks = orig
+    assert engine._LEG_FILTER is None and len(seen) == 4
