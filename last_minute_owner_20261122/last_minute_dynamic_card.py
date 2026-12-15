@@ -97,8 +97,27 @@ def _bar(draw,value,other,*,x,y,direction,color):
     draw.rounded_rectangle(box,radius=4,fill=color)
     draw.line((box[0]+3,box[1]+1,box[2]-3,box[1]+1),fill=(178,247,248) if direction=='left' else (255,217,132),width=1)
 
+
+def _live_brand(image):
+    """Use only fixture-free, owner-approved branding; render the match body dynamically."""
+    import base64
+    import hashlib
+    source=HERE/'live_brand_header.png.b64'
+    raw=base64.b64decode(''.join(source.read_text(encoding='ascii').split()),validate=True)
+    if hashlib.sha256(raw).hexdigest()!='b69307807b8ddb1f0c638076a6e940d9f9e9f982bd68974265038030f1c3c7bf':
+        raise ValueError('Unapproved Last Minute live branding bytes')
+    with Image.open(BytesIO(raw)) as art:
+        if art.size!=(512,148):
+            raise ValueError('Invalid Last Minute live branding dimensions')
+        out=Image.new('RGBA',(512,563))
+        out.paste(art.crop((0,0,512,104)),(0,0))
+        out.paste(image.crop((0,76,512,491)),(0,104))
+        out.paste(art.crop((0,104,512,148)),(0,519))
+    return out
+
+
 def render_card(data,*,home_crest:bytes|None=None,away_crest:bytes|None=None,
-                preview_only=False,plate=CLEAN,scale=2):
+                preview_only=False,plate=CLEAN,scale=2,live_brand=False):
     """Render from data-free master; never write to or repaint the original.
 
     Required: league, home, away, minute, hg, ag, real logo bytes. Optional:
@@ -213,9 +232,11 @@ def render_card(data,*,home_crest:bytes|None=None,away_crest:bytes|None=None,
         d.rounded_rectangle((142,473,367,488),fill=(5,17,25),outline=YELLOW,width=1)
         _text(d,'SANDBOX · KEIN TIPP',254,480,10,color=YELLOW,max_width=213)
     if scale not in (1,2,3):raise ValueError('Allowed pixel scales: 1,2,3')
-    image=image.convert('RGB').resize((512*scale,512*scale),Image.Resampling.LANCZOS)
+    if final is None and live_brand:
+        image=_live_brand(image)
+    image=image.convert('RGB').resize((512*scale,image.height*scale),Image.Resampling.LANCZOS)
     # Blank Telegram clock/edited margin BELOW the original artwork.
-    out=Image.new('RGB',(512*scale,512*scale+27*scale),(2,11,17))
+    out=Image.new('RGB',(512*scale,image.height+27*scale),(2,11,17))
     out.paste(image,(0,0))
     buf=BytesIO();out.save(buf,'PNG',optimize=True)
     return buf.getvalue()

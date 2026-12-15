@@ -93,7 +93,7 @@ def make_live(fixture, metrics, *, crest_provider, preview_only=False):
             fields['next_probability']=metrics.get('next_probability')
     home_logo,away_logo=_logos(fixture,crest_provider)
     return render_card(fields,home_crest=home_logo,away_crest=away_logo,
-                       preview_only=preview_only)
+                       preview_only=preview_only,live_brand=True)
 
 
 def make_settled(fixture, *, final_score, won, crest_provider,

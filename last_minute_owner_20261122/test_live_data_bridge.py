@@ -23,7 +23,9 @@ class BridgeQA(unittest.TestCase):
     def test_observed_stats_without_estimated_probabilities(self):
         image=make_live(FIXTURE,METRICS,crest_provider=authentic_qa_image,
                         preview_only=True)
-        with Image.open(BytesIO(image)) as im: self.assertEqual(im.size,(1024,1078))
+        with Image.open(BytesIO(image)) as im:
+            self.assertEqual(im.size,(1024,1180))
+            self.assertEqual(im.getpixel((5,1178)),(2,11,17))
     def test_confirmation_does_not_fabricate_xg_history_or_winrates(self):
         self.assertNotIn('xg_previous_verified',METRICS)
         self.assertNotIn('over_probability',METRICS)
