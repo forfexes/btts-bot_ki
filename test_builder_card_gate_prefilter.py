@@ -17,6 +17,8 @@ def _fresh_engine():
 class Leg:
     def __init__(self, **kw):
         self.__dict__.update(dict(player="A", team="Home", match="Home vs Away", odds=1.8,
+                                  fixture_id="1", home_id="2", away_id="3", player_id="4", quote_id="5",
+                                  odds_observed=True, quote_observed_at="2026-12-14T10:00:00+00:00",
                                   source="kambi", estimated=False, kickoff="", category="fouls"), **kw)
 
 
@@ -90,3 +92,11 @@ def test_same_leg_is_checked_once(monkeypatch):
     f = gate.builder_leg_filter("2026-12-14")
     assert f(Leg()) and f(Leg())
     assert calls == ["photo"]
+
+
+def test_missing_provider_receipt_is_rejected_first(monkeypatch):
+    calls = _patch(monkeypatch)
+    stats = {}
+    assert gate.builder_leg_filter("2026-12-14", stats)(Leg(quote_id="")) is False
+    assert gate.builder_leg_filter("2026-12-14", stats)(Leg(odds_observed=None)) is False
+    assert stats == {"missing_provider_receipt": 2} and calls == []

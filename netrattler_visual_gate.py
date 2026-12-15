@@ -294,6 +294,15 @@ def _with(leg, **kwargs):
 def _check_leg(leg, day, neon, engine, cards, *, cheap_first=False):
     """Per-leg card requirements. Returns (updated_leg_or_None, reasons)."""
     reasons = set()
+    if cheap_first:
+        # Dieselbe Pflicht wie netrattler_premium_live_bridge.builder_candidate_record:
+        # ohne Anbieter-IDs und beobachtete Quote kann die Karte nie gesendet werden.
+        ids = [str(getattr(leg, k, "") or "").strip()
+               for k in ("fixture_id", "home_id", "away_id", "player_id", "quote_id")]
+        if (not all(ids) or ids[1] == ids[2]
+                or getattr(leg, "odds_observed", None) is not True
+                or not str(getattr(leg, "quote_observed_at", "") or "").strip()):
+            return None, {"missing_provider_receipt"}
     match, player = str(getattr(leg, "match", "") or ""), str(getattr(leg, "player", "") or "")
     h, a = _match_teams(match)
     club = str(getattr(leg, "team", "") or "")
