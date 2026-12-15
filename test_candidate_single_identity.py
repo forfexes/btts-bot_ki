@@ -25,3 +25,19 @@ def test_single_card_takes_identity_from_same_original():
 def test_other_fixture_or_selection_is_rejected(row):
     with pytest.raises(ValueError):
         d.settlement_evidence({"original": ORIGINAL}, row)
+
+
+@pytest.mark.parametrize(("away", "event", "extra", "expected"), [
+    (5, "1557510", {}, 11), (None, "1557510", {}, None), (5, "wrong", {}, None),
+    (5, "1557510", {"awayCorners": 4}, None), (2, "1557510", {}, None),
+    (True, "1557510", {}, None),
+])
+def test_compact_corner_total_requires_verified_pair_in_same_fixture(away, event, extra, expected):
+    original = {**ORIGINAL, "corner_layout": "compact-v2"}
+    row = settled()
+    row["match_result"] = {"raw": {"fixture_id": event, "home_corners": 6,
+                                   "away_corners": away}, **extra}
+    evidence = d.settlement_evidence({"family": "corner", "original": original}, row)
+    assert evidence["legs"][0].get("corners_total") == expected
+    older = d.settlement_evidence({"family": "corner", "original": ORIGINAL}, row)
+    assert "corners_total" not in older["legs"][0]
