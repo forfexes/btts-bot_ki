@@ -157,6 +157,8 @@ def send(cards,token,chat,family,record,*,reserve,confirm,log=print,now=None):
     if family == "corner":
         # Save the layout in new receipts, without rebranding old originals.
         record = dict(record, corner_layout="compact-v2")
+    elif family == "goal" and record.get("player_name"):
+        record = dict(record, goal_layout="floating-l15-v1")
     payload=render(family,record,now=clock)
     state=snapshot(family,record,clock,chat)
     if reserve(state) is not True:

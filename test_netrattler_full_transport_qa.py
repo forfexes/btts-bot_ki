@@ -286,7 +286,10 @@ def test_nine_authorized_production_adapters_send_and_edit_exact_receipt(monkeyp
             return True
         assert send(fake,"OFFLINE","OFFLINE",family,row,reserve=reserve,confirm=confirm,now=now)==12345
         assert states[0]["message_id"]==12345
-        assert edit(fake,"OFFLINE",states[0],row,evidence)
+        # Production restore_record keeps the send-time layout pin from the receipt.
+        original = states[0]["original"]
+        layout = {k: original[k] for k in ("goal_layout", "corner_layout") if k in original}
+        assert edit(fake,"OFFLINE",states[0],{**row, **layout},evidence)
         assert fake._edit_photo.call_args.args[2]==12345
         assert fake._send_photo.call_count==1
         assert send(fake,"OFFLINE","OFFLINE",family,row,reserve=reserve,confirm=confirm,now=now) is None
