@@ -19,13 +19,31 @@ def split_match(m):
     return None, None
 
 
+def _same(a, b):
+    """Gleiche Vereinsidentitaet oder ein Name enthaelt alle Woerter des anderen (min. 4 Zeichen)."""
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    ta, tb = set(a.split()), set(b.split())
+    small, big = (ta, tb) if len(ta) <= len(tb) else (tb, ta)
+    return sum(len(w) for w in small) >= 4 and small <= big
+
+
 def pick_fixture(fixtures, home, away):
     ih, ia = identity(home), identity(away)
     if not ih or not ia:
         return None
-    hits = [f for f in fixtures if f["fixture"]["status"]["short"] in ("FT", "AET", "PEN")
-            and identity(f["teams"]["home"]["name"]) == ih and identity(f["teams"]["away"]["name"]) == ia]
-    return hits[0] if len({f["fixture"]["id"] for f in hits}) == 1 else None
+    done = [f for f in fixtures if f["fixture"]["status"]["short"] in ("FT", "AET", "PEN")]
+    for strict in (True, False):
+        test = (lambda x, y: x == y) if strict else _same
+        hits = {f["fixture"]["id"]: f for f in done
+                if test(identity(f["teams"]["home"]["name"]), ih) and test(identity(f["teams"]["away"]["name"]), ia)}
+        if len(hits) == 1:
+            return next(iter(hits.values()))
+        if len(hits) > 1:
+            return None
+    return None
 
 
 def main():
