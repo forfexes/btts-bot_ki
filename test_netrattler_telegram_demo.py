@@ -45,10 +45,24 @@ class DemoTransportTests(unittest.TestCase):
     def test_missing_route_does_not_fall_back_to_main(self):
         plan, skipped = self.plan(
             [("btts", "btts.png"), ("match_result", "result.png")],
-            {"TELEGRAM_CHAT_ID": "-100001"},
+            {"TELEGRAM_CHAT_ID": "-100009", "TELEGRAM_GROUP_LATE_GOALS": "-100001"},
         )
         self.assertEqual(["match_result"], [row[0] for row in plan])
         self.assertEqual("keine bestätigte Gruppenroute", skipped["btts"])
+
+    def test_audited_route_aliases_and_distinct_combos(self):
+        plan, skipped = self.plan(
+            [("match_result", "match.png"), ("last_minute_goal", "last.png"),
+             ("combo", "combo.png"), ("combo_btts", "same.png"),
+             ("cross_mix", "cross.png"), ("fouls_cards", "cards.png")],
+            {"TELEGRAM_GROUP_LATE_GOALS": "-100001", "TELEGRAM_GROUP_COMBOS": "-100002",
+             "TELEGRAM_GROUP_COMBO": "-100003", "TELEGRAM_GROUP_PROPS": "-100004",
+             "TELEGRAM_CHAT_ID": "-100009"},
+        )
+        self.assertEqual(["last_minute_goal", "combo", "combo_btts"], [row[0] for row in plan])
+        self.assertEqual("Gruppe bereits vertreten", skipped["match_result"])
+        self.assertEqual("keine bestätigte Gruppenroute", skipped["cross_mix"])
+        self.assertEqual("keine bestätigte Gruppenroute", skipped["fouls_cards"])
 
     def test_rejects_paths_duplicates_and_private_recipients(self):
         for cards, env in (
