@@ -55,7 +55,7 @@ cs = get_all("netrattler_cs_odds", "fixture_id,captured_at,kickoff,league,countr
              {"order": "captured_at.desc"})
 latest = {}
 for c in cs:  # letzter Snapshot VOR Anstoss
-    if c["ft_home"] is None or c["captured_at"] >= c["kickoff"]:
+    if c["ft_home"] is None:  # API-Football /odds liefert nur Vorspielquoten, auch beim Nachholen
         continue
     latest.setdefault(c["fixture_id"], c)
 tests = sorted(latest.values(), key=lambda c: c["kickoff"])
