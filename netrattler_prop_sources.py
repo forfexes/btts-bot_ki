@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import re
 from typing import Any, Callable, Dict, List, Optional
+from netrattler_provider_receipts import now_iso, quote_receipt
 
 try:
     import requests
@@ -95,7 +96,23 @@ def _host_of(url: str) -> str:
         return "?"
 
 
+_FETCHED_AT: Dict[int, tuple] = {}
+
+
+def fetched_at(payload) -> str:
+    """Zeitpunkt, zu dem genau diese Antwort geladen wurde ("" wenn unbekannt)."""
+    hit = _FETCHED_AT.get(id(payload))
+    return hit[1] if hit and hit[0] is payload else ""
+
+
 def _get_json(url: str, params: Optional[dict] = None, timeout: int = 6):
+    payload = _get_json_raw(url, params=params, timeout=timeout)
+    if isinstance(payload, (dict, list)):
+        _FETCHED_AT[id(payload)] = (payload, now_iso())
+    return payload
+
+
+def _get_json_raw(url: str, params: Optional[dict] = None, timeout: int = 6):
     """Fast JSON fetch via requests/cloudscraper (no impersonation fallback)."""
     host = _host_of(url)
     if _HOST_FAIL_STREAK.get(host, 0) >= _HOST_SKIP_AFTER:
@@ -335,6 +352,7 @@ def fetch_kambi_player_props(home: str, away: str, brand: str = "ub") -> List[Di
             params={"lang": "en_GB", "market": "GB"},
         )
     offer = _KAMBI_OFFER_CACHE.get(_ok)
+    seen_at = fetched_at(offer)
     if isinstance(offer, dict) and _kambi_event_live(offer):
         return {}
     if not offer:
@@ -389,6 +407,7 @@ def fetch_kambi_player_props(home: str, away: str, brand: str = "ub") -> List[Di
                 "market": (f"{crit} | {offer_type}" if cat == "score" and offer_type else crit),
                 "category": cat, "line": line, "odds": odds,
                 "source": f"kambi_{brand}",
+                **quote_receipt("kambi", seen_at, brand, event_id, oc.get("id")),
             })
     return props
 
@@ -588,7 +607,10 @@ def fetch_1xbet_player_props(home: str, away: str) -> List[Dict[str, Any]]:
                     params={"id": sub_id, "lng": "en", "GroupEvents": "true", "grMode": 2},
                 )
             sub = (_1X_GAME_CACHE.get(cache_key) or {}).get("Value") or {}
+            seen_at = fetched_at(_1X_GAME_CACHE.get(cache_key))
             for prop in decode_player_props(val, sub):
+                prop.update(quote_receipt("1xbet", seen_at, sub_id, prop.get("provider_group"),
+                                          prop.get("provider_type"), prop.get("provider_player_id"), prop.get("line")))
                 if _valid_player_candidate(prop["player"], home, away):
                     prop["match"] = match_name
                     prop["bookmaker_host"] = host_used
