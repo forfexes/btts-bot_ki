@@ -18,7 +18,26 @@ EVIDENCE = [
  dict(day='2026-10-29', home='Braga', away='Famalicao', score=(2,2),
       team='Famalicao', player='Pedro Bondo', minutes=63,
       stats={'fouls_won':3}, url='https://footydatalab.com/players/PrLU99P5'),
+ # Reviewed 2026-12-16: 8 minutes (apifootball fixture 1644695); Mexico's only goal was Jesus Corona.
+ dict(day='2026-11-17', home='Mexico', away='Jamaica', score=(1,0),
+      team='Mexico', player='Armando González', minutes=8,
+      stats={'goals':0}, checked_at='2026-12-16',
+      url='https://ca.sports.yahoo.com/news/corona-return-sparks-mexico-1-044703609.html'),
 ]
+
+# Verified non-appearances: the complete list of players used by the named team in this
+# fixture was checked and does not contain the player. Only exact fixture + name match.
+ABSENT = [
+ # apifootball fixture 1644697: 16 USA players used, Reyna not among them.
+ dict(day='2026-11-17', home='USA', away='Haiti', team='USA', player='Giovanni Reyna'),
+ # ESPN match log 2026-11-26 (UTC): 16 Boca players used, Romero not among them.
+ dict(day='2026-11-25', home='Boca Juniors', away='Independiente Rivadavia',
+      team='Boca Juniors', player='Ángel Romero'),
+]
+
+
+def confirmed_absent(tip, match_parts, row_date, same):
+    return any(matches(tip, item, match_parts, row_date, same) for item in ABSENT)
 
 
 def legs(tip):

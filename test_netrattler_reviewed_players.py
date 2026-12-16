@@ -33,4 +33,14 @@ def test_rrahmani_measured_zero_keeps_other_stats_unknown():
     assert settle_player_market(dict(tip,category='fouls'),p,None)[0]=='pending'
     assert collect([dict(tip,match='Porto vs Benfica')],match_parts,row_date,_strict_team_match)==([],[])
 
+def test_reviewed_scorer_non_appearance_and_late_substitute():
+    reyna=dict(match_date='2026-11-17',match='USA vs Haiti',player='Giovanni Reyna',category='score')
+    status,reason=settle_player_market(reyna,[],None)
+    assert status=='void' and reason.startswith('void: Spieler ohne Einsatz (Spiel in Spielerdaten, Spieler nicht gelistet)')
+    for change in ({'player':'Christian Pulisic'},{'match_date':'2026-11-18'},{'match':'USA vs Mexico'}):
+        assert settle_player_market(dict(reyna,**change),[],None)[0]=='pending'
+    gonzalez=dict(match_date='2026-11-17',match='Mexico vs Jamaica',player='Armando González',category='score')
+    _,players=collect([gonzalez],match_parts,row_date,_strict_team_match)
+    assert settle_player_market(gonzalez,players,None)[0]=='loss'
+
 if __name__=='__main__':unittest.main()

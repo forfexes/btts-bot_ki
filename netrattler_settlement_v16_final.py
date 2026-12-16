@@ -2587,7 +2587,9 @@ def settle_player_market(leg: Dict[str, Any], stats: Sequence[Dict[str, Any]], r
         if alt is not None:
             row = alt
     if not row:
-        if _match_covered_player_absent(leg, stats):
+        from netrattler_reviewed_players import confirmed_absent
+        if (confirmed_absent(leg, match_parts, row_date, _strict_team_match)
+                or _match_covered_player_absent(leg, stats)):
             return "void", "void: Spieler ohne Einsatz (Spiel in Spielerdaten, Spieler nicht gelistet)"
         return "pending", "Player-Stats fehlen"
     played = anyv(unpack(row), ["minutes", "minutes_played"], None)
