@@ -62,30 +62,26 @@ def render_four_combo(record, now, settlement=None):
     source = load_master().convert("RGBA")
     # Keep the owner artwork and let the actual stadium show through the
     # softened, translucent body. There are no opaque row boxes or logo tiles.
-    image = source.copy()
-    # Use the established small gold crown and wordmark, not the wider AI
-    # masthead baked into the shared stadium. Crop above the market banner.
-    header_plate = source.crop((0, 245, source.width, 408)).resize(
-        (source.width, 246), Image.Resampling.BICUBIC)
+    arena = source.filter(ImageFilter.GaussianBlur(7))
+    image = Image.blend(arena, Image.new("RGBA", source.size, NAVY + (255,)), .66)
+    # Reuse the source sky for a soft, seamless masthead area. Do not let
+    # the original big AI logo or the edge of a rectangular crop show through.
+    header_plate = arena.crop((0, 281, source.width, 340)).resize(
+        (source.width, 333), Image.Resampling.BICUBIC)
     header_plate = Image.blend(header_plate, Image.new("RGBA", header_plate.size,
-                              NAVY + (255,)), .46)
-    image.paste(header_plate, (0, 0))
+                              NAVY + (255,)), .58)
+    fade = Image.new("L", (1, 333))
+    fade.putdata([max(0, min(255, int((333 - y) * 3.1))) for y in range(333)])
+    image.paste(header_plate, (0, 0), fade.resize(header_plate.size))
+    # The established compact gold crown and wordmark, above its baked
+    # market banner. A feathered mask avoids any opaque crop perimeter.
     with Image.open(HEADER) as original_header:
         mark = original_header.convert("RGBA").crop((97, 0, 593, 101))
     mark = mark.resize((692, 141), Image.Resampling.LANCZOS)
-    # Feather the photographic crop into its navy surround, with the text
-    # and crest inside the fully opaque interior.
-    mask = Image.new("L", (692, 141), 0)
+    mask = Image.new("L", mark.size, 0)
     ImageDraw.Draw(mask).rectangle((19, 3, 672, 137), fill=255)
     image.paste(mark, ((source.width - mark.width)//2, 45),
                 mask.filter(ImageFilter.GaussianBlur(11)))
-    arena = source.filter(ImageFilter.GaussianBlur(7))
-    tint = Image.new("RGBA", source.size, NAVY + (0,))
-    alpha = Image.new("L", (1, source.height))
-    alpha.putdata([max(0, min(172, int((y - 246) * 1.9))) for y in range(source.height)])
-    tint.putalpha(alpha.resize(source.size))
-    arena.alpha_composite(tint)
-    image.paste(arena.crop((0, 246, source.width, source.height)), (0, 246))
     draw = ImageDraw.Draw(image)
 
     _write(draw, "4ER-KOMBI", 561, 305, 920, 70, WHITE, "mm")
