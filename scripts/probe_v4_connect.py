@@ -39,8 +39,21 @@ while True:
     off += 1000
 print("vorhanden", len(have), flush=True)
 
-calls, saved, d = 1, 0, dt.date(2026, 12, 15)
-while calls < budget and d >= dt.date(2025, 7, 1):
+# Zuerst die Tage offener Ecken-Tipps (+-1 Tag), danach rueckwaerts ab dem letzten Stand
+tips = requests.get(SB + "/rest/v1/tips", headers=H, timeout=60, params={
+    "select": "date", "status": "eq.pending", "or": "(market.ilike.*corner*,market.ilike.*eck*)", "limit": 5000}).json()
+prio = sorted({dt.date.fromisoformat(t["date"]) + dt.timedelta(days=k) for t in tips for k in (-1, 0, 1)}, reverse=True)
+rest, x = [], dt.date(2026, 11, 21)
+while x >= dt.date(2025, 7, 1):
+    if x not in prio:
+        rest.append(x)
+    x -= dt.timedelta(days=1)
+order = prio + rest
+print("Prioritaetstage", len(prio), flush=True)
+calls, saved = 1, 0
+for d in order:
+    if calls >= budget:
+        break
     fxs = (api("/fixtures", {"date": d.isoformat()}) or {}).get("response") or []
     calls += 1
     buf = []
@@ -61,5 +74,4 @@ while calls < budget and d >= dt.date(2025, 7, 1):
         requests.post(SB + "/rest/v1/netrattler_api_corner_history?on_conflict=fixture_id", json=buf, headers=H, timeout=120)
         saved += len(buf)
     print(d, "calls", calls, "gespeichert", saved, flush=True)
-    d -= dt.timedelta(days=1)
 print("FERTIG calls", calls, "gespeichert", saved, "bis", d)
