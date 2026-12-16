@@ -114,7 +114,8 @@ jobs:
           }
           for name,png in cards.items():
               with Image.open(BytesIO(png)) as im:
-                  assert im.format=="PNG" and im.size==(1024,1078)
+                  # Freigegebene Live-Karte (#98) ist 1180 hoch, die Ergebniskarte 1078.
+                  assert im.format=="PNG" and im.size==((1024,1180) if name=="open" else (1024,1078))
                   im.verify()
               with open(f"visual-preview/{name}.png","wb") as out:
                   out.write(png)
