@@ -2023,6 +2023,33 @@ def _anchored_pair_match(tip_home: str, tip_away: str, home: str, away: str) -> 
            (same(tip_away, away) and near(tip_home, home))
 
 
+# Geprueft: derselbe Verein unter zwei Feed-Namen. Gilt nur, wenn der Gegner strikt passt.
+_REVIEWED_ALIASES = (
+    ("Atletico Mineiro", "Atletico-MG"), ("Bodrumspor", "Bodrum FK"), ("PSV", "PSV Eindhoven"),
+    ("Arda", "Arda Kardzhali"), ("MK Dons", "Milton Keynes Dons"), ("Inter Toronto", "York United"),
+    ("University College Dublin", "UCD"), ("Akademisk Boldklub", "AB"), ("BKMA Yerevan", "BKMA"),
+    ("Amedspor", "Amed Sportif"), ("Amedspor", "Amed"), ("Amedspor", "Amed SFK"),
+    ("Athletic Bilbao", "Athletic Club"), ("Sfax Railway Sport", "Sfax Railways"),
+    ("Ullensaker/Kisa", "Ull/Kisa"), ("DAC 1904", "Dunajska Streda"),
+    ("Asociacion Deportiva Tarma", "ADT"), ("Oulun Luistinseura", "OLS"),
+    ("Malawi Armed Forces College FC", "MAFCO"), ("Mikkelin Palloilijat", "MP"),
+    ("Sporting Club Jacksonville", "Sporting JAX"), ("Gimnasia La Plata", "Gimnasia LP"),
+    ("CSD Rangers", "Rangers de Talca"), ("Civil Service United", "CIVO United"),
+)
+
+
+def _reviewed_alias_match(a: Any, b: Any) -> bool:
+    pair = {_abbr(a), _abbr(b)}
+    return any(pair == {_abbr(x), _abbr(y)} for x, y in _REVIEWED_ALIASES)
+
+
+def _reviewed_alias_pair(tip_home: str, tip_away: str, home: str, away: str) -> bool:
+    """Both sides identical or reviewed alias, with at least one side strict."""
+    strict_h, strict_a = _strict_team_match(tip_home, home), _strict_team_match(tip_away, away)
+    return (strict_h and _reviewed_alias_match(tip_away, away)) or \
+           (strict_a and _reviewed_alias_match(tip_home, home))
+
+
 def _lenient_find_result(tip: Dict[str, Any], results: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """Fallback for naming/timezone differences between the tip and the result feed.
 
@@ -2050,7 +2077,8 @@ def _lenient_find_result(tip: Dict[str, Any], results: Sequence[Dict[str, Any]])
             continue
         ok_h = _strict_team_match(tip_home, home) or _contained_team_match(tip_home, home)
         ok_a = _strict_team_match(tip_away, away) or _contained_team_match(tip_away, away)
-        if not (ok_h and ok_a) and not _anchored_pair_match(tip_home, tip_away, home, away):
+        if not (ok_h and ok_a) and not _anchored_pair_match(tip_home, tip_away, home, away) \
+                and not _reviewed_alias_pair(tip_home, tip_away, home, away):
             continue
         if _category_flags(unpack(row).get("league"), home, away) != tip_flags:
             continue
