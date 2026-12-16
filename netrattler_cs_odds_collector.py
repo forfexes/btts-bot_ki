@@ -32,9 +32,10 @@ def x1_games():
     for host in X1_HOSTS:
         try:
             base = {"sports": "1", "lng": "en", "mode": "4", "country": "1", "getEmpty": "true"}
-            games = requests.get(f"{host}/service-api/LineFeed/Get1x2_VZip", params={**base, "count": "1000"},
+            games = requests.get(f"{host}/service-api/LineFeed/Get1x2_VZip", params={**base, "count": os.getenv("CS_X1_COUNT", "50")},
                                  headers=X1_UA, timeout=30).json().get("Value") or []
             if not games:
+                print("22bet leer", host, flush=True)
                 continue
             seen = {g.get("I") for g in games}
             try:
