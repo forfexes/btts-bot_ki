@@ -340,7 +340,11 @@ def run():
         if send_enabled:
             key=common.reserve_alert(fx,metrics)
             if key:
-                message_id=common.send_alert(fx,metrics)
+                try:
+                    message_id=common.send_alert(fx,metrics)
+                except common.CrestUnavailable as exc:
+                    print("LMG_SKIP_NO_CREST",fx["fixture_id"],str(exc),flush=True)
+                    continue
                 common.mark_sent(key,message_id)
                 report["sent"]+=1
             else:

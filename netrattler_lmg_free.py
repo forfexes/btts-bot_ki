@@ -219,6 +219,10 @@ def _master_live_png(fixture, metrics, crest_png):
                           crest_png(fixture.get("away_logo_url") or fixture.get("away_logo_id")))
 
 
+class CrestUnavailable(ValueError):
+    """No usable transparent team crest: skip this fixture, never the whole scan."""
+
+
 def send_alert(fixture, metrics):
     """Never send the old sample-painted card or an unapproved replacement.
 
@@ -239,7 +243,7 @@ def send_alert(fixture, metrics):
     def verified_crest_png(source):
         badge=crest(source)
         if badge is None:
-            raise ValueError("Verified Goal Hunter team crest unavailable")
+            raise CrestUnavailable("Verified Goal Hunter team crest unavailable")
         with BytesIO() as buff:
             badge.save(buff,format="PNG")
             return buff.getvalue()
@@ -303,7 +307,11 @@ def main():
         if send_enabled:
             key = reserve_alert(fixture, metrics)
             if key:
-                msg_id = send_alert(fixture, metrics)
+                try:
+                    msg_id = send_alert(fixture, metrics)
+                except CrestUnavailable as exc:
+                    print("LMG_SKIP_NO_CREST", fixture["fixture_id"], str(exc))
+                    continue
                 mark_sent(key, msg_id)
                 report["sent"] += 1
     print("LMG_FREE_SUMMARY", json.dumps(report))

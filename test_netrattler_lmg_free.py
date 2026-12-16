@@ -114,6 +114,16 @@ class GoalHunterFreeTests(unittest.TestCase):
         send.assert_called_once()
         settle.assert_called_once_with("1234", 777)
 
+    def test_missing_crest_skips_fixture_without_failing_scan(self):
+        with patch.dict("os.environ", {"LMG_SEND": "true"}), \
+             patch.object(lmg, "_get", side_effect=[board(), stats()]), \
+             patch.object(lmg, "reserve_alert", return_value="1234"), \
+             patch.object(lmg, "send_alert", side_effect=lmg.CrestUnavailable("no crest")), \
+             patch.object(lmg, "mark_sent") as settle:
+            result = lmg.main()
+        self.assertEqual(result["sent"], 0)
+        settle.assert_not_called()
+
     def test_duplicate_signal_not_sent_again(self):
         with patch.dict("os.environ", {"LMG_SEND": "true"}), \
              patch.object(lmg, "_get", side_effect=[board(), stats()]), \

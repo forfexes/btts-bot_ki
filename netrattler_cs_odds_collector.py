@@ -58,6 +58,9 @@ class Collector:
         return r.json()
 
     def upsert(self, rows):
+        # API-Seiten koennen dasselbe Spiel doppelt liefern; Postgres bricht den ganzen
+        # Upsert ab, wenn ein Konfliktschluessel zweimal im selben Statement steht.
+        rows = list({(x["fixture_id"], x["captured_at"]): x for x in rows}.values())
         for i in range(0, len(rows), 200):
             r = requests.post(self.sb + "/rest/v1/netrattler_cs_odds", params={"on_conflict": "fixture_id,captured_at"},
                               headers={**self.h, "Content-Type": "application/json",
