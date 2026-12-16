@@ -52,18 +52,12 @@ def _selection(leg):
     return selection
 
 
-def render_four_combo(record, now, settlement=None):
-    from netrattler_five_owner_dynamic_qa import _ticket
-
-    legs, total = _ticket("combo", record, now)
-    if len(legs) != 4 or record.get("formula_only") is not True:
-        raise ValueError("Four-selection formula card requires exactly four observed legs")
-    states = grades(record, settlement)
+def _canvas(tint_opacity=.66):
     source = load_master().convert("RGBA")
     # Keep the owner artwork and let the actual stadium show through the
     # softened, translucent body. There are no opaque row boxes or logo tiles.
     arena = source.filter(ImageFilter.GaussianBlur(7))
-    image = Image.blend(arena, Image.new("RGBA", source.size, NAVY + (255,)), .66)
+    image = Image.blend(arena, Image.new("RGBA", source.size, NAVY + (255,)), tint_opacity)
     # Reuse the source sky for a soft, seamless masthead area. Do not let
     # the original big AI logo or the edge of a rectangular crop show through.
     header_plate = arena.crop((0, 281, source.width, 340)).resize(
@@ -82,6 +76,17 @@ def render_four_combo(record, now, settlement=None):
     ImageDraw.Draw(mask).rectangle((19, 3, 672, 137), fill=255)
     image.paste(mark, ((source.width - mark.width)//2, 45),
                 mask.filter(ImageFilter.GaussianBlur(11)))
+    return image
+
+
+def render_four_combo(record, now, settlement=None):
+    from netrattler_five_owner_dynamic_qa import _ticket
+
+    legs, total = _ticket("combo", record, now)
+    if len(legs) != 4 or record.get("formula_only") is not True:
+        raise ValueError("Four-selection formula card requires exactly four observed legs")
+    states = grades(record, settlement)
+    image = _canvas()
     draw = ImageDraw.Draw(image)
 
     _write(draw, "4ER-KOMBI", 561, 305, 920, 70, WHITE, "mm")
