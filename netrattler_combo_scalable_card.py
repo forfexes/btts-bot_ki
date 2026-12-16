@@ -10,7 +10,7 @@ from netrattler_master_cards import _png
 
 LAYOUT = "stadium-compact-combo-v1"
 COUNTS = frozenset({2, 3, 5, 6, 7, 8, 9, 10})
-TINT_OPACITY = .47
+TINT_OPACITY = .31
 
 
 def _slots(count):
