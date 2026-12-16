@@ -179,6 +179,8 @@ class Collector:
         except Exception:
             identity = lambda n: " ".join(str(n or "").lower().split())
         host, games = x1_games()
+        print("22bet Spiele", host, len(games), [(g.get("O1"), g.get("O2"), g.get("S")) for g in games[:3]],
+              [(r["home"], r["away"], r["kickoff"]) for r in rows[:3]], flush=True)
         added = 0
         for r, g in x1_match(rows, games, identity):
             try:
