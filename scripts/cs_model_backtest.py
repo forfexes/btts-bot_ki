@@ -1,19 +1,30 @@
-"""Probe: CS-Preise Smarkets + Kambi echte Spiele (nur lesen)."""
-import requests
-UA = {"User-Agent": "Mozilla/5.0"}
-ev = requests.get("https://api.smarkets.com/v3/events/", params={"type": "football_match", "state": "upcoming", "limit": 1}, headers=UA, timeout=30).json()["events"][0]
-mk = [m for m in requests.get(f"https://api.smarkets.com/v3/events/{ev['id']}/markets/", headers=UA, timeout=30).json()["markets"] if m["name"] == "Correct score"][0]
-ct = requests.get(f"https://api.smarkets.com/v3/markets/{mk['id']}/contracts/", headers=UA, timeout=30).json()["contracts"]
-qt = requests.get(f"https://api.smarkets.com/v3/markets/{mk['id']}/quotes/", headers=UA, timeout=30).json()
-print("SM", ev["name"], ev.get("start_datetime"), len(ct))
-for c in ct[:8]:
-    q = qt.get(str(c["id"])) or {}
-    print("SM", c.get("name"), c.get("slug"), (q.get("offers") or [])[:1], (q.get("bids") or [])[:1])
-lv = requests.get("https://eu-offering-api.kambicdn.com/offering/v2018/ub/listView/football/england/all/all/matches.json",
-                  params={"lang": "en_GB", "market": "GB"}, headers=UA, timeout=30).json()
-for e in [x["event"] for x in lv.get("events", []) if x["event"].get("state") == "NOT_STARTED"][:1]:
-    bo = requests.get(f"https://eu-offering-api.kambicdn.com/offering/v2018/ub/betoffer/event/{e['id']}.json", params={"lang": "en_GB", "market": "GB"}, headers=UA, timeout=30).json()
-    print("KAMBI", e["name"], sorted({b["criterion"]["label"] for b in bo.get("betOffers", [])})[:40])
-    for b in bo.get("betOffers", []):
-        if "correct score" in b["criterion"]["label"].lower():
-            print("KCS", b["criterion"]["label"], [(o.get("label"), o.get("homeScore"), o.get("awayScore"), o.get("odds")) for o in b["outcomes"][:6]])
+"""Probe: Correct Score bei bwin und Pinnacle (nur lesen)."""
+import re, sys, os, requests
+sys.path.insert(0, os.getcwd())
+from netrattler_source_discovery_v3 import BWIN, UA
+H = UA if isinstance(UA, dict) else {"User-Agent": "Mozilla/5.0"}
+try:
+    fx = requests.get("https://sports.bwin.com/cds-api/bettingoffer/fixtures", headers=H, timeout=20,
+                      params={**BWIN, "fixtureTypes": "Standard", "state": "Latest", "offerMapping": "Filtered", "sportIds": "4", "skip": "0", "take": "20"}).json().get("fixtures") or []
+    fx = [f for f in fx if f.get("stage") == "PreMatch"] or fx
+    f = requests.get("https://sports.bwin.com/cds-api/bettingoffer/fixture-view", headers=H, timeout=20,
+                     params={**BWIN, "offerMapping": "All", "fixtureIds": fx[0]["id"], "state": "Latest"}).json().get("fixture") or {}
+    ms = (f.get("games") or []) + (f.get("optionMarkets") or [])
+    names = sorted({str((g.get("name") or {}).get("value") or "") for g in ms})
+    print("BWIN", (f.get("name") or {}).get("value"), len(ms), [n for n in names if "score" in n.lower()][:10])
+    for g in ms:
+        if str((g.get("name") or {}).get("value") or "").lower() in ("correct score", "exact score"):
+            res = g.get("results") or g.get("options") or []
+            print("BWIN CS", [((r.get("name") or {}).get("value"), r.get("odds") or (r.get("price") or {}).get("odds")) for r in res[:8]])
+            break
+except Exception as e:
+    print("BWIN fehler", type(e).__name__, e)
+try:
+    key = re.search(r'X-API-Key":"([^"]+)"', open("netrattler_source_probe.py").read()).group(1)
+    PH = {"User-Agent": "Mozilla/5.0", "x-api-key": key, "Referer": "https://www.pinnacle.com/", "Origin": "https://www.pinnacle.com"}
+    mu = requests.get("https://guest.api.arcadia.pinnacle.com/0.1/sports/29/matchups", headers=PH, params={"withSpecials": "true", "brandId": "0"}, timeout=30).json()
+    sp = [m for m in mu if m.get("type") == "special"]
+    cats = sorted({str((m.get("special") or {}).get("category")) + "|" + str((m.get("special") or {}).get("description"))[:40] for m in sp})
+    print("PIN specials", len(sp), [c for c in cats if "score" in c.lower()][:10], cats[:10])
+except Exception as e:
+    print("PIN fehler", type(e).__name__, e)
