@@ -57,6 +57,24 @@ class Lenient(unittest.TestCase):
         self.assertIsNone(r)
 
 
+class AnchoredPair(unittest.TestCase):
+    def check(self, t, r, league=""):
+        return mod.find_result(tip(t, "2026-09-19", league), [res(r[0], r[1], 1, 0, "2026-09-19")])
+
+    def test_real_backlog_pairs(self):
+        self.assertIsNotNone(self.check("Boston City Brasil vs Betim", ("Boston City U20", "Betim U20"), "Brazil - Mineiro U20"))
+        self.assertIsNotNone(self.check("Borac Cacak vs Metalac Gornji Milanovac", ("Borac Cacak", "Metalac GM")))
+        self.assertIsNotNone(self.check("Chambly Oise vs Dieppe", ("Chambly Thelle FC", "Dieppe")))
+        self.assertIsNotNone(self.check("1 FC Nuremberg vs VFL Wolfsburg", ("1. FC Nürnberg", "VfL Wolfsburg")))
+
+    def test_generic_word_is_no_identity(self):
+        self.assertIsNone(self.check("Santos vs Atletico Mineiro", ("Santos", "Atletico Goianiense")))
+
+    def test_unrelated_opponent_and_both_weak(self):
+        self.assertIsNone(self.check("Real Cundinamarca vs Inter Bogota", ("Real Madrid", "Inter")))
+        self.assertIsNone(self.check("Chambly Oise vs Dieppe", ("Chambly Thelle FC", "Rouen")))
+
+
 class SisterRowHalfTime(unittest.TestCase):
     def test_same_day_duplicate_keeps_ht(self):
         keep = res("A", "B", 1, 1, "2026-10-05", src="espn")

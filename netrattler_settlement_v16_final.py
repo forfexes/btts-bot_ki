@@ -153,7 +153,7 @@ def _norm_uncached(value: Any) -> str:
     # NFKD does not decompose these; without the mapping "Vanløse" became "vanl se".
     text = text.translate(_NO_DECOMPOSE)
     text = text.replace("&", " and ")
-    aliases = {"munchen": "munich", "koln": "cologne", "praha": "prague", "wien": "vienna", "moskva": "moscow"}
+    aliases = {"munchen": "munich", "koln": "cologne", "praha": "prague", "wien": "vienna", "moskva": "moscow", "nurnberg": "nuremberg"}
     for source, target in aliases.items():
         text = re.sub(rf"\b{source}\b", target, text)
     text = re.sub(r"\b(fc|sc|cf|afc|fk|ac|club|de|the|team|women|wfc)\b", " ", text)
@@ -1991,6 +1991,38 @@ def _contained_team_match(a: Any, b: Any) -> bool:
     return small <= big and sum(len(t) for t in small) >= 5
 
 
+_CATEGORY_TOKEN_RE = re.compile(r"^(u1[6-9]|u2[0-3]|w)$")
+# Words shared by unrelated clubs never identify an opponent on their own.
+_GENERIC_TEAM_TOKENS = {"atletico", "athletic", "deportivo", "sporting", "united", "racing", "real", "olimpia",
+                        "olympic", "olympique", "dynamo", "dinamo", "lokomotiv", "spartak", "national",
+                        "central", "juniors", "rovers", "wanderers", "sportivo", "union"}
+
+
+def _core_tokens(x: Any) -> set:
+    """Name tokens without youth/women markers (those are compared via _category_flags)."""
+    return {t for t in _abbr(x).split() if not _CATEGORY_TOKEN_RE.match(t)}
+
+
+def _anchored_pair_match(tip_home: str, tip_away: str, home: str, away: str) -> bool:
+    """One side is clearly the same club, the other shares its distinctive name part.
+
+    'Boston City Brasil' ~ 'Boston City U20' next to 'Betim', 'Metalac Gornji Milanovac' ~
+    'Metalac GM' next to 'Borac Cacak'. A club plays one match per day, so this cannot pick a
+    second fixture; generic words alone ('Atletico') never count."""
+    def same(a: str, b: str) -> bool:
+        ta, tb = _core_tokens(a), _core_tokens(b)
+        if not ta or not tb:
+            return False
+        small, big = (ta, tb) if len(ta) <= len(tb) else (tb, ta)
+        return _strict_team_match(a, b) or (small <= big and sum(len(t) for t in small) >= 5)
+
+    def near(a: str, b: str) -> bool:
+        return any(len(t) >= 5 and t not in _GENERIC_TEAM_TOKENS for t in _core_tokens(a) & _core_tokens(b))
+
+    return (same(tip_home, home) and (same(tip_away, away) or near(tip_away, away))) or \
+           (same(tip_away, away) and near(tip_home, home))
+
+
 def _lenient_find_result(tip: Dict[str, Any], results: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """Fallback for naming/timezone differences between the tip and the result feed.
 
@@ -2018,7 +2050,7 @@ def _lenient_find_result(tip: Dict[str, Any], results: Sequence[Dict[str, Any]])
             continue
         ok_h = _strict_team_match(tip_home, home) or _contained_team_match(tip_home, home)
         ok_a = _strict_team_match(tip_away, away) or _contained_team_match(tip_away, away)
-        if not (ok_h and ok_a):
+        if not (ok_h and ok_a) and not _anchored_pair_match(tip_home, tip_away, home, away):
             continue
         if _category_flags(unpack(row).get("league"), home, away) != tip_flags:
             continue
