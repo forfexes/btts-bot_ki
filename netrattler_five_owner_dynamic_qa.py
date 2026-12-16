@@ -87,8 +87,14 @@ def _draw_match(canvas, meta, match):
           start_size=23)
     _text(d, match["away"], (872, 559), max_width=248, max_height=42,
           start_size=23)
-    _text(d, match["fixture_id"], (W//2, 484), max_width=355,
-          max_height=36, start_size=18)
+    # Unter "VS" steht die bestaetigte Anstosszeit (Schweizer Zeit), keine interne ID.
+    label = match["fixture_id"]
+    if match.get("kickoff"):
+        from zoneinfo import ZoneInfo
+        local = _stamp(match["kickoff"]).astimezone(ZoneInfo("Europe/Zurich"))
+        label = ("Mo","Di","Mi","Do","Fr","Sa","So")[local.weekday()] + local.strftime(" %d.%m. · %H:%M")
+    _text(d, label, (W//2, 484), max_width=355,
+          max_height=36, start_size=22)
 
 
 def _stat(row, key, now, fixture_id):
@@ -97,6 +103,8 @@ def _stat(row, key, now, fixture_id):
         raise ValueError("Verified statistic mapping required")
     item = stats.get(key)
     if item is None:
+        if row.get("_production_stats_required"):
+            raise ValueError("Missing verified statistic: " + key)
         return "—"
     _required(item, ("value", "source", "event_id", "observed_at"), key+": ")
     if str(item["event_id"]) != fixture_id or _stamp(item["observed_at"]) > now:

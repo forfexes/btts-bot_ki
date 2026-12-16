@@ -4,6 +4,7 @@ No schema migration, image blobs or extra tables. Reserve atomically by the
 existing card_id primary key; an ambiguous Telegram response never resends.
 """
 import hashlib
+import math
 from datetime import datetime,timezone
 from zoneinfo import ZoneInfo
 import json
@@ -87,6 +88,31 @@ def dispatch(cards,token,chat,family,record,log=print,*,now=None):
     return send(ExactTransport(cards),token,chat,family,record,
                 reserve=ledger.reserve,confirm=ledger.confirm,log=log,now=now)
 
+def _de(v,d=1):
+    return f"{float(v):.{d}f}".replace(".",",")
+
+def corner_stats(row,observed):
+    """Drei Kartenwerte nur aus gemessener Eckenhistorie und Modell; fehlt etwas, keine Karte."""
+    def num(k):
+        try:
+            v=float(row.get(k))
+            return v if math.isfinite(v) else None
+        except (TypeError,ValueError):
+            return None
+    hf,af=num("home_avg_corners"),num("away_avg_corners")
+    ha,aa=num("home_avg_corners_against"),num("away_avg_corners_against")
+    exp,prob=num("expected_corners"),num("probability")
+    hn,an=int(num("corner_history_home_games") or 0),int(num("corner_history_away_games") or 0)
+    line=str(row.get("selection") or row.get("tip") or "").replace(" Ecken","").replace(".",",")
+    if None in (hf,af,ha,aa,exp,prob) or min(hn,an)<5 or not line:
+        raise ValueError("corner_stats_missing")
+    base={"source":"netrattler_corner_history","event_id":str(row["fixture_id"]),"observed_at":observed}
+    return {
+        "stat_1":dict(base,value=f"H {_de(hf)} · A {_de(af)} (L{min(hn,15)}/L{min(an,15)})"),
+        "stat_2":dict(base,value=f"Erwartet {_de(exp)} · geg. {_de(ha)}/{_de(aa)}"),
+        "stat_3":dict(base,value=f"{line} · {_de(prob,0)} %"),
+    }
+
 def single_record(cards,tip,family,target_date,*,now=None):
     """Use the original source receipt; never invent a missing provider ID."""
     if family not in ("goal","corner","player_props","fouls_cards","late_goals","live_halftime","combo"):
@@ -126,6 +152,9 @@ def single_record(cards,tip,family,target_date,*,now=None):
     # Stable selection identity is local deduplication, not a bookmaker receipt.
     stable=[family,str(row["fixture_id"]),str(row.get("player_id") or ""),str(row["selection"])]
     row["ticket_id"]=str(row.get("ticket_id") or hashlib.sha256(json.dumps(stable).encode()).hexdigest())
+    if family=="corner":
+        row["stats"]=corner_stats(row,clock)
+        row["_production_stats_required"]=True
     row["home_crest"]=_raw_asset(cards._badge_bytes(home),"home",40)
     row["away_crest"]=_raw_asset(cards._badge_bytes(away),"away",40)
     if row.get("player_name"):
