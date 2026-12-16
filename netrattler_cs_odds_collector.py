@@ -1,3 +1,4 @@
+import re
 """Sammelt echte Exact-Score-Quoten (API-Football, bet=10) als Snapshots in netrattler_cs_odds
 und traegt spaeter die Endstaende nach. Erzeugt keine Tipps und sendet nichts."""
 import os, time, requests
@@ -61,6 +62,107 @@ def x1_games():
             print("22bet", host, type(e).__name__, str(e)[:120], flush=True)
             continue
     return None, []
+
+
+SM = "https://api.smarkets.com/v3"
+
+
+def sm_events(limit_pages=10):
+    """Kommende Smarkets-Fussballspiele (oeffentliche API, ohne Schluessel)."""
+    out, params = [], {"type": "football_match", "state": "upcoming", "limit": 300, "sort": "start_datetime,id"}
+    url = SM + "/events/"
+    for _ in range(limit_pages):
+        try:
+            js = requests.get(url, params=params, headers=X1_UA, timeout=30).json()
+        except Exception as e:
+            print("smarkets Ereignisse", type(e).__name__, flush=True); break
+        for e in js.get("events") or []:
+            name = str(e.get("name") or "")
+            if " vs " in name and e.get("start_datetime"):
+                h, a = [x.strip() for x in name.split(" vs ", 1)]
+                ts = datetime.fromisoformat(e["start_datetime"].replace("Z", "+00:00")).timestamp()
+                out.append({"I": e["id"], "O1": h, "O2": a, "S": ts})
+        nxt = (js.get("pagination") or {}).get("next_page")
+        if not nxt:
+            break
+        url, params = SM + "/events/" + nxt if nxt.startswith("?") else nxt, None
+    return out
+
+
+def sm_scores(event_id):
+    """Correct score: Kaufpreis (offers) in Basispunkten Wahrscheinlichkeit -> Dezimalquote 10000/Preis."""
+    mk = requests.get(f"{SM}/events/{event_id}/markets/", headers=X1_UA, timeout=30).json().get("markets") or []
+    cs = [m for m in mk if str(m.get("name")).lower() == "correct score"]
+    if not cs:
+        return {}
+    mid = cs[0]["id"]
+    ct = requests.get(f"{SM}/markets/{mid}/contracts/", headers=X1_UA, timeout=30).json().get("contracts") or []
+    qt = requests.get(f"{SM}/markets/{mid}/quotes/", headers=X1_UA, timeout=30).json() or {}
+    out = {}
+    for c in ct:
+        slug = str(c.get("slug") or "")
+        if "-" not in slug:
+            continue
+        h, a = slug.split("-", 1)
+        if not (h.isdigit() and a.isdigit()):
+            continue
+        offers = (qt.get(str(c.get("id"))) or {}).get("offers") or []
+        if offers and offers[0].get("price"):
+            out[f"{int(h)}:{int(a)}"] = round(10000 / float(offers[0]["price"]), 2)
+    return out
+
+
+PIN = "https://guest.api.arcadia.pinnacle.com/0.1"
+
+
+def _pin_headers():
+    return {"User-Agent": "Mozilla/5.0", "x-api-key": os.getenv("PINNACLE_GUEST_KEY", ""),
+            "Referer": "https://www.pinnacle.com/", "Origin": "https://www.pinnacle.com"}
+
+
+def american_to_decimal(a):
+    a = float(a)
+    return round(1 + a / 100, 3) if a > 0 else round(1 + 100 / abs(a), 3)
+
+
+def pin_events():
+    """Pinnacle-Sonderwetten 'Correct Score' (Vollzeit) mit Heim/Gast aus dem Hauptspiel."""
+    if not os.getenv("PINNACLE_GUEST_KEY"):
+        print("pinnacle: kein PINNACLE_GUEST_KEY", flush=True)
+        return []
+    try:
+        mu = requests.get(PIN + "/sports/29/matchups", headers=_pin_headers(), timeout=40,
+                          params={"withSpecials": "true", "brandId": "0"}).json()
+    except Exception as e:
+        print("pinnacle", type(e).__name__, flush=True)
+        return []
+    out = []
+    for m in mu if isinstance(mu, list) else []:
+        sp = m.get("special") or {}
+        if m.get("type") != "special" or sp.get("description") != "Correct Score":
+            continue
+        par = m.get("parent") or {}
+        side = {p.get("alignment"): p.get("name") for p in par.get("participants") or []}
+        start = par.get("startTime") or m.get("startTime")
+        if not (side.get("home") and side.get("away") and start):
+            continue
+        ts = datetime.fromisoformat(start.replace("Z", "+00:00")).timestamp()
+        names = {p["id"]: p.get("name") for p in m.get("participants") or [] if p.get("id")}
+        out.append({"I": m["id"], "O1": side["home"], "O2": side["away"], "S": ts, "names": names})
+    return out
+
+
+def pin_scores(ev):
+    """Teilnehmer 'Heim X, Gast Y' + amerikanische Preise -> {'X:Y': Dezimalquote}."""
+    pr = requests.get(f"{PIN}/matchups/{ev['I']}/markets/straight", headers=_pin_headers(), timeout=30).json()
+    out = {}
+    for mk in pr if isinstance(pr, list) else []:
+        for x in mk.get("prices") or []:
+            label = ev["names"].get(x.get("participantId")) or ""
+            sc = re.findall(r"(\d+)\s*(?:,|$)", label)
+            if len(sc) == 2 and x.get("price") is not None:
+                out[f"{int(sc[0])}:{int(sc[1])}"] = american_to_decimal(x["price"])
+    return out
 
 
 def x1_match(rows, games, ident):
@@ -187,8 +289,7 @@ class Collector:
         except Exception:
             identity = lambda n: " ".join(str(n or "").lower().split())
         host, games = x1_games()
-        print("22bet Spiele", host, len(games), [(g.get("O1"), g.get("O2"), g.get("S")) for g in games[:3]],
-              [(r["home"], r["away"], r["kickoff"]) for r in rows[:3]], flush=True)
+        print("22bet Spiele", host, len(games), flush=True)
         added = 0
         for r, g in x1_match(rows, games, identity):
             try:
@@ -204,6 +305,42 @@ class Collector:
                 added += 1
             time.sleep(0.15)
         print("22bet Exact-Score ergaenzt:", added, "von", len(rows), flush=True)
+        self.add_sm(rows, identity)
+        return added
+
+    def add_sm(self, rows, identity):
+        """Ergaenzt kommende Spiele um Smarkets-Correct-Score (Boersenpreise, kostenlos)."""
+        if os.getenv("CS_SMARKETS", "1") != "1":
+            return 0
+        added = 0
+        for r, g in x1_match(rows, sm_events(), identity):
+            try:
+                sc = sm_scores(g["I"])
+            except Exception:
+                continue
+            if len(sc) >= 10:
+                r["books"]["smarkets"] = sc
+                r["best"] = best_prices(r["books"])
+                added += 1
+            time.sleep(0.2)
+        print("Smarkets Exact-Score ergaenzt:", added, "von", len(rows), flush=True)
+        self.add_pin(rows, identity)
+        return added
+
+    def add_pin(self, rows, identity):
+        """Ergaenzt kommende Spiele um Pinnacle-Correct-Score (oeffentliche Gast-Schnittstelle)."""
+        added = 0
+        for r, g in x1_match(rows, pin_events(), identity):
+            try:
+                sc = pin_scores(g)
+            except Exception:
+                continue
+            if len(sc) >= 10:
+                r["books"]["pinnacle"] = sc
+                r["best"] = best_prices(r["books"])
+                added += 1
+            time.sleep(0.2)
+        print("Pinnacle Exact-Score ergaenzt:", added, "von", len(rows), flush=True)
         return added
 
     def results(self):
