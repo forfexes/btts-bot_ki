@@ -7,6 +7,66 @@ BASE = "https://v3.football.api-sports.io"
 MAX_CALLS = int(os.getenv("CS_MAX_CALLS", "250"))
 DAYS = int(os.getenv("CS_DAYS", "2"))
 BACK = int(os.getenv("CS_BACK_DAYS", "0"))  # vergangene Tage: letzte Vorspiel-Quoten + Endstand
+X1_HOSTS = [h.strip() for h in os.getenv("ONEX_HOSTS", "https://22bet.com,https://melbet.com,https://betwinner.com").split(",") if h.strip()]
+X1_UA = {"User-Agent": "Mozilla/5.0"}
+
+
+def x1_scores(game):
+    """1xBet/22bet LineFeed: Gruppe G=33, Typ T=731, P = Heim + Gast/1000 (P fehlt = 0:0)."""
+    out = {}
+    for grp in game.get("GE") or []:
+        if grp.get("G") != 33:
+            continue
+        for sub in grp.get("E") or []:
+            for e in sub:
+                if e.get("T") != 731 or not e.get("C") or e["C"] <= 1:
+                    continue
+                p = round(float(e.get("P") or 0), 3)
+                h = int(p); a = int(round((p - h) * 1000))
+                out[f"{h}:{a}"] = float(e["C"])
+    return out
+
+
+def x1_games():
+    """Kommende Fussballspiele der 1xBet-Plattform (erster erreichbarer Spiegel)."""
+    for host in X1_HOSTS:
+        try:
+            base = {"sports": "1", "lng": "en", "mode": "4", "country": "1", "getEmpty": "true"}
+            games = requests.get(f"{host}/service-api/LineFeed/Get1x2_VZip", params={**base, "count": "1000"},
+                                 headers=X1_UA, timeout=30).json().get("Value") or []
+            if not games:
+                continue
+            seen = {g.get("I") for g in games}
+            champs = requests.get(f"{host}/service-api/LineFeed/GetChampsZip", params={"sport": "1", "lng": "en", "country": "1"},
+                                  headers=X1_UA, timeout=30).json().get("Value") or []
+            for ch in sorted(champs, key=lambda c: -(c.get("GC") or 0))[:int(os.getenv("CS_X1_CHAMPS", "150"))]:
+                try:
+                    more = requests.get(f"{host}/service-api/LineFeed/Get1x2_VZip", params={**base, "champs": str(ch.get("LI")), "count": "50"},
+                                        headers=X1_UA, timeout=30).json().get("Value") or []
+                except Exception:
+                    continue
+                for g in more:
+                    if g.get("I") not in seen:
+                        seen.add(g.get("I")); games.append(g)
+                time.sleep(0.1)
+            return host, [g for g in games if not g.get("SC") and g.get("S")]
+        except Exception:
+            continue
+    return None, []
+
+
+def x1_match(rows, games, ident):
+    """Ordnet 1xBet-Spiele eindeutig zu: gleiche Teamnamen (normalisiert) und Anstoss +-3 h."""
+    idx = {}
+    for g in games:
+        idx.setdefault((ident(g.get("O1")), ident(g.get("O2"))), []).append(g)
+    pairs = []
+    for r in rows:
+        ko = datetime.fromisoformat(r["kickoff"]).timestamp()
+        cand = [g for g in idx.get((ident(r["home"]), ident(r["away"])), []) if abs(g["S"] - ko) <= 3 * 3600]
+        if len(cand) == 1:
+            pairs.append((r, cand[0]))
+    return pairs
 
 
 def best_prices(books):
@@ -67,7 +127,7 @@ class Collector:
                                   headers={**self.h, "Content-Type": "application/json",
                                            "Prefer": "resolution=merge-duplicates,return=minimal"},
                                   json=rows[i:i + 200], timeout=60)
-                if r.status_code < 500:
+                if getattr(r, "status_code", 200) < 500:
                     break
                 time.sleep(10 * (attempt + 1))
             r.raise_for_status()
@@ -106,8 +166,35 @@ class Collector:
                                      away=f["teams"]["away"]["name"], books=books, best=best_prices(books),
                                      ft_home=g.get("home") if past else None, ft_away=g.get("away") if past else None))
                 page += 1
+        self.add_x1([r for r in rows if r["ft_home"] is None])
         self.upsert(rows)
         return len(rows)
+
+    def add_x1(self, rows):
+        """Ergaenzt kommende Spiele um 22bet/1xBet-Exact-Score-Quoten (kostenlos, ohne Schluessel)."""
+        if not rows or os.getenv("CS_X1", "1") != "1":
+            return 0
+        try:
+            from netrattler_crest_identity import identity
+        except Exception:
+            identity = lambda n: " ".join(str(n or "").lower().split())
+        host, games = x1_games()
+        added = 0
+        for r, g in x1_match(rows, games, identity):
+            try:
+                v = requests.get(f"{host}/service-api/LineFeed/GetGameZip", headers=X1_UA, timeout=30,
+                                 params={"id": str(g["I"]), "lng": "en", "isSubGames": "true", "GroupEvents": "true",
+                                         "countevents": "250", "grMode": "2"}).json().get("Value") or {}
+            except Exception:
+                continue
+            sc = x1_scores(v)
+            if len(sc) >= 10:
+                r["books"]["22bet"] = sc
+                r["best"] = best_prices(r["books"])
+                added += 1
+            time.sleep(0.15)
+        print("22bet Exact-Score ergaenzt:", added, "von", len(rows), flush=True)
+        return added
 
     def results(self):
         cutoff = (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat()

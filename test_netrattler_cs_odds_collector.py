@@ -26,3 +26,21 @@ def test_upsert_drops_duplicate_fixture_keys(monkeypatch):
               {"fixture_id": 1, "captured_at": "t", "v": 2},
               {"fixture_id": 2, "captured_at": "t", "v": 3}])
     assert [x["v"] for x in sent[0]] == [2, 3]
+
+
+def test_x1_scores_decodes_22bet_group_33():
+    from netrattler_cs_odds_collector import x1_scores
+    g = {"GE": [{"G": 33, "E": [[{"T": 731, "P": 1, "C": 8}, {"T": 731, "P": 2.001, "C": 8.5},
+                                 {"T": 731, "C": 11.6}, {"T": 731, "P": 0.002, "C": 15}, {"T": 3786, "C": 15}]]},
+                {"G": 1, "E": [[{"T": 1, "C": 2.1}]]}]}
+    assert x1_scores(g) == {"1:0": 8.0, "2:1": 8.5, "0:0": 11.6, "0:2": 15.0}
+
+
+def test_x1_match_requires_unique_name_and_time():
+    from netrattler_cs_odds_collector import x1_match
+    rows = [{"home": "Crystal Palace", "away": "Sunderland", "kickoff": "2026-12-16T19:45:00+00:00"}]
+    ko = 1797450300  # 2026-12-16 19:45 UTC
+    games = [{"I": 1, "O1": "crystal palace", "O2": "sunderland", "S": ko + 600},
+             {"I": 2, "O1": "Crystal Palace", "O2": "Sunderland", "S": ko + 86400}]
+    pairs = x1_match(rows, games, lambda n: n.lower())
+    assert [g["I"] for _, g in pairs] == [1]
