@@ -1,3 +1,4 @@
+import re
 """Sammelt echte Exact-Score-Quoten (API-Football, bet=10) als Snapshots in netrattler_cs_odds
 und traegt spaeter die Endstaende nach. Erzeugt keine Tipps und sendet nichts."""
 import os, time, requests
@@ -108,6 +109,59 @@ def sm_scores(event_id):
         offers = (qt.get(str(c.get("id"))) or {}).get("offers") or []
         if offers and offers[0].get("price"):
             out[f"{int(h)}:{int(a)}"] = round(10000 / float(offers[0]["price"]), 2)
+    return out
+
+
+PIN = "https://guest.api.arcadia.pinnacle.com/0.1"
+
+
+def _pin_headers():
+    return {"User-Agent": "Mozilla/5.0", "x-api-key": os.getenv("PINNACLE_GUEST_KEY", ""),
+            "Referer": "https://www.pinnacle.com/", "Origin": "https://www.pinnacle.com"}
+
+
+def american_to_decimal(a):
+    a = float(a)
+    return round(1 + a / 100, 3) if a > 0 else round(1 + 100 / abs(a), 3)
+
+
+def pin_events():
+    """Pinnacle-Sonderwetten 'Correct Score' (Vollzeit) mit Heim/Gast aus dem Hauptspiel."""
+    if not os.getenv("PINNACLE_GUEST_KEY"):
+        print("pinnacle: kein PINNACLE_GUEST_KEY", flush=True)
+        return []
+    try:
+        mu = requests.get(PIN + "/sports/29/matchups", headers=_pin_headers(), timeout=40,
+                          params={"withSpecials": "true", "brandId": "0"}).json()
+    except Exception as e:
+        print("pinnacle", type(e).__name__, flush=True)
+        return []
+    out = []
+    for m in mu if isinstance(mu, list) else []:
+        sp = m.get("special") or {}
+        if m.get("type") != "special" or sp.get("description") != "Correct Score":
+            continue
+        par = m.get("parent") or {}
+        side = {p.get("alignment"): p.get("name") for p in par.get("participants") or []}
+        start = par.get("startTime") or m.get("startTime")
+        if not (side.get("home") and side.get("away") and start):
+            continue
+        ts = datetime.fromisoformat(start.replace("Z", "+00:00")).timestamp()
+        names = {p["id"]: p.get("name") for p in m.get("participants") or [] if p.get("id")}
+        out.append({"I": m["id"], "O1": side["home"], "O2": side["away"], "S": ts, "names": names})
+    return out
+
+
+def pin_scores(ev):
+    """Teilnehmer 'Heim X, Gast Y' + amerikanische Preise -> {'X:Y': Dezimalquote}."""
+    pr = requests.get(f"{PIN}/matchups/{ev['I']}/markets/straight", headers=_pin_headers(), timeout=30).json()
+    out = {}
+    for mk in pr if isinstance(pr, list) else []:
+        for x in mk.get("prices") or []:
+            label = ev["names"].get(x.get("participantId")) or ""
+            sc = re.findall(r"(\d+)\s*(?:,|$)", label)
+            if len(sc) == 2 and x.get("price") is not None:
+                out[f"{int(sc[0])}:{int(sc[1])}"] = american_to_decimal(x["price"])
     return out
 
 
@@ -270,6 +324,23 @@ class Collector:
                 added += 1
             time.sleep(0.2)
         print("Smarkets Exact-Score ergaenzt:", added, "von", len(rows), flush=True)
+        self.add_pin(rows, identity)
+        return added
+
+    def add_pin(self, rows, identity):
+        """Ergaenzt kommende Spiele um Pinnacle-Correct-Score (oeffentliche Gast-Schnittstelle)."""
+        added = 0
+        for r, g in x1_match(rows, pin_events(), identity):
+            try:
+                sc = pin_scores(g)
+            except Exception:
+                continue
+            if len(sc) >= 10:
+                r["books"]["pinnacle"] = sc
+                r["best"] = best_prices(r["books"])
+                added += 1
+            time.sleep(0.2)
+        print("Pinnacle Exact-Score ergaenzt:", added, "von", len(rows), flush=True)
         return added
 
     def results(self):

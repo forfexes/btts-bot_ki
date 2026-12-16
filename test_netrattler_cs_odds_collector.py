@@ -62,3 +62,15 @@ def test_sm_scores_converts_smarkets_prices(monkeypatch):
 
     monkeypatch.setattr(c.requests, "get", fake_get)
     assert c.sm_scores(5) == {"1:0": 13.0, "0:0": 21.98}
+
+
+def test_pin_scores_parses_labels_and_american_prices(monkeypatch):
+    import netrattler_cs_odds_collector as c
+
+    class R:
+        def json(self):
+            return [{"prices": [{"participantId": 1, "price": 821}, {"participantId": 2, "price": -150}, {"participantId": 3, "price": 4353}]}]
+
+    monkeypatch.setattr(c.requests, "get", lambda *a, **k: R())
+    ev = {"I": 9, "names": {1: "Tenerife 0, Alaves 0", 2: "Tenerife 1, Alaves 0", 3: "Tenerife 0, Alaves 3"}}
+    assert c.pin_scores(ev) == {"0:0": 9.21, "1:0": 1.667, "0:3": 44.53}
