@@ -32,7 +32,7 @@ def x1_games():
     for host in X1_HOSTS:
         try:
             base = {"sports": "1", "lng": "en", "mode": "4", "country": "1", "getEmpty": "true"}
-            resp = requests.get(f"{host}/service-api/LineFeed/Get1x2_VZip", params={**base, "count": os.getenv("CS_X1_COUNT", "50")},
+            resp = requests.get(f"{host}/service-api/LineFeed/Get1x2_VZip", params={**base, "count": os.getenv("CS_X1_COUNT", "20")},
                                 headers=X1_UA, timeout=30)
             games = (resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {}).get("Value") or []
             if not games:
@@ -48,7 +48,7 @@ def x1_games():
                 print("22bet Ligenliste", host, type(e).__name__, flush=True); champs = []
             for ch in sorted(champs, key=lambda c: -(c.get("GC") or 0))[:int(os.getenv("CS_X1_CHAMPS", "150"))]:
                 try:
-                    more = requests.get(f"{host}/service-api/LineFeed/Get1x2_VZip", params={**base, "champs": str(ch.get("LI")), "count": "50"},
+                    more = requests.get(f"{host}/service-api/LineFeed/Get1x2_VZip", params={**base, "champs": str(ch.get("LI")), "count": "20"},
                                         headers=X1_UA, timeout=30).json().get("Value") or []
                 except Exception:
                     continue
