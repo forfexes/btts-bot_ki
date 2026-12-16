@@ -44,3 +44,21 @@ def test_x1_match_requires_unique_name_and_time():
              {"I": 2, "O1": "Crystal Palace", "O2": "Sunderland", "S": ko + 86400}]
     pairs = x1_match(rows, games, lambda n: n.lower())
     assert [g["I"] for _, g in pairs] == [1]
+
+
+def test_sm_scores_converts_smarkets_prices(monkeypatch):
+    import netrattler_cs_odds_collector as c
+
+    class R:
+        def __init__(self, js): self.js = js
+        def json(self): return self.js
+
+    def fake_get(url, **kw):
+        if url.endswith("/markets/") and "/events/" in url:
+            return R({"markets": [{"id": 9, "name": "Correct score"}]})
+        if url.endswith("/contracts/"):
+            return R({"contracts": [{"id": 1, "slug": "1-0"}, {"id": 2, "slug": "any-other-home-win"}, {"id": 3, "slug": "0-0"}]})
+        return R({"1": {"offers": [{"price": 769}]}, "3": {"offers": [{"price": 455}]}})
+
+    monkeypatch.setattr(c.requests, "get", fake_get)
+    assert c.sm_scores(5) == {"1:0": 13.0, "0:0": 21.98}
