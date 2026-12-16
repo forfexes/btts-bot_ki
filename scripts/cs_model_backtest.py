@@ -25,6 +25,6 @@ try:
     mu = requests.get("https://guest.api.arcadia.pinnacle.com/0.1/sports/29/matchups", headers=PH, params={"withSpecials": "true", "brandId": "0"}, timeout=30).json()
     sp = [m for m in mu if m.get("type") == "special"]
     cats = sorted({str((m.get("special") or {}).get("category")) + "|" + str((m.get("special") or {}).get("description"))[:40] for m in sp})
-    print("PIN specials", len(sp), [c for c in cats if "score" in c.lower()][:10], cats[:10])
+    print("PIN kategorien", sorted({c.split("|")[0] for c in cats}), [c for c in cats if "correct" in c.lower() or "exact" in c.lower()][:10])
 except Exception as e:
     print("PIN fehler", type(e).__name__, e)
