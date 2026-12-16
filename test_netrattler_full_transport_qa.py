@@ -243,6 +243,7 @@ def test_last_minute_master_scope_and_pinned_pixels(monkeypatch,tmp_path):
 def test_nine_authorized_production_adapters_send_and_edit_exact_receipt(monkeypatch):
     from datetime import timedelta
     from netrattler_candidate_production import FAMILIES,send,edit
+    from netrattler_candidate_dispatch import restore_record
     from test_netrattler_five_owner_dynamic_qa import crest
     from unittest.mock import Mock
     for family in sorted(FAMILIES):
@@ -266,7 +267,7 @@ def test_nine_authorized_production_adapters_send_and_edit_exact_receipt(monkeyp
                        home_crest=crest(),away_crest=crest((10,100,230,255)))
             if family in ("goal","player_props"):
                 leg.update(player_id="p10",player_name="QA Player",
-                     confirmed_starter=True,player_team_id=leg["home_id"],
+                     confirmed_starter=True,player_team_id=leg["home_id"],player_team=leg["home"],
                      player_photo_source="OFFLINE-MOCK-ASSET",player_photo=crest((100,200,20,255)))
             if family in ("late_goals","live_halftime"):
                 leg["live_event_id"]=leg["fixture_id"]
@@ -286,10 +287,26 @@ def test_nine_authorized_production_adapters_send_and_edit_exact_receipt(monkeyp
             return True
         assert send(fake,"OFFLINE","OFFLINE",family,row,reserve=reserve,confirm=confirm,now=now)==12345
         assert states[0]["message_id"]==12345
-        # Production restore_record keeps the send-time layout pin from the receipt.
-        original = states[0]["original"]
-        layout = {k: original[k] for k in ("goal_layout", "corner_layout") if k in original}
-        assert edit(fake,"OFFLINE",states[0],{**row, **layout},evidence)
+        # Restore via the actual receipt path rather than copying selected fields.
+        def png_bytes(image):
+            out = BytesIO()
+            image.save(out, format="PNG")
+            return out.getvalue()
+
+        crests = {leg[side]: png_bytes(leg[side + "_crest"])
+                  for leg in legs for side in ("home", "away")}
+        photos = {(leg["player_name"], leg["player_team"]): png_bytes(leg["player_photo"])
+                  for leg in legs if "player_photo" in leg}
+        fake._badge_bytes.side_effect = crests.__getitem__
+        fake._player_photo.side_effect = lambda name, team: photos[(name, team)]
+        restored = restore_record(fake, states[0])
+        if family == "combo":
+            from netrattler_combo_scalable_card import LAYOUT
+            assert restored["combo_layout"] == LAYOUT
+            with pytest.raises(ValueError, match="Original source/asset snapshot differs"):
+                edit(fake,"OFFLINE",states[0],row,evidence)
+            fake._edit_photo.assert_not_called()
+        assert edit(fake,"OFFLINE",states[0],restored,evidence)
         assert fake._edit_photo.call_args.args[2]==12345
         assert fake._send_photo.call_count==1
         assert send(fake,"OFFLINE","OFFLINE",family,row,reserve=reserve,confirm=confirm,now=now) is None

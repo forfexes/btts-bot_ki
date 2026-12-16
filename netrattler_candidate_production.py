@@ -124,10 +124,12 @@ def render(family,record,*,now=None,settlement=None):
         return render_goal_hunter(record, now, settlement, booking=True)
     if family == "combo" and record.get("combo_layout"):
         from netrattler_combo_four_card import LAYOUT, render_four_combo
-        if record["combo_layout"] != LAYOUT:
+        from netrattler_combo_scalable_card import LAYOUT as SCALABLE, render_scalable_combo
+        renderer = {LAYOUT: render_four_combo, SCALABLE: render_scalable_combo}.get(record["combo_layout"])
+        if renderer is None:
             raise ValueError("Unknown versioned combo card layout")
         validate_release_and_data(family,record,now=now,settlement=settlement)
-        return render_four_combo(record,now,settlement)
+        return renderer(record,now,settlement)
     if family in FIVE:
         return render_owner_reference_qa(family,record,now=now,settlement=settlement,production=True)
     if family=="cross_mix":
@@ -167,8 +169,11 @@ def send(cards,token,chat,family,record,*,reserve,confirm,log=print,now=None):
     if family == "corner":
         # Save the layout in new receipts, without rebranding old originals.
         record = dict(record, corner_layout="compact-v2")
-    elif family == "combo" and isinstance(record.get("legs"), list) and len(record["legs"]) == 4:
-        from netrattler_combo_four_card import LAYOUT
+    elif family == "combo" and isinstance(record.get("legs"), list) and 2 <= len(record["legs"]) <= 10:
+        if len(record["legs"]) == 4:
+            from netrattler_combo_four_card import LAYOUT
+        else:
+            from netrattler_combo_scalable_card import LAYOUT
         record = dict(record, combo_layout=LAYOUT)
     elif family == "goal" and record.get("player_name"):
         record = dict(record, goal_layout="floating-l15-v1")
