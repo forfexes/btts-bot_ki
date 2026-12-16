@@ -62,10 +62,14 @@ class Collector:
         # Upsert ab, wenn ein Konfliktschluessel zweimal im selben Statement steht.
         rows = list({(x["fixture_id"], x["captured_at"]): x for x in rows}.values())
         for i in range(0, len(rows), 200):
-            r = requests.post(self.sb + "/rest/v1/netrattler_cs_odds", params={"on_conflict": "fixture_id,captured_at"},
-                              headers={**self.h, "Content-Type": "application/json",
-                                       "Prefer": "resolution=merge-duplicates,return=minimal"},
-                              json=rows[i:i + 200], timeout=60)
+            for attempt in range(4):  # Supabase 5xx ist meist kurzfristig: erneut versuchen
+                r = requests.post(self.sb + "/rest/v1/netrattler_cs_odds", params={"on_conflict": "fixture_id,captured_at"},
+                                  headers={**self.h, "Content-Type": "application/json",
+                                           "Prefer": "resolution=merge-duplicates,return=minimal"},
+                                  json=rows[i:i + 200], timeout=60)
+                if r.status_code < 500:
+                    break
+                time.sleep(10 * (attempt + 1))
             r.raise_for_status()
 
     def snapshot(self):
