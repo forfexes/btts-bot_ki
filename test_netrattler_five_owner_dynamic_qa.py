@@ -239,6 +239,11 @@ def test_compact_corner_send_uses_verified_values_and_old_art_still_renders(monk
     import netrattler_five_owner_dynamic_qa as cards
     import netrattler_master_cards as master
 
+    import netrattler_corner_owner_card as owner
+    monkeypatch.setattr(owner, "LAYOUT", "compact-v2")  # legacy layout regression
+    monkeypatch.setattr(owner, "render_owner_corner",
+                        lambda row, now, settlement: cards._compact_corner(row, now, settlement))
+
     # A production-path render with an isolated test release and transport.
     monkeypatch.setattr(prod, "require_release", lambda family: "test-release")
     row = dict(one(), ticket_id="corner-unit-test", market="corners",
@@ -293,3 +298,42 @@ def test_compact_corner_send_uses_verified_values_and_old_art_still_renders(monk
     assert "ECKENPROFIL" not in text
     with pytest.raises(ValueError):
         prod.render("corner", {**row, "quote_observed_at": NOW-timedelta(minutes=16)}, now=NOW)
+
+def test_owner_corner_production_send_renders_one_quote_and_retains_original_layout(monkeypatch):
+    from types import SimpleNamespace
+    import netrattler_candidate_production as prod
+    import netrattler_corner_owner_card as owner
+
+    monkeypatch.setattr(prod, "require_release", lambda family: "test-release")
+    row = dict(one(), ticket_id="corner-owner-test", market="corners",
+               selection="Über 9,5 Ecken", bookmaker="Pinnacle", league="Testliga",
+               home_corners_l10=5.8, away_corners_l10=5.6,
+               home_corners_l15=5.5, away_corners_l15=5.3, probability=.65, stake=1)
+    labels, saved, sent, edited = [], [], [], []
+    original_text = owner._text
+
+    def capture(draw, value, *args, **kwargs):
+        labels.append(value)
+        return original_text(draw, value, *args, **kwargs)
+
+    monkeypatch.setattr(owner, "_text", capture)
+    transport = SimpleNamespace(
+        _send_photo=lambda _t, _c, _cap, png, _log: sent.append(png) or 123,
+        _edit_photo=lambda _t, c, n, png, _log: edited.append((c,n,png)) or True)
+    assert prod.send(transport, "offline", "123", "corner", row, now=NOW,
+                     reserve=lambda state: True,
+                     confirm=lambda state: saved.append(state) or True) == 123
+    assert saved[0]["original"]["corner_layout"] == owner.LAYOUT
+    assert labels.count("1,81") == labels.count("QUOTE") == 1
+    assert {"Testliga", "5,8", "5,6", "5,5", "5,3", "OFFEN"} <= set(labels)
+    assert not any("Barcelona" in str(x) or "Chelsea" in str(x) or "GESAMTQUOTE" in str(x) for x in labels)
+    with Image.open(BytesIO(sent[0])) as im:
+        assert im.size == (1199, 1312)
+        with Image.open(owner.CHROME) as chrome:
+            assert ImageChops.difference(im.convert("RGB").crop((0,0,1199,220)),
+                                         chrome.convert("RGB").crop((0,0,1199,220))).getbbox() is None
+    settlement = {"verified": True, "legs": [{"fixture_id": row["fixture_id"],
+        "quote_id": row["quote_id"], "status": "won", "source": "test", "corners_total":11}]}
+    assert prod.edit(transport, "offline", saved[0], dict(row, corner_layout=owner.LAYOUT), settlement)
+    assert edited[0][:2] == ("123", 123) and edited[0][2] != sent[0]
+    assert "11 Ecken · Gewonnen" in labels

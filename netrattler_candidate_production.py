@@ -130,6 +130,11 @@ def render(family,record,*,now=None,settlement=None):
             raise ValueError("Unknown versioned combo card layout")
         validate_release_and_data(family,record,now=now,settlement=settlement)
         return renderer(record,now,settlement)
+    if family == "corner" and record.get("corner_layout"):
+        from netrattler_corner_owner_card import LAYOUT, render_owner_corner
+        if record["corner_layout"] == LAYOUT:
+            validate_release_and_data(family,record,now=now,settlement=settlement)
+            return render_owner_corner(record,now,settlement)
     if family in FIVE:
         return render_owner_reference_qa(family,record,now=now,settlement=settlement,production=True)
     if family=="cross_mix":
@@ -168,7 +173,8 @@ def send(cards,token,chat,family,record,*,reserve,confirm,log=print,now=None):
     clock=_stamp(now or datetime.now(timezone.utc))
     if family == "corner":
         # Save the layout in new receipts, without rebranding old originals.
-        record = dict(record, corner_layout="compact-v2")
+        from netrattler_corner_owner_card import LAYOUT
+        record = dict(record, corner_layout=LAYOUT)
     elif family == "combo" and isinstance(record.get("legs"), list) and 2 <= len(record["legs"]) <= 10:
         if len(record["legs"]) == 4:
             from netrattler_combo_four_card import LAYOUT
