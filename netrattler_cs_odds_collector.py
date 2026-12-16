@@ -37,8 +37,11 @@ def x1_games():
             if not games:
                 continue
             seen = {g.get("I") for g in games}
-            champs = requests.get(f"{host}/service-api/LineFeed/GetChampsZip", params={"sport": "1", "lng": "en", "country": "1"},
-                                  headers=X1_UA, timeout=30).json().get("Value") or []
+            try:
+                champs = requests.get(f"{host}/service-api/LineFeed/GetChampsZip", params={"sport": "1", "lng": "en", "country": "1"},
+                                      headers=X1_UA, timeout=30).json().get("Value") or []
+            except Exception as e:
+                print("22bet Ligenliste", host, type(e).__name__, flush=True); champs = []
             for ch in sorted(champs, key=lambda c: -(c.get("GC") or 0))[:int(os.getenv("CS_X1_CHAMPS", "150"))]:
                 try:
                     more = requests.get(f"{host}/service-api/LineFeed/Get1x2_VZip", params={**base, "champs": str(ch.get("LI")), "count": "50"},
@@ -50,7 +53,8 @@ def x1_games():
                         seen.add(g.get("I")); games.append(g)
                 time.sleep(0.1)
             return host, [g for g in games if not g.get("SC") and g.get("S")]
-        except Exception:
+        except Exception as e:
+            print("22bet", host, type(e).__name__, str(e)[:120], flush=True)
             continue
     return None, []
 
