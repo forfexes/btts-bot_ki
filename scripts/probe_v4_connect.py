@@ -15,9 +15,12 @@ RESERVE = 25000  # 10.000 Reserve + ~15.000 fuer geplante Jobs heute
 def api(path, params):
     time.sleep(0.16)
     for _ in range(3):
-        r = requests.get("https://v3.football.api-sports.io" + path, params=params, headers=AH, timeout=60)
-        if r.status_code == 200:
-            return r.json()
+        try:
+            r = requests.get("https://v3.football.api-sports.io" + path, params=params, headers=AH, timeout=60)
+            if r.status_code == 200:
+                return r.json()
+        except requests.RequestException as e:
+            print("Netzfehler", path, type(e).__name__, flush=True)
         time.sleep(5)
     return {}
 
