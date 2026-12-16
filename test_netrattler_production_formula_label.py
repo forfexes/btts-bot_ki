@@ -10,6 +10,7 @@ import pytest
 from netrattler_candidate_production import send, render
 import netrattler_five_owner_dynamic_qa as owner
 import netrattler_master_cards as master
+import netrattler_combo_scalable_card as compact
 from test_netrattler_five_owner_dynamic_qa import NOW, crest, one
 
 FORMULA_LABEL = "FORMELQUOTE · KEINE BUCHMACHERQUOTE"
@@ -41,7 +42,8 @@ def test_real_formula_renderer_and_mocked_receipt(family):
         return 42
 
     with patch.object(owner, "_text", wraps=owner._text) as owned, \
-         patch.object(master, "_text", wraps=master._text) as base:
+         patch.object(master, "_text", wraps=master._text) as base, \
+         patch.object(compact, "_write", wraps=compact._write) as compact_text:
         assert send(SimpleNamespace(_send_photo=photo), "qa-token", "qa-chat", family, row,
                     reserve=lambda state: states.append(("reserve", state)) is None,
                     confirm=lambda state: states.append(("confirm", state)) is None,
@@ -54,8 +56,14 @@ def test_real_formula_renderer_and_mocked_receipt(family):
     assert [leg["quote_id"] for leg in original["legs"]] == [f"QA-QUOTE-{i}" for i in range(3)]
     labels = [str(c.args[1]) for c in owned.call_args_list] + [str(c.args[2]) for c in base.call_args_list]
     price = math.prod(item["bookmaker_odds"] for item in row["legs"])
-    assert any(FORMULA_LABEL in label for label in labels)
-    assert any(f"{price:.2f}" in label for label in labels)
+    if family == "combo":
+        labels = [str(c.args[1]) for c in compact_text.call_args_list]
+        assert labels.count("FORMELQUOTE") == 1
+        assert labels.count(f"{price:.2f}".replace(".", ",")) == 1
+    else:
+        compact_text.assert_not_called()
+        assert any(FORMULA_LABEL in label for label in labels)
+        assert any(f"{price:.2f}" in label for label in labels)
     assert not any(x in label for label in labels for x in ("ECHTE GESAMTQUOTE", "AUSZAHLUNG", "GEWINN", "ROI"))
     assert len(payloads) == 1
 
