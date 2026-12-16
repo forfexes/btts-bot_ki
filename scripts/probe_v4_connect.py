@@ -1,35 +1,62 @@
-"""Endstaende aller Ligen per API-Football /fixtures?date= nach V1 match_results (source=apifootball)."""
-import os, time, datetime as dt, requests
+"""Ecken aller Ligen: /fixtures?date= + /fixtures/statistics -> V1 netrattler_api_corner_history.
+Tagesbudget = verbleibende API-Football-Aufrufe minus Reserve (10.000 + geplante Jobs)."""
+import os, sys, time, datetime as dt, requests
+sys.path.insert(0, os.getcwd())
+from netrattler_apif_history import corner_row
 
-KEY = os.environ["API_FOOTBALL_KEYS"].split(",")[0].strip()
+KEY = os.environ["API_FOOTBALL_KEYS"].replace("\n", ",").split(",")[0].strip()
+AH = {"x-apisports-key": KEY}
 SB, SK = os.environ["SUPABASE_URL"].rstrip("/"), os.environ["SUPABASE_KEY"]
 H = {"apikey": SK, "Authorization": "Bearer " + SK, "Content-Type": "application/json",
      "Prefer": "resolution=merge-duplicates,return=minimal"}
-DONE = {"FT", "AET", "PEN"}
-start, end = dt.date(2025, 7, 1), dt.date(2026, 12, 14)
-calls = rows = 0
-d = end
-while d >= start:
-    r = requests.get("https://v3.football.api-sports.io/fixtures", params={"date": d.isoformat()},
-                     headers={"x-apisports-key": KEY}, timeout=60)
+RESERVE = 25000  # 10.000 Reserve + ~15.000 fuer geplante Jobs heute
+
+
+def api(path, params):
+    time.sleep(0.16)
+    for _ in range(3):
+        r = requests.get("https://v3.football.api-sports.io" + path, params=params, headers=AH, timeout=60)
+        if r.status_code == 200:
+            return r.json()
+        time.sleep(5)
+    return {}
+
+
+st = api("/status", {})["response"]["requests"]
+budget = st["limit_day"] - st["current"] - RESERVE
+print("limit", st["limit_day"], "used", st["current"], "budget", budget, flush=True)
+
+have, off = set(), 0
+while True:
+    r = requests.get(SB + "/rest/v1/netrattler_api_corner_history", headers=H,
+                     params={"select": "fixture_id", "offset": off, "limit": 1000}, timeout=60).json()
+    have.update(x["fixture_id"] for x in r)
+    if len(r) < 1000:
+        break
+    off += 1000
+print("vorhanden", len(have), flush=True)
+
+calls, saved, d = 1, 0, dt.date(2026, 12, 15)
+while calls < budget and d >= dt.date(2025, 7, 1):
+    fxs = (api("/fixtures", {"date": d.isoformat()}) or {}).get("response") or []
     calls += 1
-    out = []
-    for f in (r.json().get("response") or []):
-        st = f["fixture"]["status"]["short"]
-        g, s = f["goals"], f["score"]["halftime"]
-        if st not in DONE or g["home"] is None or g["away"] is None:
+    buf = []
+    for fx in fxs:
+        if calls >= budget:
+            break
+        fid = fx["fixture"]["id"]
+        if fid in have or fx["fixture"]["status"]["short"] not in ("FT", "AET", "PEN"):
             continue
-        out.append(dict(source="apifootball", event_id=str(f["fixture"]["id"]), match_date=d.isoformat(),
-                        home_team=f["teams"]["home"]["name"], away_team=f["teams"]["away"]["name"],
-                        home_score=g["home"], away_score=g["away"], ht_home=s["home"], ht_away=s["away"],
-                        league=f["league"]["name"], country=f["league"]["country"], status=st))
-    for i in range(0, len(out), 500):
-        p = requests.post(SB + "/rest/v1/match_results?on_conflict=source,event_id", json=out[i:i+500], headers=H, timeout=120)
-        if p.status_code >= 300:
-            print("upsert", d, p.status_code, p.text[:200])
-    rows += len(out)
-    if calls % 25 == 0:
-        print(d, "calls", calls, "rows", rows, flush=True)
+        row = corner_row((api("/fixtures/statistics", {"fixture": fid}) or {}).get("response") or [], fx)
+        calls += 1
+        if row:
+            buf.append(row)
+        if len(buf) >= 200:
+            requests.post(SB + "/rest/v1/netrattler_api_corner_history?on_conflict=fixture_id", json=buf, headers=H, timeout=120)
+            saved += len(buf); buf = []
+    if buf:
+        requests.post(SB + "/rest/v1/netrattler_api_corner_history?on_conflict=fixture_id", json=buf, headers=H, timeout=120)
+        saved += len(buf)
+    print(d, "calls", calls, "gespeichert", saved, flush=True)
     d -= dt.timedelta(days=1)
-    time.sleep(0.15)
-print("FERTIG calls", calls, "rows", rows)
+print("FERTIG calls", calls, "gespeichert", saved, "bis", d)
