@@ -1173,7 +1173,7 @@ API_FOOTBALL_LEAGUES = {
     "Premier League U21": 45,
     "Premier League U18": 48,
     "La Liga U19": 384,
-    "Serie A U19": 233,
+    # Italian U19 has no verified API-Football ID here. 233 is Egypt Premier.
     "Ligue 1 U19": 114,
     "Eredivisie U21": 90,
     "MLS": 253,
@@ -13930,6 +13930,10 @@ def fetch_api_football(league_name, target_date):
 
             for fix in data.get("response", []):
                 try:
+                    # Do not assign the requested league label to a foreign fixture.
+                    # The provider includes its competition ID on every fixture row.
+                    if str((fix.get("league") or {}).get("id")) != str(league_id):
+                        continue
                     kickoff_str = fix.get("fixture", {}).get("date", "")
                     kickoff = datetime.fromisoformat(kickoff_str.replace("Z", "+00:00"))
 
