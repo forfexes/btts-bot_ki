@@ -166,12 +166,12 @@ def single_record(cards,tip,family,target_date,*,now=None):
             if not row.get("player_id"):
                 from netrattler_scorer_squad import squad_identity
                 row.update(squad_identity(row["player_name"],team,row))
-            if not row.get("player_photo_source"):
-                # Herkunft = Adresse, von der die Bytes wirklich geladen wurden.
-                source=getattr(cards,"player_photo_source",None)
-                if source:
-                    row["player_photo_source"]=source(row["player_name"],team)
         row["player_photo"]=_raw_asset(cards._player_photo(row["player_name"],team),"player",80)
+        if family=="goal" and not row.get("player_photo_source"):
+            # Erst nach dem Laden bekannt: Adresse, von der die Bytes stammen.
+            source=getattr(cards,"player_photo_source",None)
+            if source:
+                row["player_photo_source"]=source(row["player_name"],team)
     # Only JSON-compatible metadata or real decoded assets may enter the snapshot.
     return row
 
