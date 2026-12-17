@@ -38,5 +38,11 @@ for f in fx[:70]:
 ages.sort(); out["age_min"]={"n":len(ages),"min":ages[0] if ages else None,"median":ages[len(ages)//2] if ages else None,"max":ages[-1] if ages else None,"le15":sum(a<=15 for a in ages),"le180":sum(a<=180 for a in ages)}; out["sample"]=sample
 out["fixtures_ns"]=len(fx); out["checked"]=checked
 out["markets"]=[{"name":k,"fixtures":len(v["fixtures"]),"books":sorted(x for x in v["books"] if x)[:5],"values":v["n"]} for k,v in sorted(seen.items(),key=lambda kv:-len(kv[1]["fixtures"]))][:40]
+from netrattler_apif_scorer_quotes import observed_scorer_quotes
+day=str(date.today()); n=rows=0
+for f in fx[:70]:
+    got=observed_scorer_quotes(f["teams"]["home"]["name"],f["teams"]["away"]["name"],day)
+    n+=bool(got); rows+=len(got)
+out["module"]={"fixtures_with_fresh_scorer_quotes":n,"rows":rows}
 print(json.dumps(out)[:3000])
 requests.post(f"{U}/rest/v1/netrattler_card_diag",headers=H,json={"info":out},timeout=20)
