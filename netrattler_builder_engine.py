@@ -1728,6 +1728,9 @@ def build_builder_picks(
 ) -> List[BuilderPick]:
     props = deduplicate_props(raw_props)
     FUNNEL.clear()
+    if _LEG_FILTER is not None:
+        # props ist bereits gefiltert; clear() darf den Zaehler der Karten-Pruefung nicht verlieren.
+        FUNNEL['after_card_gate'] = len(props)
     FUNNEL['props_in'] = len(props)
     FUNNEL['cats_in'] = _cat_counts(props)
     run_date = match_date or date.today().isoformat()
@@ -2128,6 +2131,9 @@ def run_builder_engine(
     if logger:
         _strict = str(os.getenv("NETRATTLER_BUILDER_STRICT_EDGE", "false")).lower() in {"1", "true", "yes", "on"}
         logger(f"MASTER BUILDER mode={'STRICT_EDGE' if _strict else 'COMPAT_REAL_ODDS'}")
+        if leg_filter is not None:
+            # Beine, die die Karten-Pruefung (Anbieter-Quittung, Anstoss, Foto, L15) bestehen.
+            logger(f"MASTER BUILDER card-gate passed={int(FUNNEL.get('after_card_gate', 0))}")
         category_counts: Dict[str, int] = {}
         match_counts: Dict[str, int] = {}
         for leg in normalized:

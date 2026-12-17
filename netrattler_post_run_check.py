@@ -56,6 +56,11 @@ def coverage_warnings(log_text):
                   and (re.search(r'MASTER BUILDER normalized=0\b', log_text) is not None
                        or re.search(r'MASTER BUILDER normalized=1\b[^\n]*same-match.2=0[^\n]*generated=0\b',
                                     log_text) is not None))
+    # Weniger als zwei Beine bestehen die Karten-Pruefung (z.B. ohne Anbieter-Quittung)
+    # und nichts wurde erzeugt: Datenluecke, kein Zustellfehler. Nur der letzte Engine-Lauf zaehlt.
+    card_gate = re.findall(r'MASTER BUILDER card-gate passed=(\d+)', log_text)
+    if card_gate and int(card_gate[-1]) < 2 and generated and count_generated == 0:
+        pool_gated = True
 
     for line in log_text.splitlines():
         if 'Coverage:' in line and 'no_candidates' in line:
