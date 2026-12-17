@@ -20858,7 +20858,7 @@ def _ntr_history_scorers_from_quotes(observed_props, limit=36):
     return out
 
 
-def analyze_scorer_tips(fixture, league, scorers, observed_props=None, diag=None):
+def analyze_scorer_tips(fixture, league, scorers, observed_props=None, diag=None, day=None):
     """Anytime scorer model. A tip is publishable only with an observed bookmaker quote."""
     def _d(key, n=1):
         if isinstance(diag, dict):
@@ -20948,7 +20948,12 @@ def analyze_scorer_tips(fixture, league, scorers, observed_props=None, diag=None
             )
         if not is_playing:
             continue
-        from netrattler_visual_gate import club_same
+        from netrattler_visual_gate import club_same, club_for_player
+        if not scorer.get("team") and scorer.get("quoted_match_verified") and day:
+            # Verlaufs-Kandidaten tragen keinen Verein: nur ueber Spielerlog/Kader belegen
+            # (eindeutig Heim oder Gast), nie raten.
+            scorer = {**scorer, "team": club_for_player(
+                scorer_name, f"{fixture.get('home','')} vs {fixture.get('away','')}", str(day))}
         if sum(club_same(scorer.get("team"), side) for side in (fixture.get("home"), fixture.get("away"))) != 1:
             _d("an_drop_unverified_player_team")
             continue
@@ -21494,7 +21499,7 @@ def run_corners_and_scorer_bots(target_date, active_leagues, odds_data_cache, fi
                             log(f"   ⏭️ Scorer Duplikat: {match_name}")
                             continue
 
-                        tips = analyze_scorer_tips(fixture, league, scorers, observed_scorer_props, diag=_sd)
+                        tips = analyze_scorer_tips(fixture, league, scorers, observed_scorer_props, diag=_sd, day=target_date)
                         for tip in tips:
                             scorer_tips.append(tip)
                             scorer_count += 1
