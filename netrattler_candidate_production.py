@@ -135,8 +135,8 @@ def render(family,record,*,now=None,settlement=None):
         validate_release_and_data(family,record,now=now,settlement=settlement)
         return renderer(record,now,settlement)
     if family == "corner" and record.get("corner_layout"):
-        from netrattler_corner_owner_card import LAYOUT, render_owner_corner
-        if record["corner_layout"] == LAYOUT:
+        from netrattler_corner_owner_card import LAYOUT, LAYOUT_V1, render_owner_corner
+        if record["corner_layout"] in (LAYOUT, LAYOUT_V1):
             validate_release_and_data(family,record,now=now,settlement=settlement)
             return render_owner_corner(record,now,settlement)
     if family in FIVE:
