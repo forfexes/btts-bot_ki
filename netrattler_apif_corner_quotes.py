@@ -3,6 +3,8 @@ from __future__ import annotations
 import os, re
 import requests
 
+from netrattler_clean_card_renderer import PREMATCH_MAX_AGE
+
 _BASE = "https://v3.football.api-sports.io"
 _FX_CACHE: dict = {}
 _ODDS_CACHE: dict = {}
@@ -112,7 +114,7 @@ def observed_corner_receipts(home,away,day,*,now=None):
         if str((item.get("fixture") or {}).get("id"))!=str(fid):
             continue
         seen=stamp(item.get("update"))
-        if not seen or not timedelta(0)<=clock-seen<=timedelta(minutes=15):
+        if not seen or not timedelta(0)<=clock-seen<=PREMATCH_MAX_AGE:
             continue
         for book in item.get("bookmakers") or []:
             name=str(book.get("name") or "").strip()

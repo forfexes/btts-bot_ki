@@ -369,7 +369,7 @@ def builder_candidate_record(pick, *, crest_provider, player_provider, now=None)
     """
     from datetime import datetime, timezone, timedelta
     from zoneinfo import ZoneInfo
-    from netrattler_clean_card_renderer import _stamp
+    from netrattler_clean_card_renderer import PREMATCH_MAX_AGE, _stamp
     from netrattler_crest_identity import same_club
     from netrattler_builder_cards import builder_leg_label
     from netrattler_builder_engine import is_bookmaker_source
@@ -398,7 +398,7 @@ def builder_candidate_record(pick, *, crest_provider, player_provider, now=None)
                 or getattr(leg, "odds_observed", None) is not True):
             raise ValueError("Explicit observed individual bookmaker price required")
         kickoff, seen = _stamp(getattr(leg, "kickoff", None)), _stamp(getattr(leg, "quote_observed_at", None))
-        if not seen <= clock < kickoff or clock-seen > timedelta(minutes=15):
+        if not seen <= clock < kickoff or clock-seen > PREMATCH_MAX_AGE:
             raise ValueError("Missing or stale original quote/kickoff evidence")
         if kickoff.astimezone(ZoneInfo("Europe/Zurich")).date().isoformat() != day:
             raise ValueError("Builder leg differs from Swiss target fixture day")

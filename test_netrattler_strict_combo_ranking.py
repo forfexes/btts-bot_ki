@@ -42,7 +42,7 @@ def test_missing_proof_cannot_displace_supported_exact_duplicate(select, monkeyp
     clock = datetime.now(timezone.utc)
     good = [_row(i, clock) for i in (1, 2, 3)]
     naked_pinnacle = dict(good[0], odds=3.10, probability=96, quote_observed=None)
-    stale = _row(4, clock, probability=99, quote_observed_at=clock - timedelta(minutes=16))
+    stale = _row(4, clock, probability=99, quote_observed_at=clock - timedelta(minutes=721))
     result = select([naked_pinnacle, stale, *good])
     assert result and publishable_combo(result)
     assert {(x["quote_id"], x["odds"]) for x in result["tips"]} == {

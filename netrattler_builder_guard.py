@@ -538,6 +538,8 @@ def _install_multi_combo_guard(bot) -> None:
             from datetime import datetime, timezone
             from netrattler_candidate_dispatch import combo_leg_has_source_proof
             clock = datetime.now(timezone.utc)
+            from netrattler_apif_match_quotes import attach_receipt
+            pool = [attach_receipt(row, now=clock) for row in pool]
             counted = len(pool)
             pool = [row for row in pool if combo_leg_has_source_proof(row, now=clock)]
             if len(pool) < counted:

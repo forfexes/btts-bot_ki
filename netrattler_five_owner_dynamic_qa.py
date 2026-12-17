@@ -13,7 +13,7 @@ from typing import Mapping
 
 from PIL import Image, ImageDraw
 
-from netrattler_clean_card_renderer import _crest, _logo, _stamp, _text
+from netrattler_clean_card_renderer import PREMATCH_MAX_AGE, _crest, _logo, _stamp, _text
 from netrattler_clean_master_builder import W, H
 from netrattler_five_owner_reference_qa import SPECS, build
 
@@ -46,7 +46,7 @@ def _observed(row, now, prefix=""):
     if row.get("quote_observed") is not True or row.get("price_estimated") is not False:
         raise ValueError(prefix + "bookmaker quote must be explicitly observed")
     seen, kickoff = _stamp(row["quote_observed_at"]), _stamp(row["kickoff"])
-    if not seen <= now < kickoff or not timedelta(0) <= now-seen <= timedelta(minutes=15):
+    if not seen <= now < kickoff or not timedelta(0) <= now-seen <= PREMATCH_MAX_AGE:
         raise ValueError(prefix + "quote must be fresh and strictly pre-match")
     return kickoff
 

@@ -27,7 +27,7 @@ def test_fresh_quotes_carry_original_identity_and_side(monkeypatch):
 
 
 def test_stale_or_ambiguous_quotes_are_dropped(monkeypatch):
-    _setup(monkeypatch, age_min=16)
+    _setup(monkeypatch, age_min=721)
     assert sq.observed_scorer_quotes("Arsenal", "Chelsea", "2026-12-19", now=NOW) == []
     _setup(monkeypatch, both_sides=True)
     assert sq.observed_scorer_quotes("Arsenal", "Chelsea", "2026-12-19", now=NOW) == []

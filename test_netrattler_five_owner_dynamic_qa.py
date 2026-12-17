@@ -110,7 +110,7 @@ def test_no_unverified_single_market_or_odds():
         {"market":"CORNER OVER"}, {"bookmaker_odds":float("nan")},
         {"price_estimated":True}, {"quote_id":""},
         {"quote_observed":False},
-        {"quote_observed_at":NOW-timedelta(minutes=16)},
+        {"quote_observed_at":NOW-timedelta(minutes=721)},
         {"kickoff":NOW-timedelta(minutes=1)},
         {"home_id":row["away_id"]},
         {"away_crest":None},
@@ -127,7 +127,7 @@ def test_no_fake_combined_ticket_and_no_hidden_legs():
         {"price_estimated":True},
         {"combined_odds":float("inf")},
         {"legs":original["legs"]*3},
-        {"quote_observed_at":NOW-timedelta(minutes=20)},
+        {"quote_observed_at":NOW-timedelta(minutes=721)},
     ):
         with pytest.raises((ValueError,TypeError)):
             render_owner_reference_qa("builder",{**original,**change},now=NOW)
@@ -297,7 +297,7 @@ def test_compact_corner_send_uses_verified_values_and_old_art_still_renders(monk
     prod.render("corner", bare, now=NOW)
     assert "ECKENPROFIL" not in text
     with pytest.raises(ValueError):
-        prod.render("corner", {**row, "quote_observed_at": NOW-timedelta(minutes=16)}, now=NOW)
+        prod.render("corner", {**row, "quote_observed_at": NOW-timedelta(minutes=721)}, now=NOW)
 
 def test_owner_corner_production_send_renders_one_quote_and_retains_original_layout(monkeypatch):
     from types import SimpleNamespace

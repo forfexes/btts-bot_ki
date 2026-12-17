@@ -164,7 +164,7 @@ def test_missing_or_fake_assets_fail_closed():
                      ("price_estimated", True),
                      ("quote_id", ""),
                      ("home_id", "bb"),
-                     ("quote_observed_at", NOW-timedelta(minutes=16)),
+                     ("quote_observed_at", NOW-timedelta(minutes=721)),
                      ("kickoff", NOW-timedelta(seconds=1)),
                      ("bookmaker_odds", float("nan"))):
         edited = dict(record, **{key: bad})
@@ -279,6 +279,6 @@ def test_candidate_families_render_on_master_background(cat, sel, extra):
            "confirmed_starter": True, "player_id": "5", "player_photo_source": "api", **extra}
     png = R._master_production(cat, rec, now, None)
     assert I.open(io.BytesIO(png)).size == (1122, 1402)
-    bad = dict(rec, quote_observed_at=now - timedelta(hours=2))
+    bad = dict(rec, quote_observed_at=now - timedelta(hours=13))
     with pytest.raises(ValueError):
         R._master_production(cat, bad, now, None)

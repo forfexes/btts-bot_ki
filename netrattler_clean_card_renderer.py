@@ -5,6 +5,7 @@ production sender: it always prints a conspicuous SANDBOX marker and provides
 no Telegram, network, database or publication function.
 """
 from __future__ import annotations
+import os
 
 from datetime import datetime, timezone, timedelta
 from io import BytesIO
@@ -20,6 +21,10 @@ FONT_PATHS = (
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
 )
 
+
+# Vom Inhaber freigegeben (2026-12-17): Vorab-Quoten duerfen aelter als 15 Minuten sein, weil
+# die Quellen nur alle paar Stunden aktualisieren. Live-Quoten bleiben bei 90 Sekunden.
+PREMATCH_MAX_AGE = timedelta(minutes=float(os.getenv("NETRATTLER_QUOTE_MAX_AGE_MIN", "720")))
 
 def _font(size: int):
     for path in FONT_PATHS:
@@ -154,7 +159,7 @@ def _master_production(category, record, now, settlement):
     if live:
         fresh = kickoff <= now <= kickoff + timedelta(hours=3) and timedelta(0) <= now-observed <= timedelta(seconds=90)
     else:
-        fresh = observed <= now < kickoff and timedelta(0) <= now-observed <= timedelta(minutes=15)
+        fresh = observed <= now < kickoff and timedelta(0) <= now-observed <= PREMATCH_MAX_AGE
     if not fresh:
         raise ValueError("Outdated, future, or wrongly timed bookmaker quote")
     stats = record.get("stats") or {}
@@ -238,7 +243,7 @@ def render_qa_card(plate_png: bytes, metadata: Mapping[str, Any],
                  timedelta(0) <= now-observed <= timedelta(seconds=90))
     else:
         fresh = (observed <= now < kickoff and
-                 timedelta(0) <= now-observed <= timedelta(minutes=15))
+                 timedelta(0) <= now-observed <= PREMATCH_MAX_AGE)
     if not fresh:
         raise ValueError("Outdated, future, or wrongly timed bookmaker quote")
     if not isinstance(plate_png, (bytes, bytearray)):

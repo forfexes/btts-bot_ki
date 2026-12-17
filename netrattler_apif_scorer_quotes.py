@@ -1,17 +1,17 @@
 """Beobachtete Anytime-Torschuetzen-Quoten aus API-Football mit Original-Identitaet.
 
 Gleiche Regeln wie die Ecken-Quittungen (netrattler_apif_corner_quotes): exaktes
-Spiel am Schweizer Spieltag, noch nicht angepfiffen, Quote hoechstens 15 Minuten alt.
+Spiel am Schweizer Spieltag, noch nicht angepfiffen, Quote hoechstens PREMATCH_MAX_AGE alt.
 Die Heim-/Gast-Maerkte des Buchmachers belegen die Vereinsseite des Spielers.
 """
 from __future__ import annotations
 
-import os
 from datetime import datetime, timedelta, timezone
 from math import isfinite
 from zoneinfo import ZoneInfo
 
 import netrattler_apif_corner_quotes as apif
+from netrattler_clean_card_renderer import PREMATCH_MAX_AGE
 
 _MARKETS = {"home anytime goal scorer": "home", "away anytime goal scorer": "away"}
 
@@ -29,7 +29,6 @@ def observed_scorer_quotes(home, away, day, *, now=None):
     from netrattler_builder_engine import is_bookmaker_source
     from netrattler_crest_identity import same_club
     clock = now or datetime.now(timezone.utc)
-    max_age = timedelta(minutes=int(os.getenv("NETRATTLER_SCORER_QUOTE_MAX_AGE_MIN", "15")))
     matches = []
     for fx in apif._fixtures(str(day)):
         f = fx.get("fixture") or {}
@@ -52,7 +51,7 @@ def observed_scorer_quotes(home, away, day, *, now=None):
         if str((item.get("fixture") or {}).get("id")) != str(fid):
             continue
         seen = _stamp(item.get("update"))
-        if not seen or not timedelta(0) <= clock - seen <= max_age:
+        if not seen or not timedelta(0) <= clock - seen <= PREMATCH_MAX_AGE:
             continue
         for book in item.get("bookmakers") or []:
             name = str(book.get("name") or "").strip()
