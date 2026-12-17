@@ -20858,6 +20858,23 @@ def _ntr_history_scorers_from_quotes(observed_props, limit=36):
     return out
 
 
+def _ntr_apif_scorer_props(fixtures, target_date, stats):
+    """API-Football-Torschuetzenquoten je Spiel, pro Lauf begrenzt (Kontingent-Reserve)."""
+    out = []
+    try:
+        from netrattler_apif_scorer_quotes import observed_scorer_quotes
+        cap = int(env("NETRATTLER_SCORER_APIF_MATCHES", "150"))
+        for fx in fixtures or []:
+            if stats.get("apif_matches", 0) >= cap:
+                break
+            stats["apif_matches"] = stats.get("apif_matches", 0) + 1
+            out += observed_scorer_quotes(fx.get("home", ""), fx.get("away", ""), str(target_date))
+    except Exception as exc:
+        log(f"   API-Football Scorer-Quoten: {type(exc).__name__}", "WARN")
+    stats["apif_scorer_quotes"] = stats.get("apif_scorer_quotes", 0) + len(out)
+    return out
+
+
 def analyze_scorer_tips(fixture, league, scorers, observed_props=None, diag=None, day=None):
     """Anytime scorer model. A tip is publishable only with an observed bookmaker quote."""
     def _d(key, n=1):
@@ -20891,6 +20908,7 @@ def analyze_scorer_tips(fixture, league, scorers, observed_props=None, diag=None
     quote_by_player = {}
     quote_source_by_player = {}
     quote_receipt_by_player = {}
+    quote_team_by_player = {}
     quote_surname_index = {}
     for prop in observed_props or []:
         market = str(prop.get("market") or "").lower()
@@ -20911,7 +20929,11 @@ def analyze_scorer_tips(fixture, league, scorers, observed_props=None, diag=None
             continue
         player_raw = str(prop.get("player") or "").strip()
         player_key = _pn(player_raw)
-        if player_key and q > quote_by_player.get(player_key, 0):
+        has_receipt = bool(prop.get("quote_id") and prop.get("fixture_id"))
+        had_receipt = bool(quote_receipt_by_player.get(player_key, {}).get("quote_id"))
+        if player_key and (has_receipt, q) > (had_receipt, quote_by_player.get(player_key, 0)):
+            if has_receipt and prop.get("team"):
+                quote_team_by_player[player_key] = prop["team"]
             quote_by_player[player_key] = q
             quote_source_by_player[player_key] = str(prop.get("_source") or prop.get("source") or "observed")
             from netrattler_candidate_dispatch import receipt_fields
@@ -20949,6 +20971,8 @@ def analyze_scorer_tips(fixture, league, scorers, observed_props=None, diag=None
         if not is_playing:
             continue
         from netrattler_visual_gate import club_same, club_for_player
+        if not scorer.get("team") and quote_team_by_player.get(_pn(scorer_name)):
+            scorer = {**scorer, "team": quote_team_by_player[_pn(scorer_name)]}
         if not scorer.get("team") and scorer.get("quoted_match_verified") and day:
             # Verlaufs-Kandidaten tragen keinen Verein: nur ueber Spielerlog/Kader belegen
             # (eindeutig Heim oder Gast), nie raten.
@@ -21443,6 +21467,9 @@ def run_corners_and_scorer_bots(target_date, active_leagues, odds_data_cache, fi
                     _kam = _ntr_kambi_scorer_props(fixtures, _kambi_state, int(env("NETRATTLER_SCORER_KAMBI_MATCHES", "40")))
                     _sd["kambi_scorer_quotes"] = _sd.get("kambi_scorer_quotes", 0) + len(_kam)
                     observed_scorer_props += _kam
+                # Quoten mit Original-Identitaet (Spiel/Team/Quote) - nur sie sind als Karte versendbar.
+                _apif_rows = _ntr_apif_scorer_props(fixtures, target_date, _sd)
+                observed_scorer_props += _apif_rows
                 _sd["leagues_with_quotes"] = _sd.get("leagues_with_quotes", 0) + (1 if observed_scorer_props else 0)
                 _sd["quotes_in_league_fixtures"] = _sd.get("quotes_in_league_fixtures", 0) + len(observed_scorer_props)
                 if not observed_scorer_props:
