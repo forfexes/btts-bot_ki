@@ -9,6 +9,8 @@ permissions:
 concurrency:
   group: netrattler-fplci-import
   cancel-in-progress: false
+env:
+  PYTHONPATH: ${{ github.workspace }}  # sitecustomize: Supabase-Retry (netrattler_quota_retry)
 jobs:
   import:
     runs-on: ubuntu-latest

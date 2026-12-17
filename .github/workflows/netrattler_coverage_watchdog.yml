@@ -5,6 +5,8 @@ on:
   workflow_dispatch: {}
 permissions:
   contents: read
+env:
+  PYTHONPATH: ${{ github.workspace }}  # sitecustomize: Supabase-Retry (netrattler_quota_retry)
 jobs:
   guard:
     runs-on: ubuntu-latest

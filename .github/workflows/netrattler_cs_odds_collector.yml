@@ -17,6 +17,8 @@ permissions:
 concurrency:
   group: netrattler-cs-odds
   cancel-in-progress: false
+env:
+  PYTHONPATH: ${{ github.workspace }}  # sitecustomize: Supabase-Retry (netrattler_quota_retry)
 jobs:
   collect:
     runs-on: ubuntu-latest

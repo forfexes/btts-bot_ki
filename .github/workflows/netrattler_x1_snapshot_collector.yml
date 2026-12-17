@@ -8,6 +8,8 @@ permissions:
 concurrency:
   group: x1-snapshots
   cancel-in-progress: false
+env:
+  PYTHONPATH: ${{ github.workspace }}  # sitecustomize: Supabase-Retry (netrattler_quota_retry)
 jobs:
   collect:
     runs-on: ubuntu-latest
