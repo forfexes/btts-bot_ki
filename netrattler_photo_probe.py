@@ -7,7 +7,8 @@ import netrattler_stats_match_cards as cards
 
 for name, team in (("Gue-sung Cho", "FC Midtjylland"), ("Mahmoud Trezeguet", "Al-Ittihad FC"),
                    ("Steven Bergwijn", "Al-Ittihad FC"), ("Youssef En Nesyri", "Al-Ittihad FC"),
-                   ("Clement Bischoff", "Excelsior")):
+                   ("Clement Bischoff", "Excelsior"),
+                   ("Youssef En-Nesyri", "Al-Ittihad FC"), ("Leandro Antunes", "Al Riyadh")):
     data = cards._player_photo(name, team)
     if not data:
         print(name, "-> kein Bild")

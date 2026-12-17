@@ -1738,6 +1738,12 @@ def _player_photo(name, team=""):
             (os.getenv("THESPORTSDB_API_KEY", "123").strip() or "123"),
             params={"p": clean_name}, timeout=6)
         rows = ((resp.json() or {}).get("player") or []) if resp.ok else []
+        if not rows and "-" in clean_name:  # "En-Nesyri" steht dort als "En Nesyri"
+            resp = requests.get(
+                "https://www.thesportsdb.com/api/v1/json/%s/searchplayers.php" %
+                (os.getenv("THESPORTSDB_API_KEY", "123").strip() or "123"),
+                params={"p": clean_name.replace("-", " ")}, timeout=6)
+            rows = ((resp.json() or {}).get("player") or []) if resp.ok else []
         soccer = [p for p in rows if isinstance(p, dict)
                   and str(p.get("strSport") or "").lower() == "soccer"
                   and _norm(p.get("strPlayer")) == _norm(clean_name)]
