@@ -106,7 +106,10 @@ def validate_release_and_data(family,record,*,now=None,settlement=None):
                 or (family != "goal" and row.get("confirmed_starter") is not True)
                 or str(row.get("player_team_id")) not in (str(row["home_id"]),str(row["away_id"]))
                 or not row.get("player_photo_source")):
-                raise ValueError("Verified player identity, photo provenance and starting XI required")
+                gaps = [k for k in ("player_id", "player_name", "player_team_id", "player_photo_source")
+                        if not row.get(k)]
+                raise ValueError("Verified player identity, photo provenance and starting XI required"
+                                 + (" · fehlt: " + ",".join(gaps) if gaps else ""))
             _asset_signature(row.get("player_photo"))
     if family=="builder" and len(fixtures)!=1:
         raise ValueError("Single-match builder must use one fixture")
