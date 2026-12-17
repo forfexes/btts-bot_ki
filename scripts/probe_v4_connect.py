@@ -12,6 +12,19 @@ H = {"apikey": SK, "Authorization": "Bearer " + SK, "Content-Type": "application
 RESERVE = 25000  # 10.000 Reserve + ~15.000 fuer geplante Jobs heute
 
 
+def sb_get(table, params):
+    for k in range(5):
+        try:
+            r = requests.get(SB + "/rest/v1/" + table, headers=H, params=params, timeout=180)
+            if r.status_code < 300:
+                return r.json()
+            print("supabase", r.status_code, flush=True)
+        except requests.RequestException as e:
+            print("supabase", type(e).__name__, flush=True)
+        time.sleep(15 * (k + 1))
+    raise SystemExit("Supabase nicht erreichbar")
+
+
 def api(path, params):
     time.sleep(0.16)
     for _ in range(3):
@@ -31,8 +44,7 @@ print("limit", st["limit_day"], "used", st["current"], "budget", budget, flush=T
 
 have, off = set(), 0
 while True:
-    r = requests.get(SB + "/rest/v1/netrattler_api_corner_history", headers=H,
-                     params={"select": "fixture_id", "offset": off, "limit": 1000}, timeout=60).json()
+    r = sb_get("netrattler_api_corner_history", {"select": "fixture_id", "order": "fixture_id", "offset": off, "limit": 1000})
     have.update(x["fixture_id"] for x in r)
     if len(r) < 1000:
         break
@@ -40,8 +52,7 @@ while True:
 print("vorhanden", len(have), flush=True)
 
 # Zuerst die Tage offener Ecken-Tipps (+-1 Tag), danach rueckwaerts ab dem letzten Stand
-tips = requests.get(SB + "/rest/v1/tips", headers=H, timeout=60, params={
-    "select": "date", "status": "eq.pending", "or": "(market.ilike.*corner*,market.ilike.*eck*)", "limit": 5000}).json()
+tips = sb_get("tips", {"select": "date", "status": "eq.pending", "market": "eq.corners", "limit": 5000})
 prio = sorted({dt.date.fromisoformat(t["date"]) + dt.timedelta(days=k) for t in tips for k in (-1, 0, 1)}, reverse=True)
 rest, x = [], dt.date(2026, 11, 21)
 while x >= dt.date(2025, 7, 1):
