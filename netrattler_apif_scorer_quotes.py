@@ -6,6 +6,7 @@ Die Heim-/Gast-Maerkte des Buchmachers belegen die Vereinsseite des Spielers.
 """
 from __future__ import annotations
 
+import os
 from datetime import datetime, timedelta, timezone
 from math import isfinite
 from zoneinfo import ZoneInfo
@@ -28,6 +29,7 @@ def observed_scorer_quotes(home, away, day, *, now=None):
     from netrattler_builder_engine import is_bookmaker_source
     from netrattler_crest_identity import same_club
     clock = now or datetime.now(timezone.utc)
+    max_age = timedelta(minutes=int(os.getenv("NETRATTLER_SCORER_QUOTE_MAX_AGE_MIN", "15")))
     matches = []
     for fx in apif._fixtures(str(day)):
         f = fx.get("fixture") or {}
@@ -50,7 +52,7 @@ def observed_scorer_quotes(home, away, day, *, now=None):
         if str((item.get("fixture") or {}).get("id")) != str(fid):
             continue
         seen = _stamp(item.get("update"))
-        if not seen or not timedelta(0) <= clock - seen <= timedelta(minutes=15):
+        if not seen or not timedelta(0) <= clock - seen <= max_age:
             continue
         for book in item.get("bookmakers") or []:
             name = str(book.get("name") or "").strip()
