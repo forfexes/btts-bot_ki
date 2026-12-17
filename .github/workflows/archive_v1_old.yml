@@ -1,0 +1,31 @@
+name: Archive V1 before 2025-07-01 (private, read-only)
+on:
+  push:
+    branches: [archive/v1-old]
+permissions:
+  contents: read
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      DEST: forfexes/btts-bot
+      TAG: v1-before-2025-07-01-v1
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -q requests
+      - name: Export (nur lesen)
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+        run: python scripts/archive_v1_old.py
+      - name: Upload in privates Archiv
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_ARCHIVE_TOKEN }}
+        run: |
+          set -eu
+          test "$(gh api "repos/$DEST" --jq .private)" = true
+          if gh release view "$TAG" --repo "$DEST" >/dev/null 2>&1; then echo "Tag existiert, kein Ueberschreiben"; exit 1; fi
+          gzip -9 v1_before_2025-07-01.sqlite
+          gh release create "$TAG" --repo "$DEST" --title "V1 vor 2025-07-01" --notes "$(cat report.json)" v1_before_2025-07-01.sqlite.gz report.json
+          gh release view "$TAG" --repo "$DEST" --json assets --jq '.assets[]|[.name,.size]|@tsv'
