@@ -42,14 +42,7 @@ st = api("/status", {})["response"]["requests"]
 budget = st["limit_day"] - st["current"] - RESERVE
 print("limit", st["limit_day"], "used", st["current"], "budget", budget, flush=True)
 
-have, off = set(), 0
-while True:
-    r = sb_get("netrattler_api_corner_history", {"select": "fixture_id", "order": "fixture_id", "offset": off, "limit": 1000})
-    have.update(x["fixture_id"] for x in r)
-    if len(r) < 1000:
-        break
-    off += 1000
-print("vorhanden", len(have), flush=True)
+have = set()  # wird je Tag aus Supabase geladen (kleine Abfragen statt Gesamtliste)
 
 # Zuerst die Tage offener Ecken-Tipps (+-1 Tag), danach rueckwaerts ab dem letzten Stand
 tips = sb_get("tips", {"select": "date", "status": "eq.pending", "market": "eq.corners", "limit": 5000})
@@ -65,6 +58,10 @@ calls, saved = 1, 0
 for d in order:
     if calls >= budget:
         break
+    try:
+        have = {x["fixture_id"] for x in sb_get("netrattler_api_corner_history", {"select": "fixture_id", "match_date": f"eq.{d.isoformat()}", "limit": 5000})}
+    except SystemExit:
+        have = set()
     fxs = (api("/fixtures", {"date": d.isoformat()}) or {}).get("response") or []
     calls += 1
     buf = []
