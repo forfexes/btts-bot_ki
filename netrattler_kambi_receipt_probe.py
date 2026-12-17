@@ -19,7 +19,9 @@ def run():
                            params={"lang": "en_GB", "market": "GB"}) or {}
     events = listing.get("events") or []
     info["events"] = len(events)
-    for ev in events[:40]:
+    major = ("champions", "premier_league", "la_liga", "serie_a", "bundesliga", "europa", "conference")
+    events.sort(key=lambda x: not any(m in str((x.get("event") or x).get("path") or x.get("event", {}).get("group", "")).lower() for m in major))
+    for ev in events:
         e = ev.get("event") or ev
         offer = ps._get_json(f"{host}/offering/v2018/ub/betoffer/event/{e.get('id')}.json",
                              params={"lang": "en_GB", "market": "GB"}) or {}
