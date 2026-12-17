@@ -203,7 +203,7 @@ def test_actual_builder_source_receipts_reach_existing_candidate_renderer():
     def unexpected(*args):
         pytest.fail("Invalid original source fetched an image")
     for edit in ({"quote_id":""},{"odds_observed":None},{"player_id":""},
-                 {"quote_observed_at":(NOW-timedelta(minutes=16)).isoformat()},
+                 {"quote_observed_at":(NOW-timedelta(minutes=721)).isoformat()},
                  {"fixture_id":"fixture-123","away_id":"wrong"},
                  {"quote_id":"receipt-1"}):
         bad=Pick(**{**vars(pick),"legs":[normalize_prop(rows[0]),normalize_prop(dict(rows[1],**edit))]})
@@ -435,7 +435,7 @@ def test_corner_provider_receipt_keeps_exact_fixture_book_and_timestamp(monkeypa
     assert record["quote_observed_at"]==offered["update"] and record["bookmaker_odds"]==1.85
     assert record["quote_observed"] is True and record["price_estimated"] is False
     assert not apif.observed_corner_receipts("QA Away","QA Home",day,now=now)
-    monkeypatch.setattr(apif,"_ODDS_CACHE",{1234567:[dict(offered,update=(now-timedelta(minutes=16)).isoformat())]})
+    monkeypatch.setattr(apif,"_ODDS_CACHE",{1234567:[dict(offered,update=(now-timedelta(minutes=721)).isoformat())]})
     assert not apif.observed_corner_receipts("QA Home","QA Away",day,now=now)
     monkeypatch.setattr(apif,"_ODDS_CACHE",{1234567:[dict(offered,fixture={"id":999})]})
     assert not apif.observed_corner_receipts("QA Home","QA Away",day,now=now)

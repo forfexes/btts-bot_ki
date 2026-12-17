@@ -101,8 +101,9 @@ def validate_release_and_data(family,record,*,now=None,settlement=None):
                     or not re.fullmatch(r"[0-9]{1,2}:[0-9]{1,2}",str(row.get("current_score") or ""))):
                 raise ValueError("Exact live fixture score and identity required")
         if family in ("player_props","goal") or row.get("player_name"):
+            # Owner-Freigabe 17.12.2026: Torschuetzen-Einzelkarte ohne Startelf-Pflicht.
             if (not row.get("player_id") or not row.get("player_name")
-                or row.get("confirmed_starter") is not True
+                or (family != "goal" and row.get("confirmed_starter") is not True)
                 or str(row.get("player_team_id")) not in (str(row["home_id"]),str(row["away_id"]))
                 or not row.get("player_photo_source")):
                 raise ValueError("Verified player identity, photo provenance and starting XI required")

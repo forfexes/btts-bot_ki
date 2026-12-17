@@ -1561,6 +1561,13 @@ def update_cards_with_results(token, results, log=print):
 
 # ---------------------------------------------------------------- goalscorer card
 _PLAYER_CACHE = {}
+_PLAYER_PHOTO_URL = {}
+
+
+def player_photo_source(name, team=""):
+    """Adresse des zuletzt fuer diesen Spieler geladenen Fotos, sonst ''."""
+    clean = re.sub(r"\s+Player['’]?s\s*$", "", str(name or "").strip(), flags=re.I).strip()
+    return _PLAYER_PHOTO_URL.get(_norm(clean) + "|" + _norm(team), "")
 _FPL_BOOTSTRAP = {"loaded": False, "data": {}}
 
 
@@ -1617,6 +1624,7 @@ def _player_photo(name, team=""):
                         tones = {int(sum(p)/3)//8 for p in px}
                         if px and not (neutral/len(px) > .96 and len(tones) <= 12):
                             _PLAYER_CACHE[key] = response.content
+                            _PLAYER_PHOTO_URL[key] = known_url
                             STATS["player_fotmob_ok"] = STATS.get("player_fotmob_ok", 0) + 1
                             STATS["player_photo_ok"] = STATS.get("player_photo_ok", 0) + 1
                             return response.content
@@ -1754,6 +1762,7 @@ def _player_photo(name, team=""):
         STATS["player_reference_err"] = STATS.get("player_reference_err", 0) + 1
 
     payload = b""
+    used = opaque_url = ""
     opaque = b""  # nur falls keine Quelle ein freigestelltes Foto hat
     for url in dict.fromkeys(urls):
         try:
@@ -1773,20 +1782,25 @@ def _player_photo(name, team=""):
                     STATS["player_placeholder_skipped"] = STATS.get("player_placeholder_skipped", 0) + 1
                     continue
                 if not _is_cutout(parsed):
-                    opaque = opaque or resp.content
+                    if not opaque:
+                        opaque, opaque_url = resp.content, url
                     continue
             payload = resp.content
+            used = url
             if "fotmob.com" in url:
                 STATS["player_fotmob_ok"] = STATS.get("player_fotmob_ok", 0) + 1
             break
         except Exception:
             continue
-    payload = payload or opaque
+    if not payload:
+        payload, used = opaque, opaque_url
     flag = "player_photo_ok" if payload else "player_photo_missing"
     STATS[flag] = STATS.get(flag, 0) + 1
     # A transient provider failure must not poison the cache for later cards.
     if payload:
         _PLAYER_CACHE[key] = payload
+        # Ohne Zugangsdaten aus dem Query-Teil speichern.
+        _PLAYER_PHOTO_URL[key] = used.split("?")[0]
     return payload
 
 
