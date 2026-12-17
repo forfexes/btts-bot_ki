@@ -138,7 +138,7 @@ def _shot_bomb(rows: Sequence[builder.PropLeg], match_date: str) -> List[builder
 
 def _cards(rows: Sequence[builder.PropLeg], match_date: str) -> List[builder.BuilderPick]:
     """Real-price same-game booked-player builders, never synthetic SGP odds."""
-    cards = _distinct([x for x in rows if x.category == "yellow_cards" and x.line == 0.5 and _modelled(x)], 4)
+    cards = _distinct([x for x in rows if builder.is_booking_one_plus(x) and _modelled(x)], 4)
     out = []
     for size in (2, 3, 4):
         if len(cards) < size:
