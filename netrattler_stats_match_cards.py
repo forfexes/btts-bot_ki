@@ -1564,6 +1564,16 @@ _PLAYER_CACHE = {}
 _FPL_BOOTSTRAP = {"loaded": False, "data": {}}
 
 
+def _is_cutout(parsed):
+    """Freigestellt wie die Karte es verlangt: PNG/WEBP, transparente Ecken."""
+    if parsed.format not in ("PNG", "WEBP"):
+        return False
+    alpha = parsed.convert("RGBA").getchannel("A")
+    w, h = alpha.size
+    return alpha.getextrema()[0] < 255 and not all(
+        alpha.getpixel(c) >= 24 for c in ((0, 0), (w-1, 0), (0, h-1), (w-1, h-1)))
+
+
 def _player_photo(name, team=""):
     """Verified football-player headshot: FotMob, TheSportsDB, Wikipedia.
 
@@ -1744,6 +1754,7 @@ def _player_photo(name, team=""):
         STATS["player_reference_err"] = STATS.get("player_reference_err", 0) + 1
 
     payload = b""
+    opaque = b""  # nur falls keine Quelle ein freigestelltes Foto hat
     for url in dict.fromkeys(urls):
         try:
             resp = requests.get(url, timeout=7, headers={"User-Agent": "Mozilla/5.0 (NETRATTLER image fetch)"})
@@ -1761,12 +1772,16 @@ def _player_photo(name, team=""):
                 if _looks_like_grey_placeholder(parsed, (0, 0, parsed.width, parsed.height)):
                     STATS["player_placeholder_skipped"] = STATS.get("player_placeholder_skipped", 0) + 1
                     continue
+                if not _is_cutout(parsed):
+                    opaque = opaque or resp.content
+                    continue
             payload = resp.content
             if "fotmob.com" in url:
                 STATS["player_fotmob_ok"] = STATS.get("player_fotmob_ok", 0) + 1
             break
         except Exception:
             continue
+    payload = payload or opaque
     flag = "player_photo_ok" if payload else "player_photo_missing"
     STATS[flag] = STATS.get(flag, 0) + 1
     # A transient provider failure must not poison the cache for later cards.
