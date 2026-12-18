@@ -198,6 +198,14 @@ def _family_observation(row: Mapping[str, Any]) -> Optional[Tuple[Any, Any, int]
     return family, evidence, int(row["status"] == "win")
 
 
+def _fixture_support(fixture_sets: Iterable[Tuple[str, ...]]) -> Dict[str, Any]:
+    """Distinct cross-fixture sets can still overlap; neither metric implies independence."""
+    fixture_sets = set(fixture_sets)
+    fixtures = {fixture for fixture_set in fixture_sets for fixture in fixture_set}
+    return {"fixture_sets": len(fixture_sets), "distinct_fixtures": len(fixtures),
+            "fixture_sets_overlap": len(fixtures) < sum(map(len, fixture_sets))}
+
+
 def builder_family_shadow(rows: Iterable[Mapping[str, Any]]) -> Dict[str, Any]:
     """One credit per exact variant, with family counts reported separately."""
     buckets = defaultdict(set)
@@ -211,6 +219,10 @@ def builder_family_shadow(rows: Iterable[Mapping[str, Any]]) -> Dict[str, Any]:
         variant = tuple(line for line, _ in evidence)
         buckets[(family, variant)].add(tuple(outcome for _, outcome in evidence))
     patterns = defaultdict(lambda: {"n": 0, "won": 0, "lost": 0})
+    pattern_fixtures = defaultdict(set)
+    size_fixtures = defaultdict(set)
+    size_families = defaultdict(set)
+    size_variants = defaultdict(int)
     families = set()
     fixtures = set()
     conflicts = 0
@@ -219,15 +231,29 @@ def builder_family_shadow(rows: Iterable[Mapping[str, Any]]) -> Dict[str, Any]:
             conflicts += 1
             continue
         families.add(family)
-        fixtures.add(tuple(sorted({axis[0] for axis in family})))
-        relation = "same_match" if len({axis[0] for axis in family}) == 1 else "cross_match"
+        fixture_set = tuple(sorted({axis[0] for axis in family}))
+        fixtures.add(fixture_set)
+        relation = "same_match" if len(fixture_set) == 1 else "cross_match"
+        leg_count = len(family)
+        size_fixtures[leg_count].add(fixture_set)
+        size_families[leg_count].add(family)
+        size_variants[leg_count] += 1
         pattern = tuple(sorted((axis[2], axis[3], line) for axis, line in zip(family, variant)))
         key = json.dumps([relation, pattern], separators=(",", ":"))
         won = int(all(next(iter(results))))
+        pattern_fixtures[key].add(fixture_set)
         patterns[key]["n"] += 1
         patterns[key]["won"] += won
         patterns[key]["lost"] += 1 - won
-    return {"version": 1, "families": len(families), "fixture_sets": len(fixtures),
+    for key, counts in patterns.items():
+        counts.update(_fixture_support(pattern_fixtures[key]))
+    by_leg_count = {
+        str(n): {"variants": size_variants[n], "families": len(size_families[n]),
+                 **_fixture_support(size_fixtures[n])}
+        for n in sorted(size_variants.keys() | {5, 6})
+    }
+    return {"version": 2, "families": len(families), "fixture_sets": len(fixtures),
+            "by_leg_count": by_leg_count,
             "variants": sum(x["n"] for x in patterns.values()), "conflicts": conflicts,
             "rejected": rejected, "patterns": dict(sorted(patterns.items()))}
 
@@ -284,7 +310,7 @@ def learn(db: Optional[SupabaseRest] = None) -> Dict[str, Any]:
         payload["builder_family_shadow"] = builder_family_shadow(settlements)
     except Exception as exc:
         # A shadow report must not block the existing models.
-        payload["builder_family_shadow"] = {"version": 1, "status": "unavailable",
+        payload["builder_family_shadow"] = {"version": 2, "status": "unavailable",
                                             "error_type": type(exc).__name__}
     _write(payload)
     if db.enabled and rows:
