@@ -1990,7 +1990,24 @@ def is_booking_one_plus(leg: Any) -> bool:
                 and norm(field("market")) in {"player to be booked", "to be booked"})
 
 
-def _booking_size_family(pick: Any) -> Optional[Tuple[str, str]]:
+def booking_leg_identity(leg: Any) -> Optional[Tuple[Tuple[str, str, str, str], str]]:
+    """Return fixture and player identity only for verified single bookings."""
+    def field(name, default=None):
+        return leg.get(name, default) if isinstance(leg, dict) else getattr(leg, name, default)
+
+    fixture = str(field("fixture_id") or "").strip()
+    home = str(field("home_id") or "").strip()
+    away = str(field("away_id") or "").strip()
+    player = str(field("player_id") or "").strip()
+    match = norm(field("match"))
+    if not (fixture and home and away and home != away and player and match
+            and field("odds_observed") is True and field("quote_id") and field("quote_observed_at")
+            and is_booking_one_plus(leg)):
+        return None
+    return (fixture, home, away, match), player
+
+
+def _booking_size_family(pick: Any) -> Optional[Tuple[str, str, str, str]]:
     """Allow a size variant only within the explicit, identified CARD BUILDER path."""
     if isinstance(pick, dict):
         style, variant, legs = pick.get("style"), pick.get("variant"), pick.get("legs")
@@ -2001,20 +2018,11 @@ def _booking_size_family(pick: Any) -> Optional[Tuple[str, str]]:
     size = len(legs)
     if size not in (2, 3, 4) or variant != f"BOOKED {size}L":
         return None
-    def field(leg, name):
-        return leg.get(name) if isinstance(leg, dict) else getattr(leg, name, None)
-    fixtures = set()
-    players = set()
-    for leg in legs:
-        fixture = str(field(leg, "fixture_id") or "").strip()
-        player = str(field(leg, "player_id") or "").strip()
-        match = norm(field(leg, "match"))
-        if not (fixture and player and match and field(leg, "odds_observed") is True
-                and field(leg, "quote_id") and field(leg, "quote_observed_at")
-                and is_booking_one_plus(leg)):
-            return None
-        fixtures.add((fixture, match))
-        players.add(player)
+    identities = [booking_leg_identity(leg) for leg in legs]
+    if any(identity is None for identity in identities):
+        return None
+    fixtures = {identity[0] for identity in identities}
+    players = {identity[1] for identity in identities}
     return next(iter(fixtures)) if len(fixtures) == 1 and len(players) == size else None
 
 
