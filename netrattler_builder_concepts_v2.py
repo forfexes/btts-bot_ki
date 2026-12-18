@@ -147,8 +147,12 @@ def _cards(rows: Sequence[builder.PropLeg], match_date: str) -> List[builder.Bui
 
     out = []
     for players in groups.values():
-        cards = _distinct(list(players.values()), 4)
-        for size in (2, 3, 4):
+        # Production rejects repeated provider receipts for a fixture.
+        unique_receipts = {}
+        for leg in players.values():
+            unique_receipts.setdefault(str(leg.quote_id).strip(), leg)
+        cards = _distinct(list(unique_receipts.values()), max(builder.BOOKING_BUILDER_SIZES))
+        for size in builder.BOOKING_BUILDER_SIZES:
             if len(cards) < size:
                 continue
             # Slice a single ranked core; do not re-select players or quotes per size.
@@ -247,6 +251,12 @@ def install() -> None:
         reserved: List[builder.BuilderPick] = []
         for style in EXTRA_STYLES:
             pick = next((x for x in extras if x.style == style), None)
+            if pick is not None:
+                reserved.append(pick)
+        # Keep larger requested booking sizes visible even when the base pool
+        # fills the run limit. These consume existing slots; no cap is raised.
+        for size in (5, 6):
+            pick = next((x for x in extras if x.style == "CARD BUILDER" and x.leg_count == size), None)
             if pick is not None:
                 reserved.append(pick)
         reserved = reserved[:cap]
