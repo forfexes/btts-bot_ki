@@ -138,14 +138,23 @@ def _shot_bomb(rows: Sequence[builder.PropLeg], match_date: str) -> List[builder
 
 def _cards(rows: Sequence[builder.PropLeg], match_date: str) -> List[builder.BuilderPick]:
     """Real-price same-game booked-player builders, never synthetic SGP odds."""
-    cards = _distinct([x for x in rows if builder.is_booking_one_plus(x) and _modelled(x)], 4)
+    groups: Dict[Tuple[str, str, str, str], Dict[str, builder.PropLeg]] = {}
+    for leg in sorted(rows, key=_rank, reverse=True):
+        identity = builder.booking_leg_identity(leg)
+        if identity and _modelled(leg):
+            fixture, player_id = identity
+            groups.setdefault(fixture, {}).setdefault(player_id, leg)
+
     out = []
-    for size in (2, 3, 4):
-        if len(cards) < size:
-            continue
-        pick = builder._make_builder("CARD BUILDER", f"BOOKED {size}L", cards[:size], match_date, 0.10)
-        if pick:
-            out.append(pick)
+    for players in groups.values():
+        cards = _distinct(list(players.values()), 4)
+        for size in (2, 3, 4):
+            if len(cards) < size:
+                continue
+            # Slice a single ranked core; do not re-select players or quotes per size.
+            pick = builder._make_builder("CARD BUILDER", f"BOOKED {size}L", cards[:size], match_date, 0.10)
+            if pick:
+                out.append(pick)
     return out
 
 
