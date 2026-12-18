@@ -51,3 +51,26 @@ def test_builder_result_leg_name_uses_card_label_and_collapses_raw_duplicates():
     name = st.builder_result_leg_name({"player": "Kenan Yildiz Player's", "category": "weird",
                                        "market": "Kenan Yildiz Player's shots | Player's shots | Line Over 1.5"})
     assert name.count("Player's shots") == 1
+
+
+def test_part_void_builder_keeps_outcome_but_not_original_payout(monkeypatch):
+    def evaluate(states):
+        monkeypatch.setattr(st, "group_of", lambda _: "builder")
+        monkeypatch.setattr(st, "find_result", lambda *_: None)
+        monkeypatch.setattr(st, "legs_of", lambda _: [{"player": str(i)}
+                                                     for i in range(len(states))])
+        monkeypatch.setattr(st, "odds_of", lambda _: 5.0)
+        monkeypatch.setattr(st, "stake_of", lambda _: 1.0)
+        monkeypatch.setattr(st, "settle_player_market",
+                            lambda leg, *_: (states[int(leg["player"])], "belegt"))
+        return st.settle_tip({"tip_id": "fixed-1", "match": "A vs B"}, [], [])
+
+    partial = evaluate(["win", "void"])
+    assert partial["status"] == "win"
+    assert partial["profit"] is None and partial["profit_units"] is None
+    assert "Neuberechnung nicht belegt" in partial["reason"]
+    assert [leg["status"] for leg in partial["legs_payload"]] == ["win", "void"]
+    assert evaluate(["win", "win"])["profit"] == 4.0
+    assert evaluate(["loss", "void"])["profit"] == -1.0
+    assert evaluate(["void", "void"])["profit"] == 0.0
+    assert evaluate(["win", "pending"])["status"] == "pending"
