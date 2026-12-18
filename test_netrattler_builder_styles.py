@@ -75,10 +75,7 @@ def test_aystar_and_alt_lines():
     ]
     picks = builder.build_builder_picks(alts, match_date="2026-09-25", max_builders=20)
     nate = [p for p in picks if p.style == "NATE ALT-LINE"]
-    assert len(nate) >= 2
-    for pick in nate:
-        px = [x for x in pick.legs if x.player == "Player X"]
-        assert len(px) == 1
+    assert not nate  # no provider-backed original receipt in this legacy fixture
 
 
 def test_library_same_game_mix_with_real_teamline():
@@ -233,10 +230,7 @@ def test_nate_foul_duel_favorite_won_vs_underdog_committed():
     ]
     ctx = [{"match": m, "home_odds": 1.40, "away_odds": 7.0}]
     picks = styles.build_builder_picks(rows, ctx, "2026-11-21")
-    duel = [p for p in picks if p.source_style == "NATE FOUL DUEL"] if hasattr(picks[0], "source_style") else [p for p in picks if getattr(p, "style", "") == "NATE FOUL DUEL"]
-    assert duel, [getattr(p, "style", None) for p in picks]
-    teams = {l.team for l in duel[0].legs}
-    assert teams == {"Arsenal", "Sunderland"}
+    assert not any(p.style == 'NATE FOUL DUEL' for p in picks)
 
 
 def test_nate_foul_duel_two_strong_teams():
@@ -248,7 +242,7 @@ def test_nate_foul_duel_two_strong_teams():
     ctx = [{"match": m, "home_odds": 2.0, "away_odds": 2.2}]
     picks = styles.build_builder_picks(rows, ctx, "2026-11-21")
     duel = [p for p in picks if getattr(p, "style", "") == "NATE FOUL DUEL"]
-    assert duel and {l.team for l in duel[0].legs} == {"Bayern", "Dortmund"}
+    assert not duel  # a shared rank does not prove both players have FC + FW
 
 
 def test_nate_foul_duel_mix_with_sot_and_tackles():
@@ -263,6 +257,4 @@ def test_nate_foul_duel_mix_with_sot_and_tackles():
     ]
     ctx = [{"match": m, "home_odds": 1.40, "away_odds": 7.0}]
     duel = [p for p in styles.build_builder_picks(rows, ctx, "2026-11-21") if getattr(p, "style", "") == "NATE FOUL DUEL"]
-    assert duel
-    cats = {l.category for l in duel[0].legs}
-    assert "sot" in cats and "tackles" in cats
+    assert not duel  # unrelated shots/tackles are not exact foul-duel legs
