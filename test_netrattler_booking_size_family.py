@@ -1,6 +1,7 @@
 """Offline regression for the real booking-builder entry point."""
 from dataclasses import replace
 from types import SimpleNamespace
+from netrattler_builder_cards import builder_leg_label
 from unittest.mock import patch
 
 import netrattler_builder_concepts_v2 as concepts
@@ -20,7 +21,7 @@ def _row(i, line=0.5, market="Player to be booked"):
     }
 
 
-def _simulate(rows, day_cap, fixture_cap=6):
+def _simulate(rows, day_cap, fixture_cap=6, max_legs=7):
     styles.install()
     concepts.install()
     stored = []
@@ -47,6 +48,7 @@ def _simulate(rows, day_cap, fixture_cap=6):
         return SimpleNamespace(ok=True, json=lambda: matches)
 
     settings = {
+        "NETRATTLER_BUILDER_MAX_LEGS": str(max_legs),
         "NETRATTLER_BUILDER_MIN_ODDS": "2.5", "NETRATTLER_PROP_BUILDER_MIN_ODDS": "2.5",
         "NETRATTLER_MAX_BUILDERS_PER_MATCH_DAY": str(day_cap),
         "NETRATTLER_BUILDER_BLOCK_EXTENSIONS": "1", "NETRATTLER_BUILDER_STRICT_EDGE": "false",
@@ -115,3 +117,33 @@ def test_nested_booking_core_preserves_player_market_and_receipt():
     assert snapshots[2][1][-2:] == (1.0, "quote-2")
     fallback = [dict(r, quote_id="") if r["player_id"] == "3" else r for r in rows]
     assert [p.leg_count for p in concepts._cards([builder.normalize_prop(r) for r in fallback], "2026-12-16")] == [2, 3]
+
+def test_big_booking_families_deliver_under_production_fixture_cap():
+    rows = [_row(i, line=1.0 if i == 5 else 0.5) for i in range(1, 7)]
+    first, repeat, sent = _simulate(rows, day_cap=6, fixture_cap=4)
+    assert (first, repeat) == (4, 0)
+    assert {size for style, size in sent if style == "CARD BUILDER"} >= {5, 6}
+    assert {size for _, size in _simulate(rows, day_cap=6, fixture_cap=4, max_legs=4)[2]} <= {2, 3, 4}
+
+
+def test_large_booking_core_rejects_duplicate_fake_and_second_card_legs():
+    rows = [_row(i, line=1.0 if i == 5 else 0.5) for i in range(1, 7)]
+    rows.extend((
+        dict(_row(7), player_id="5"),
+        _row(8, line=1.5, market="Player total yellow cards"),
+        dict(_row(9), odds_observed=False),
+        dict(_row(10), away_id="wrong-team"),
+    ))
+    legs = [leg for row in rows if (leg := builder.normalize_prop(row)) is not None]
+    with patch.dict(builder.os.environ, {"NETRATTLER_BUILDER_MAX_LEGS": "7"}):
+        duplicate_receipt = [replace(leg, quote_id="quote-5") if leg.player_id == "6" else leg for leg in legs]
+        assert max(p.leg_count for p in concepts._cards(duplicate_receipt, "2026-12-16")) == 5
+        picks = concepts._cards(legs, "2026-12-16")
+        assert [p.leg_count for p in picks] == [2, 3, 4, 5, 6]
+        five, six = picks[-2:]
+        assert six.legs[:5] == five.legs
+        assert [leg.player_id for leg in six.legs] == list("123456")
+        assert [builder_leg_label(leg) for leg in six.legs] == ["1+ Gelbe Karten"] * 6
+        assert six.legs[4].quote_id == "quote-5" and six.legs[4].line == 1.0
+        with patch.dict(builder.os.environ, {"NETRATTLER_BUILDER_MAX_ODDS": "100"}):
+            assert max(p.leg_count for p in concepts._cards(legs, "2026-12-16")) == 5

@@ -2010,6 +2010,9 @@ def booking_leg_identity(leg: Any) -> Optional[Tuple[Tuple[str, str, str, str], 
     return (fixture, home, away, match), player
 
 
+BOOKING_BUILDER_SIZES = (2, 3, 4, 5, 6)
+
+
 def _booking_size_family(pick: Any) -> Optional[Tuple[str, str, str, str]]:
     """Allow a size variant only within the explicit, identified CARD BUILDER path."""
     if isinstance(pick, dict):
@@ -2019,7 +2022,7 @@ def _booking_size_family(pick: Any) -> Optional[Tuple[str, str, str, str]]:
     if style != "CARD BUILDER" or not isinstance(legs, (tuple, list)):
         return None
     size = len(legs)
-    if size not in (2, 3, 4) or variant != f"BOOKED {size}L":
+    if size not in BOOKING_BUILDER_SIZES or variant != f"BOOKED {size}L":
         return None
     identities = [booking_leg_identity(leg) for leg in legs]
     if any(identity is None for identity in identities):
@@ -2228,6 +2231,18 @@ def run_builder_engine(
         return sum(v) / len(v) if v else 0.0
     # On identical form, prefer the named booking family to a generic duplicate.
     picks = sorted(picks, key=lambda p: (_form(p), _booking_size_family(p) is not None), reverse=True)
+    # A fixture may send only four tickets. Rank new large booking variants
+    # before smaller siblings in the same family, without moving the slots
+    # of other fixtures or styles in the existing delivery order.
+    booking_slots = {}
+    for index, pick in enumerate(picks):
+        family = _booking_size_family(pick)
+        if family is not None:
+            booking_slots.setdefault(family, []).append(index)
+    for indices in booking_slots.values():
+        ranked = sorted((picks[i] for i in indices), key=lambda p: p.leg_count >= 5, reverse=True)
+        for index, pick in zip(indices, ranked):
+            picks[index] = pick
     for pick in picks:
         try:
             import netrattler_builder_limit as _bl
