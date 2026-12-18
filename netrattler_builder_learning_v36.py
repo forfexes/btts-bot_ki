@@ -11,6 +11,7 @@ import itertools
 import json
 import math
 import os
+import re
 import tempfile
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -142,6 +143,95 @@ def _legs(event: Mapping[str, Any]) -> List[Dict[str, Any]]:
     return output
 
 
+_PLAYER_FAMILY_MARKETS = frozenset({
+    "shots", "sot", "fouls_committed", "fouls_drawn", "fouls_won",
+    "tackles", "tackles_made", "tackles_won", "tackles_committed",
+    "cards", "saves", "assists", "goals",
+})
+
+
+def _exact_id(value: Any) -> str:
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return ""
+    token = str(value).strip()
+    return token if token and token.isascii() and all(c.isalnum() or c in "-_:" for c in token) else ""
+
+
+def _family_observation(row: Mapping[str, Any]) -> Optional[Tuple[Any, Any, int]]:
+    """Accept only complete player builders with the same exact result fixture."""
+    raw = row.get("raw")
+    legs = row.get("legs_payload")
+    if (row.get("market_group") != "builder" or row.get("status") not in ("win", "loss")
+            or not isinstance(raw, Mapping) or raw.get("strict_match") is not True
+            or not isinstance(legs, list) or len(legs) < 2 or row.get("leg_count") != len(legs)):
+        return None
+    lines = {}
+    for item in legs:
+        if not isinstance(item, Mapping) or item.get("status") not in ("win", "loss"):
+            return None
+        leg = item.get("leg")
+        if not isinstance(leg, Mapping):
+            return None
+        fixture = _exact_id(leg.get("fixture_id"))
+        player = _exact_id(leg.get("player_id"))
+        market = norm(leg.get("category")).replace(" ", "_")
+        side = norm(leg.get("direction") or leg.get("side"))
+        label = str(leg.get("market") or "")
+        if not side and (re.match(r"^\s*\d+(?:\.\d+)?\s*\+", label) or re.search(r"\bover\b", label, re.I)):
+            side = "over"
+        line = to_float(leg.get("line"), 0)
+        # Compare only supported over/minimum markets; old settlement grades player stats >= line.
+        if (not fixture or not player or market not in _PLAYER_FAMILY_MARKETS
+                or side != "over" or re.search(r"\b(?:under|exact|exactly)\b", label, re.I)
+                or isinstance(leg.get("line"), bool) or not math.isfinite(line) or line < 1
+                or fixture != _exact_id(item.get("result_fixture_id"))
+                or not str(item.get("result_source") or "").strip()):
+            return None
+        axis = (fixture, player, market, side)
+        if axis in lines:
+            return None
+        lines[axis] = (line, int(item["status"] == "win"))
+    family = tuple(sorted(lines))
+    evidence = tuple(lines[axis] for axis in family)
+    if all(outcome for _, outcome in evidence) != (row["status"] == "win"):
+        return None
+    return family, evidence, int(row["status"] == "win")
+
+
+def builder_family_shadow(rows: Iterable[Mapping[str, Any]]) -> Dict[str, Any]:
+    """One credit per exact variant, with family counts reported separately."""
+    buckets = defaultdict(set)
+    rejected = 0
+    for row in rows:
+        observation = _family_observation(row)
+        if observation is None:
+            rejected += 1
+            continue
+        family, evidence, _ = observation
+        variant = tuple(line for line, _ in evidence)
+        buckets[(family, variant)].add(tuple(outcome for _, outcome in evidence))
+    patterns = defaultdict(lambda: {"n": 0, "won": 0, "lost": 0})
+    families = set()
+    fixtures = set()
+    conflicts = 0
+    for (family, variant), results in buckets.items():
+        if len(results) != 1:
+            conflicts += 1
+            continue
+        families.add(family)
+        fixtures.add(tuple(sorted({axis[0] for axis in family})))
+        relation = "same_match" if len({axis[0] for axis in family}) == 1 else "cross_match"
+        pattern = tuple(sorted((axis[2], axis[3], line) for axis, line in zip(family, variant)))
+        key = json.dumps([relation, pattern], separators=(",", ":"))
+        won = int(all(next(iter(results))))
+        patterns[key]["n"] += 1
+        patterns[key]["won"] += won
+        patterns[key]["lost"] += 1 - won
+    return {"version": 1, "families": len(families), "fixture_sets": len(fixtures),
+            "variants": sum(x["n"] for x in patterns.values()), "conflicts": conflicts,
+            "rejected": rejected, "patterns": dict(sorted(patterns.items()))}
+
+
 def learn(db: Optional[SupabaseRest] = None) -> Dict[str, Any]:
     db = db or SupabaseRest()
     events = db.get("netrattler_learning_events", order="tip_date.asc", limit_total=100000) if db.enabled else []
@@ -184,6 +274,18 @@ def learn(db: Optional[SupabaseRest] = None) -> Dict[str, Any]:
         pairs[key] = info
         rows.append({"pair_key": key, **info})
     payload = {"version": 1, "updated_at": _utc(), "events": len(events), "builders_used": builders_used, "pairs": pairs}
+    try:
+        settlements = db.get(
+            "netrattler_settlements",
+            select="settlement_id,market_group,status,raw,legs_payload,leg_count",
+            filters={"market_group": "eq.builder", "status": "in.(win,loss)"},
+            order="settlement_id.asc", limit_total=100000, page_size=250,
+        ) if db.enabled else []
+        payload["builder_family_shadow"] = builder_family_shadow(settlements)
+    except Exception as exc:
+        # A shadow report must not block the existing models.
+        payload["builder_family_shadow"] = {"version": 1, "status": "unavailable",
+                                            "error_type": type(exc).__name__}
     _write(payload)
     if db.enabled and rows:
         db.upsert("netrattler_builder_pair_models", rows, "pair_key")
