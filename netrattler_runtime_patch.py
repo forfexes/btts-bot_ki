@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import netrattler_prop_sources as prop_sources
+from netrattler_provider_receipts import quote_receipt
 
 try:
     import netrattler_free_odds as free_odds
@@ -108,6 +109,7 @@ def fetch_kambi_player_props_rich(home: str, away: str, brand: str = "ub") -> Li
             params={"lang": "en_GB", "market": "GB"},
         )
     offer = prop_sources._KAMBI_OFFER_CACHE.get(offer_key)
+    seen_at = prop_sources.fetched_at(offer)
     if isinstance(offer, dict) and prop_sources._kambi_event_live(offer):
         return []
     if not offer:
@@ -149,6 +151,7 @@ def fetch_kambi_player_props_rich(home: str, away: str, brand: str = "ub") -> Li
                 "odds": odds,
                 "source": f"kambi_{brand}",
                 "real_observed_line": True,
+                **quote_receipt("kambi", seen_at, brand, event_id, outcome.get("id")),
             })
     return props
 
