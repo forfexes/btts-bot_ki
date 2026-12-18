@@ -590,7 +590,8 @@ def _build_modelled(raw_props, match_contexts=None, match_date=None, max_builder
     limits = {
         "TIPS BIBLE": 4, "GODTIPSTER PROFILE": 4, "NATE CATEGORY": 4, "NATE FOUL DUEL": 3,
         "NATE ALT-LINE": 4, "NATE ALT-TOGETHER": 2, "NATE FIXED 2X2": 3,
-        "NATE FOUL TACKLES": 3, "NATE SHOT TRIPLET": 3, "AYSTAR BOOKING": 3, "AYSTAR MIX": 2,
+        "NATE ALT-LINE 5L": 1, "NATE ALT-LINE 6L": 1, "NATE ALT-TOGETHER 5L": 1, "NATE ALT-TOGETHER 6L": 1,
+        "NATE FOUL TACKLES": 3, "NATE SHOT TRIPLET": 3, "NATE SIZE FIVE": 2, "NATE SIZE SIX": 2, "AYSTAR BOOKING": 3, "AYSTAR MIX": 2,
         "KEEPER SAVES": 2, "SAME PLAYER": 2, "PLAYER DUEL": 1,
         "CROSS MATCH PROP ACCA": 2,
         "LIBRARY SAME GAME": 4,
@@ -602,7 +603,8 @@ def _build_modelled(raw_props, match_contexts=None, match_date=None, max_builder
     max_per_match = builder.as_int(os.getenv("NETRATTLER_MAX_BUILDERS_PER_MATCH", "8"), 8)
 
     for style in ("NATE FOUL DUEL", "NATE FOUL TACKLES", "NATE SHOT TRIPLET", "NATE FIXED 2X2",
-                  "NATE ALT-LINE", "NATE ALT-TOGETHER", "TIPS BIBLE", "GODTIPSTER PROFILE",
+                  "NATE SIZE FIVE", "NATE SIZE SIX", "NATE ALT-LINE 5L", "NATE ALT-TOGETHER 5L",
+                  "NATE ALT-LINE 6L", "NATE ALT-TOGETHER 6L", "NATE ALT-LINE", "NATE ALT-TOGETHER", "TIPS BIBLE", "GODTIPSTER PROFILE",
                   "NATE CATEGORY", "AYSTAR BOOKING", "AYSTAR MIX", "LIBRARY SAME GAME", "LIBRARY CROSS MATCH"):
         for pick in unique:
             if pick.style != style:
@@ -718,6 +720,9 @@ def ladder_tiers(pick, steps=3, floor=0.03):
 
 PUBLIC_STYLE = {
     "NATE FIXED 2X2": "2×2", "NATE FOUL TACKLES": "Fouls + Tackles",
+    "NATE ALT-LINE 5L": "Alt-Line · 5 Beine", "NATE ALT-LINE 6L": "Alt-Line · 6 Beine",
+    "NATE ALT-TOGETHER 5L": "Alt-Line · Alle 5", "NATE ALT-TOGETHER 6L": "Alt-Line · Alle 6",
+    "NATE SIZE FIVE": "5er-Erweiterung", "NATE SIZE SIX": "6er-Erweiterung",
     "NATE SHOT TRIPLET": "Schuss-Trio", "NATE ALT-TOGETHER": "Alt-Line · Alle",
     "NATE ALT-LINE": "Alt-Line", "NATE FOUL DUEL": "Foul-Duell", "NATE CATEGORY": "Kategorie", "GODTIPSTER PROFILE": "Profil",
     "TIPS BIBLE": "Standard", "AYSTAR BOOKING": "Karten", "AYSTAR MIX": "Mix",
