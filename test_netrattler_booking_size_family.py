@@ -95,3 +95,23 @@ def test_unverified_fixture_and_other_styles_keep_extension_blocking():
         assert not builder._booking_aware_overlap(ak, bk, a, c)
         c.legs[-1] = replace(c.legs[-1], fixture_id="")
         assert builder._booking_aware_overlap(ak, bk, a, c)
+
+def test_nested_booking_core_preserves_player_market_and_receipt():
+    rows = [_row(i) for i in range(1, 5)]
+    rows[1]["line"] = 1.0  # observed binary alias, preserve its original line
+    rows.extend((
+        dict(_row(5), quote_id=""),  # missing receipt
+        dict(_row(6), fixture_id="wrong-fixture"),  # same display matchup, not the same fixture
+        dict(_row(7), away_id="wrong-away"),  # contradictory provider match identity
+        dict(_row(8), player_id="3"),  # alias/duplicate ID
+    ))
+    legs = [builder.normalize_prop(r) for r in rows]
+    picks = concepts._cards(legs, "2026-12-16")
+    assert [p.leg_count for p in picks] == [2, 3, 4]
+    snapshots = [[(x.player_id, x.category, x.market, x.line, x.quote_id) for x in p.legs] for p in picks]
+    assert snapshots[0] == snapshots[1][:2] == snapshots[2][:2]
+    assert snapshots[1] == snapshots[2][:3]
+    assert [x[0] for x in snapshots[2]] == ["1", "2", "3", "4"]
+    assert snapshots[2][1][-2:] == (1.0, "quote-2")
+    fallback = [dict(r, quote_id="") if r["player_id"] == "3" else r for r in rows]
+    assert [p.leg_count for p in concepts._cards([builder.normalize_prop(r) for r in fallback], "2026-12-16")] == [2, 3]
