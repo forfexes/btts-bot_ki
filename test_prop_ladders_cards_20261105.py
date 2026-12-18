@@ -12,8 +12,14 @@ def leg(player, match, category, line, odds=2.1):
 
 def test_card_builders_require_real_quotes(monkeypatch):
     monkeypatch.setattr(engine, "_make_builder", lambda style, variant, legs, date, stake: (style, variant, legs))
-    rows = [leg(f"Player {i}", "A vs B", "yellow_cards", .5) for i in range(4)]
+    raw = [leg(f"Player {i}", "A vs B", "yellow_cards", .5) for i in range(4)]
+    assert concepts._cards(raw, "2026-11-05") == []  # no fixture identity or receipt
+    rows = [replace(x, market="Player to be booked", fixture_id="fixture-a",
+                    home_id="a", away_id="b", player_id=str(i), quote_id=f"quote-{i}",
+                    quote_observed_at="2026-11-05T13:00:00Z", odds_observed=True)
+            for i, x in enumerate(raw)]
     assert len(concepts._cards(rows, "2026-11-05")) == 3
+    assert concepts._cards([replace(x, quote_id="") for x in rows], "2026-11-05") == []
     assert concepts._cards([replace(x, estimated=True) for x in rows], "2026-11-05") == []
 
 
