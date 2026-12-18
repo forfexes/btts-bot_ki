@@ -507,6 +507,47 @@ def _library_cross_match(props: Sequence[builder.PropLeg], match_date: str) -> L
     return out
 
 
+def _library_cross_mix(props: Sequence[builder.PropLeg], match_date: str) -> List[builder.BuilderPick]:
+    """Five/six independently modelled markets, one exact quote per fixture."""
+    allowed = {"shots", "sot", "fouls", "fouls_won", "tackles", "tackles_committed",
+               "tackles_received", "yellow_cards", "goalkeeper_saves", "score",
+               "assist", "score_assist", "offsides"}
+    ranked = sorted((x for x in props if x.category in allowed and _modelled(x)
+                     and x.fixture_id and x.player_id and x.quote_id
+                     and x.odds_observed is True), key=_strength, reverse=True)
+    def market_type(leg):
+        return "tackles_committed" if leg.category == "tackles" else leg.category
+
+    best = {}
+    for leg in ranked:
+        best.setdefault(leg.fixture_id, leg)
+    out = []
+    for size in (5, 6):
+        seed = list(best.values())[:size]
+        if len(seed) != size:
+            continue
+        options = [seed]
+        if len({market_type(x) for x in seed}) == 1:
+            for alternative in ranked:
+                if market_type(alternative) != market_type(seed[0]):
+                    i = next((i for i, x in enumerate(seed)
+                              if x.fixture_id == alternative.fixture_id), size - 1)
+                    options.append(seed[:i] + [alternative] + seed[i + 1:])
+        for legs in options:
+            if (len({market_type(x) for x in legs}) < 2
+                    or len({x.fixture_id for x in legs}) != size
+                    or len({builder.norm(x.match) for x in legs}) != size
+                    or len({x.quote_id for x in legs}) != size
+                    or not _valid_builder(legs, min_legs=size, max_legs=size)):
+                continue
+            pick = builder._make_builder("LIBRARY CROSS MIX", f"CROSS MIX {size}L",
+                                         legs, match_date, 0.10)
+            if pick and pick.total_odds <= 120.0:
+                out.append(pick)
+                break
+    return out
+
+
 def _pick_rank(pick: builder.BuilderPick) -> Tuple[float, float, float, float]:
     avg_q = sum(x.quality for x in pick.legs) / len(pick.legs)
     avg_p = sum(x.probability for x in pick.legs) / len(pick.legs)
@@ -582,7 +623,11 @@ def _build_modelled(raw_props, match_contexts=None, match_date=None, max_builder
     premium += _aystar_booking(props, run_date)
     premium += _aystar_mix(props, run_date)
     premium += _library_same_game_mix(props, run_date)
-    premium += _library_cross_match(props, run_date)
+    cross_mix = _library_cross_mix(props, run_date)
+    mixed_legsets = {frozenset(leg.key() for leg in pick.legs) for pick in cross_mix}
+    premium += [pick for pick in _library_cross_match(props, run_date)
+                if frozenset(leg.key() for leg in pick.legs) not in mixed_legsets]
+    premium += cross_mix
 
     legacy = _ORIG_BUILD(raw_props, match_contexts, run_date, max_builders=max(30, max_count * 2))
     fallback_styles = {"KEEPER SAVES", "SAME PLAYER", "PLAYER DUEL", "CROSS MATCH PROP ACCA"}
@@ -612,7 +657,7 @@ def _build_modelled(raw_props, match_contexts=None, match_date=None, max_builder
         "KEEPER SAVES": 2, "SAME PLAYER": 2, "PLAYER DUEL": 1,
         "CROSS MATCH PROP ACCA": 2,
         "LIBRARY SAME GAME": 4,
-        "LIBRARY CROSS MATCH": 4,
+        "LIBRARY CROSS MATCH": 4, "LIBRARY CROSS MIX": 2,
     }
     out: List[builder.BuilderPick] = []
     style_count: Dict[str, int] = {}
@@ -622,7 +667,7 @@ def _build_modelled(raw_props, match_contexts=None, match_date=None, max_builder
     for style in ("NATE FOUL DUEL", "NATE FOUL TACKLES", "NATE SHOT TRIPLET", "NATE FIXED 2X2",
                   "NATE SIZE FIVE", "NATE SIZE SIX", "NATE ALT-LINE 5L", "NATE ALT-TOGETHER 5L",
                   "NATE ALT-LINE 6L", "NATE ALT-TOGETHER 6L", "NATE ALT-LINE", "NATE ALT-TOGETHER", "TIPS BIBLE", "GODTIPSTER PROFILE",
-                  "NATE CATEGORY", "AYSTAR BOOKING", "AYSTAR MIX", "LIBRARY SAME GAME", "LIBRARY CROSS MATCH"):
+                  "NATE CATEGORY", "AYSTAR BOOKING", "AYSTAR MIX", "LIBRARY SAME GAME", "LIBRARY CROSS MATCH", "LIBRARY CROSS MIX"):
         for pick in unique:
             if pick.style != style:
                 continue
@@ -743,7 +788,7 @@ PUBLIC_STYLE = {
     "NATE SHOT TRIPLET": "Schuss-Trio", "NATE ALT-TOGETHER": "Alt-Line · Alle",
     "NATE ALT-LINE": "Alt-Line", "NATE FOUL DUEL": "Foul-Duell", "NATE CATEGORY": "Kategorie", "GODTIPSTER PROFILE": "Profil",
     "TIPS BIBLE": "Standard", "AYSTAR BOOKING": "Karten", "AYSTAR MIX": "Mix",
-    "LIBRARY SAME GAME": "Same Game", "LIBRARY CROSS MATCH": "Cross Match",
+    "LIBRARY SAME GAME": "Same Game", "LIBRARY CROSS MATCH": "Cross Match", "LIBRARY CROSS MIX": "Cross-Mix",
 }
 
 

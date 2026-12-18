@@ -274,3 +274,23 @@ def test_distinct_scorer_and_assist_exact_fixture():
     for changed in ({"fixture_id": "999"}, {"player_id": "11"}, {"quote_id": "q11"},
                     {"odds_observed": False}, {"fixture_id": ""}):
         assert not variants([a, dict(b, **changed)])
+
+
+def test_cross_mix_five_and_six_require_exact_mixed_legs():
+    pool = [dict(row("Player "+name, "1+ Shots", "shots", .5, 1.8, .71, f"Home{i} vs Away{i}"),
+                 fixture_id=str(i+1), player_id=str(10+i), quote_id=f"q{i}", odds_observed=True)
+            for i, name in enumerate(("Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot"))]
+    alternative = dict(pool[0], market="1+ Shots on Target", category="sot",
+                       odds=1.9, model_prob=.60, probability=.60, quote_id="alt")
+    def selected(rows):
+        return [p for p in builder.build_builder_picks(rows, match_date="2026-09-25", max_builders=30)
+                if p.style == "LIBRARY CROSS MIX"]
+    assert not selected(pool)
+    assert not selected(pool + [dict(alternative, odds_observed=False)])
+    picks = selected(pool + [alternative])
+    assert {len(p.legs) for p in picks} == {5, 6}
+    for p in picks:
+        assert len({x.fixture_id for x in p.legs}) == len(p.legs)
+        assert {x.category for x in p.legs} == {"shots", "sot"}
+        assert not getattr(p, "bookmaker_total_odds", None)
+    assert {len(p.legs) for p in selected(pool[:-1] + [alternative])} == {5}
