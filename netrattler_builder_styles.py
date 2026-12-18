@@ -367,6 +367,23 @@ def _library_same_game_mix(props: Sequence[builder.PropLeg], match_date: str) ->
         if attack and contact and team:
             configs.append(("ATTACK + CONTACT + TEAMLINE 3L", [attack[0], contact[0], team[0]], 0.30))
 
+        # Two different players and two observed prices, not the single
+        # "score OR assist" market. Fixture and player names alone aren't proof.
+        scorer_assist = next(
+            ([score, assist] for score in attack for assist in attack
+             if score.category == "score" and assist.category == "assist"
+             and score.line == assist.line == 0.5
+             and score.fixture_id and score.fixture_id == assist.fixture_id
+             and score.player_id and assist.player_id and score.player_id != assist.player_id
+             and builder.norm(score.player) != builder.norm(assist.player)
+             and score.quote_id and assist.quote_id and score.quote_id != assist.quote_id
+             and score.odds_observed is True and assist.odds_observed is True
+             and _valid_builder([score, assist], min_legs=2, max_legs=2)),
+            None,
+        )
+        if scorer_assist:
+            configs.append(("SCORER + ASSIST 2L", scorer_assist, 0.25))
+
         scorer = next((x for x in attack if x.category in {"score", "assist", "score_assist"}), None)
         cards = next((x for x in team if x.category in {"team_cards", "match_cards"}), None)
         second_attack = next((x for x in attack if scorer is None or x.key() != scorer.key()), None)

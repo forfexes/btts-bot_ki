@@ -266,3 +266,19 @@ def test_nate_foul_duel_mix_with_sot_and_tackles():
     assert duel
     cats = {l.category for l in duel[0].legs}
     assert "sot" in cats and "tackles" in cats
+
+
+def test_distinct_scorer_and_assist_exact_fixture():
+    a = dict(row("Kai Havertz", "Anytime Goalscorer", "score", .5, 2.1, .68),
+             fixture_id="731", player_id="11", quote_id="q11", odds_observed=True)
+    b = dict(row("Bukayo Saka", "To Give an Assist", "assist", .5, 2.2, .68),
+             fixture_id="731", player_id="12", quote_id="q12", odds_observed=True)
+    def variants(rows):
+        return [p for p in builder.build_builder_picks(rows, match_date="2026-09-25", max_builders=30)
+                if p.variant == "SCORER + ASSIST 2L"]
+    matched = variants([a, b])
+    assert len(matched) == 1
+    assert [x.category for x in matched[0].legs] == ["score", "assist"]
+    for changed in ({"fixture_id": "999"}, {"player_id": "11"}, {"quote_id": "q11"},
+                    {"odds_observed": False}, {"fixture_id": ""}):
+        assert not variants([a, dict(b, **changed)])
