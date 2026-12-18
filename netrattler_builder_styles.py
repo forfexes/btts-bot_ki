@@ -559,9 +559,9 @@ def _build_modelled(raw_props, match_contexts=None, match_date=None, max_builder
     premium: List[builder.BuilderPick] = []
     premium += _tips_bible(props, run_date)
     premium += _nate_category(props, run_date)
-    premium += _nate_foul_duel(props, run_date, match_contexts)
+    from netrattler_nate_patterns import selections
+    premium += selections(props, run_date, _modelled, _strength)
     premium += _godtipster_profiles(props, run_date)
-    premium += _nate_alt_lines(props, run_date)
     premium += _aystar_booking(props, run_date)
     premium += _aystar_mix(props, run_date)
     premium += _library_same_game_mix(props, run_date)
@@ -589,7 +589,8 @@ def _build_modelled(raw_props, match_contexts=None, match_date=None, max_builder
 
     limits = {
         "TIPS BIBLE": 4, "GODTIPSTER PROFILE": 4, "NATE CATEGORY": 4, "NATE FOUL DUEL": 3,
-        "NATE ALT-LINE": 4, "AYSTAR BOOKING": 3, "AYSTAR MIX": 2,
+        "NATE ALT-LINE": 4, "NATE ALT-TOGETHER": 2, "NATE FIXED 2X2": 3,
+        "NATE FOUL TACKLES": 3, "NATE SHOT TRIPLET": 3, "AYSTAR BOOKING": 3, "AYSTAR MIX": 2,
         "KEEPER SAVES": 2, "SAME PLAYER": 2, "PLAYER DUEL": 1,
         "CROSS MATCH PROP ACCA": 2,
         "LIBRARY SAME GAME": 4,
@@ -600,13 +601,17 @@ def _build_modelled(raw_props, match_contexts=None, match_date=None, max_builder
     match_count: Dict[str, int] = {}
     max_per_match = builder.as_int(os.getenv("NETRATTLER_MAX_BUILDERS_PER_MATCH", "8"), 8)
 
-    for style in ("TIPS BIBLE", "GODTIPSTER PROFILE", "NATE CATEGORY", "NATE FOUL DUEL", "NATE ALT-LINE", "AYSTAR BOOKING", "AYSTAR MIX", "LIBRARY SAME GAME", "LIBRARY CROSS MATCH"):
+    for style in ("NATE FOUL DUEL", "NATE FOUL TACKLES", "NATE SHOT TRIPLET", "NATE FIXED 2X2",
+                  "NATE ALT-LINE", "NATE ALT-TOGETHER", "TIPS BIBLE", "GODTIPSTER PROFILE",
+                  "NATE CATEGORY", "AYSTAR BOOKING", "AYSTAR MIX", "LIBRARY SAME GAME", "LIBRARY CROSS MATCH"):
         for pick in unique:
             if pick.style != style:
                 continue
+            key = pick.legs[0].match if len({x.match for x in pick.legs}) == 1 else "CROSS"
+            if key != "CROSS" and match_count.get(key,0)>=max_per_match:
+                continue
             out.append(pick)
             style_count[style] = 1
-            key = pick.legs[0].match if len({x.match for x in pick.legs}) == 1 else "CROSS"
             match_count[key] = match_count.get(key, 0) + 1
             break
         if len(out) >= max_count:
@@ -712,6 +717,8 @@ def ladder_tiers(pick, steps=3, floor=0.03):
 
 
 PUBLIC_STYLE = {
+    "NATE FIXED 2X2": "2×2", "NATE FOUL TACKLES": "Fouls + Tackles",
+    "NATE SHOT TRIPLET": "Schuss-Trio", "NATE ALT-TOGETHER": "Alt-Line · Alle",
     "NATE ALT-LINE": "Alt-Line", "NATE FOUL DUEL": "Foul-Duell", "NATE CATEGORY": "Kategorie", "GODTIPSTER PROFILE": "Profil",
     "TIPS BIBLE": "Standard", "AYSTAR BOOKING": "Karten", "AYSTAR MIX": "Mix",
     "LIBRARY SAME GAME": "Same Game", "LIBRARY CROSS MATCH": "Cross Match",
