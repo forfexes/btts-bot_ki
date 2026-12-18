@@ -14,7 +14,7 @@ def rows():
         for cat in categories:
             for line in (.5,1.5):
                 out.append(dict(player=player,team=team,match="Home vs Away",league="League",
-                    category=cat,market=f"{cat} Over {line}",line=line,odds=1.55,model_prob=.78,
+                    category=cat,market=f"{cat} Over {line}",line=line,odds=1.60,model_prob=.78,
                     source="pinnacle",fixture_id="X",home_id="H",away_id="A",player_id=player,
                     player_team_id=team,quote_id=f"{player}-{cat}-{line}",odds_observed=True,
                     quote_observed_at=DAY+"T12:00:00+00:00",kickoff=DAY+"T18:00:00+00:00"))
@@ -61,6 +61,31 @@ class NateExactTest(unittest.TestCase):
             if p["line"]==1:
                 p["market"]=p["category"]+" Over 1"
         self.assertFalse(any(p.style in {"NATE ALT-LINE","NATE ALT-TOGETHER"} for p in get(sample)))
+
+    def test_verified_5_6_nested_roster_and_distinct_threshold_variants(self):
+        sample=[p for p in rows() if p["category"]=="shots"]
+        for name,team in (("Dee","H"),("Ella","A"),("Fia","H")):
+            for item in (p for p in sample if p["player"]=="Ada"):
+                sample.append(dict(item,player=name,player_id=name,team=team,player_team_id=team,
+                                   quote_id=f"{name}-{item['line']}"))
+        picks={p.style:p for p in get(sample)}
+        five=picks["NATE SIZE FIVE"]
+        six=picks["NATE SIZE SIX"]
+        self.assertEqual(six.legs[:5],five.legs)
+        self.assertEqual(len({l.player_id for l in six.legs}),6)
+        for size,low in ((5,five),(6,six)):
+            one=picks[f"NATE ALT-LINE {size}L"]
+            all_raised=picks[f"NATE ALT-TOGETHER {size}L"]
+            for new,expected in ((one,1),(all_raised,size)):
+                self.assertEqual([(l.player_id,l.fixture_id,l.category) for l in low.legs],
+                                 [(l.player_id,l.fixture_id,l.category) for l in new.legs])
+                self.assertEqual(sum(b.line>a.line for a,b in zip(low.legs,new.legs)),expected)
+        example=next(x for x in sample if x["player"]=="Fia" and x["line"]==.5)
+        example.pop("quote_id")
+        for p in sample:
+            if p["player"]=="Fia":
+                p.pop("quote_id",None)
+        self.assertFalse(any(p.style.endswith("SIX") for p in get(sample)))
 
     def test_no_duel_across_different_verified_fixtures(self):
         sample=rows()
