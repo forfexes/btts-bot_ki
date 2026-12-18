@@ -256,7 +256,7 @@ def install() -> None:
         # Keep larger requested booking sizes visible even when the base pool
         # fills the run limit. These consume existing slots; no cap is raised.
         for size in (5, 6):
-            pick = next((x for x in extras if x.style == "CARD BUILDER" and x.leg_count == size), None)
+            pick = next((x for x in extras if x.style == "CARD BUILDER" and getattr(x, "leg_count", 0) == size), None)
             if pick is not None:
                 reserved.append(pick)
         reserved = reserved[:cap]
