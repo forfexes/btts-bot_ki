@@ -86,6 +86,36 @@ class FamilyLearningTests(unittest.TestCase):
         report = self.run_learning(*invalid)
         self.assertEqual((report["variants"], report["rejected"]), (0, 7))
 
+    def test_pattern_denominators_and_sizes_five_six(self):
+        def expanded(n, fixture="900", cross=None):
+            obj = row(fixture=fixture)
+            while len(obj["legs_payload"]) < n:
+                leg = copy.deepcopy(obj["legs_payload"][0])
+                leg["leg"]["player_id"] = str(30 + len(obj["legs_payload"]))
+                obj["legs_payload"].append(leg)
+            obj["leg_count"] = n
+            if cross:
+                last = obj["legs_payload"][-1]
+                last["result_fixture_id"] = last["leg"]["fixture_id"] = cross
+            return obj
+
+        same_fixture = expanded(5)
+        same_fixture["legs_payload"][0]["leg"]["player_id"] = "11"
+        report = self.run_learning(
+            expanded(5), same_fixture, expanded(5, "901"),
+            expanded(6, cross="902"), expanded(6, cross="903"),
+        )
+        sizes = report["by_leg_count"]
+        self.assertEqual(sizes["5"], {"variants": 3, "families": 3, "fixture_sets": 2,
+                                     "distinct_fixtures": 2, "fixture_sets_overlap": False})
+        self.assertEqual(sizes["6"], {"variants": 2, "families": 2, "fixture_sets": 2,
+                                     "distinct_fixtures": 3, "fixture_sets_overlap": True})
+        five = next(p for p in report["patterns"].values() if p["n"] == 3)
+        six = next(p for p in report["patterns"].values() if p["n"] == 2)
+        self.assertEqual((five["fixture_sets"], six["fixture_sets"]), (2, 2))
+        self.assertTrue(six["fixture_sets_overlap"])
+        self.assertEqual(self.run_learning()["by_leg_count"]["6"]["variants"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
