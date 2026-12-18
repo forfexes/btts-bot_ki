@@ -87,9 +87,11 @@ def selections(props, day, modelled, strength):
                 if p:
                     one=list(legs)
                     one[j]=p
-                    emit("NATE ALT-LINE",f"Eine Linie höher · Bein {j+1}",one)
+                    emit("NATE ALT-LINE" if len(legs)<5 else f"NATE ALT-LINE {len(legs)}L",
+                         f"Eine Linie höher · Bein {j+1}",one)
             if all(raises):
-                emit("NATE ALT-TOGETHER","Alle Linien höher",raises)
+                emit("NATE ALT-TOGETHER" if len(legs)<5 else f"NATE ALT-TOGETHER {len(legs)}L",
+                     "Alle Linien höher",raises)
 
         for categories in FAMILIES:
             left=[pid for (team,pid) in players if team==home and all(base(team,pid,c) for c in categories)]
@@ -114,6 +116,26 @@ def selections(props, day, modelled, strength):
             for chosen in sorted((x for x in candidates if all(x)),key=lambda ls:sum(map(strength,ls)),reverse=True):
                 if emit("NATE FOUL TACKLES","Fouls + Tackles · Gegenspieler",chosen):
                     break
+
+        # Separate a size extension from a threshold ladder. The 6L ticket
+        # is the exact 5L roster plus one verified selection; higher lines on
+        # either ticket keep their entire roster and category unchanged.
+        for category in ("shots","sot","fouls","fouls_won","tackles"):
+            pool=sorted([base(team,pid,category) for team,pid in players
+                         if base(team,pid,category)],key=strength,reverse=True)
+            distinct=[]
+            seen_players=set()
+            for p in pool:
+                if p.player_id not in seen_players:
+                    distinct.append(p)
+                    seen_players.add(p.player_id)
+            label={"shots":"Schüsse","sot":"Schüsse aufs Tor","fouls":"Fouls",
+                   "fouls_won":"Gefoult","tackles":"Tackles"}[category]
+            if len(distinct)>=5 and {p.player_team_id for p in distinct[:5]}=={home,away}:
+                if emit("NATE SIZE FIVE",f"5L · {label} · Spielerzahl",distinct[:5]):
+                    alternates(distinct[:5])
+                    if len(distinct)>=6 and emit("NATE SIZE SIX",f"6L · {label} · plus 1 Spieler",distinct[:6]):
+                        alternates(distinct[:6])
 
         for category,label in (("shots","Schuss-Trio"),("sot","SOT-Trio")):
             best=sorted([base(t,p,category) for t,p in players if base(t,p,category)],
