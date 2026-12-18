@@ -14,6 +14,7 @@ Bet-Builder quote. The message explicitly asks for the live builder price.
 from __future__ import annotations
 
 import math
+from datetime import datetime
 import re
 import os
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -512,9 +513,17 @@ def _library_cross_mix(props: Sequence[builder.PropLeg], match_date: str) -> Lis
     allowed = {"shots", "sot", "fouls", "fouls_won", "tackles", "tackles_committed",
                "tackles_received", "yellow_cards", "goalkeeper_saves", "score",
                "assist", "score_assist", "offsides"}
+    def observed_before_kickoff(leg):
+        try:
+            quote = datetime.fromisoformat(leg.quote_observed_at.replace("Z", "+00:00"))
+            kickoff = datetime.fromisoformat(leg.kickoff.replace("Z", "+00:00"))
+            return quote.utcoffset() is not None and kickoff.utcoffset() is not None and quote < kickoff
+        except (AttributeError, TypeError, ValueError):
+            return False
+
     ranked = sorted((x for x in props if x.category in allowed and _modelled(x)
                      and x.fixture_id and x.player_id and x.quote_id
-                     and x.odds_observed is True), key=_strength, reverse=True)
+                     and x.odds_observed is True and observed_before_kickoff(x)), key=_strength, reverse=True)
     def market_type(leg):
         return "tackles_committed" if leg.category == "tackles" else leg.category
 
@@ -523,11 +532,18 @@ def _library_cross_mix(props: Sequence[builder.PropLeg], match_date: str) -> Lis
         best.setdefault(leg.fixture_id, leg)
     out = []
     for size in (5, 6):
-        seed = list(best.values())[:size]
-        if len(seed) != size:
-            continue
-        options = [seed]
-        if len({market_type(x) for x in seed}) == 1:
+        if size == 6:
+            if not out:
+                break
+            seed = out[0].legs
+            used = {x.fixture_id for x in seed}
+            options = [seed + [x] for x in ranked if x.fixture_id not in used]
+        else:
+            seed = list(best.values())[:size]
+            if len(seed) != size:
+                break
+            options = [seed]
+        if size == 5 and len({market_type(x) for x in seed}) == 1:
             for alternative in ranked:
                 if market_type(alternative) != market_type(seed[0]):
                     i = next((i for i, x in enumerate(seed)
