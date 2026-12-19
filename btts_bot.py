@@ -7201,7 +7201,7 @@ def _is_combo_prop_leg(tip):
     return str((tip or {}).get("market", "") or "").lower() not in _COMBO_MAIN_MARKETS
 
 
-def generate_multi_combo_bets(all_tips, num_tips=3):
+def generate_multi_combo_bets(all_tips, num_tips=3, *, target_date=None):
     """Generate cross-match multi-combos from validated REAL-ODDS tips.
 
     Stability rules:
@@ -17325,7 +17325,7 @@ def get_overall_stats():
         return None
 
 
-def generate_multi_combo_bets(all_tips, num_tips=3):
+def generate_multi_combo_bets(all_tips, num_tips=3, *, target_date=None):
     """Generate cross-match multi-combos from validated REAL-ODDS tips.
 
     Stability rules:
@@ -28494,7 +28494,7 @@ def main():
             log(f"   🎰 Multi-Combo Tageslimit erreicht ({_combo_today}/{_combo_daily_max})")
             _combo_sizes = []
         for n in _combo_sizes:
-            combo = generate_multi_combo_bets(all_tips_flat, num_tips=n)
+            combo = generate_multi_combo_bets(all_tips_flat, num_tips=n, target_date=target_date)
             if combo:
                 from netrattler_combo_quote_guard import publishable_combo
                 if not publishable_combo(combo):
