@@ -524,7 +524,7 @@ def _install_multi_combo_guard(bot) -> None:
         ["1x2", "btts", "player_prop", "over25", "btts_ht", "corners", "combo", "scorer", "over15_ht"],
     ]
 
-    def generate_all_groups_combo(all_tips, num_tips=3):
+    def generate_all_groups_combo(all_tips, num_tips=3, *, target_date=None):
         try:
             n = max(3, min(12, int(num_tips)))
         except Exception:
@@ -541,7 +541,7 @@ def _install_multi_combo_guard(bot) -> None:
             from netrattler_apif_match_quotes import attach_receipt
             pool = [attach_receipt(row, now=clock) for row in pool]
             counted = len(pool)
-            pool = [row for row in pool if combo_leg_has_source_proof(row, now=clock)]
+            pool = [row for row in pool if combo_leg_has_source_proof(row, now=clock, target_date=target_date)]
             if len(pool) < counted:
                 bot.log(f"COMBO_SOURCE_PROOF: {counted-len(pool)} excluded before ranking; {len(pool)} with source proof")
 

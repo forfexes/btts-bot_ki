@@ -43,7 +43,9 @@ def test_missing_proof_cannot_displace_supported_exact_duplicate(select, monkeyp
     good = [_row(i, clock) for i in (1, 2, 3)]
     naked_pinnacle = dict(good[0], odds=3.10, probability=96, quote_observed=None)
     stale = _row(4, clock, probability=99, quote_observed_at=clock - timedelta(minutes=721))
-    result = select([naked_pinnacle, stale, *good])
+    wrong_day = dict(_row(9, clock), kickoff=clock + timedelta(days=1, minutes=10), probability=98)
+    fixture_day = good[0]["kickoff"].astimezone(ZoneInfo("Europe/Zurich")).date()
+    result = select([naked_pinnacle, stale, wrong_day, *good], target_date=fixture_day)
     assert result and publishable_combo(result)
     assert {(x["quote_id"], x["odds"]) for x in result["tips"]} == {
         ("Q1", 2.05), ("Q2", 2.05), ("Q3", 2.05)
@@ -92,3 +94,15 @@ def test_no_fallback_with_fewer_than_three_proven_rows(select):
               _row(3, clock, quote_id=None), _row(4, clock, price_estimated=True),
               _row(5, clock, bookmaker="ESPN"), _row(6, clock, kickoff=clock)]
     assert select(inputs) is None
+
+def test_wrong_swiss_fixture_day_filtered_before_combo_ranking(select, monkeypatch):
+    import netrattler_apif_match_quotes as quotes
+    monkeypatch.setattr(quotes, "attach_receipt", lambda row, **_: row)
+    # Keep all prices fresh, but choose the fixture day explicitly.
+    clock = datetime.now(timezone.utc)
+    future = clock + timedelta(days=1, minutes=10)
+    wrong = dict(_row(1, clock), kickoff=future, probability=98)
+    good = [_row(i, clock) for i in (2, 3, 4)]
+    target = good[0]["kickoff"].astimezone(ZoneInfo("Europe/Zurich")).date()
+    result = select([wrong, *good], target_date=target)
+    assert result and {tip["quote_id"] for tip in result["tips"]} == {"Q2", "Q3", "Q4"}

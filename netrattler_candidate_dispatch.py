@@ -309,7 +309,7 @@ RECEIPT_FIELDS=("fixture_id","home_id","away_id","player_id","player_team_id",
 def receipt_fields(row):
     return {k:row[k] for k in RECEIPT_FIELDS if k in row and row[k] is not None}
 
-def combo_leg_has_source_proof(tip, *, now=None):
+def combo_leg_has_source_proof(tip, *, now=None, target_date=None):
     """Cheap necessary proof before ranking: no images, release or network I/O."""
     from netrattler_builder_engine import is_bookmaker_source
     from netrattler_five_owner_dynamic_qa import _observed
@@ -327,6 +327,8 @@ def combo_leg_has_source_proof(tip, *, now=None):
             return False
         row["bookmaker"] = book
         row["kickoff"] = row.get("kickoff") or row.get("commence_time") or row.get("_kickoff")
+        if target_date is not None and _stamp(row["kickoff"]).astimezone(ZoneInfo("Europe/Zurich")).date().isoformat() != str(target_date)[:10]:
+            return False
         _observed(row, _stamp(now or datetime.now(timezone.utc)))
         return True
     except (TypeError, ValueError, KeyError, OverflowError):
