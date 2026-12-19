@@ -122,6 +122,10 @@ def render(family,record,*,now=None,settlement=None):
     from netrattler_five_owner_dynamic_qa import render_owner_reference_qa
     from netrattler_clean_card_renderer import render_qa_card,render_cross_mix_qa
     from netrattler_clean_master_builder import render_clean_master
+    if family == "goal" and record.get("goal_layout") == "floating-l15-v1":
+        from netrattler_goal_hunter_card import render_goal_hunter
+        validate_release_and_data(family,record,now=now,settlement=settlement)
+        return render_goal_hunter(record, now, settlement)
     if family == "fouls_cards" and record.get("booking_layout") == "floating-l15-v1":
         from netrattler_goal_hunter_card import render_goal_hunter
         validate_release_and_data(family,record,now=now,settlement=settlement)
@@ -135,8 +139,8 @@ def render(family,record,*,now=None,settlement=None):
         validate_release_and_data(family,record,now=now,settlement=settlement)
         return renderer(record,now,settlement)
     if family == "corner" and record.get("corner_layout"):
-        from netrattler_corner_owner_card import LAYOUT, render_owner_corner
-        if record["corner_layout"] == LAYOUT:
+        from netrattler_corner_owner_card import LAYOUT, LAYOUT_V1, render_owner_corner
+        if record["corner_layout"] in (LAYOUT, LAYOUT_V1):
             validate_release_and_data(family,record,now=now,settlement=settlement)
             return render_owner_corner(record,now,settlement)
     if family in FIVE:

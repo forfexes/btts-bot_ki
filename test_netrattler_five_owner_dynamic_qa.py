@@ -325,7 +325,7 @@ def test_owner_corner_production_send_renders_one_quote_and_retains_original_lay
                      confirm=lambda state: saved.append(state) or True) == 123
     assert saved[0]["original"]["corner_layout"] == owner.LAYOUT
     assert labels.count("1,81") == labels.count("QUOTE") == 1
-    assert {"Testliga", "5,8", "5,6", "5,5", "5,3", "OFFEN"} <= set(labels)
+    assert {"Testliga", "5,8  |  5,5", "5,6  |  5,3", "OFFEN"} <= set(labels)
     assert not any("Barcelona" in str(x) or "Chelsea" in str(x) or "GESAMTQUOTE" in str(x) for x in labels)
     with Image.open(BytesIO(sent[0])) as im:
         assert im.size == (1199, 1312)
@@ -337,3 +337,6 @@ def test_owner_corner_production_send_renders_one_quote_and_retains_original_lay
     assert prod.edit(transport, "offline", saved[0], dict(row, corner_layout=owner.LAYOUT), settlement)
     assert edited[0][:2] == ("123", 123) and edited[0][2] != sent[0]
     assert "11 Ecken · Gewonnen" in labels
+    legacy = prod.render("corner", dict(row, corner_layout=owner.LAYOUT_V1), now=NOW)
+    assert sent[0] != legacy
+    assert "Ø Ecken · L10" in labels
