@@ -106,3 +106,28 @@ def test_wrong_swiss_fixture_day_filtered_before_combo_ranking(select, monkeypat
     target = good[0]["kickoff"].astimezone(ZoneInfo("Europe/Zurich")).date()
     result = select([wrong, *good], target_date=target)
     assert result and {tip["quote_id"] for tip in result["tips"]} == {"Q2", "Q3", "Q4"}
+
+def test_anytime_supplement_retains_only_exact_observed_receipts(monkeypatch):
+    monkeypatch.setenv("NETRATTLER_ORIGINAL_ONLY", "1")
+    clock = datetime.now(timezone.utc)
+    valid = dict(_row(1, clock), player="Verified Player", player_id="P1",
+                 player_team_id="H1", team="Sandbox Home 1", category="score",
+                 market="Anytime Goalscorer", line=0.5, source="pinnacle")
+    alternatives = [
+        {"category": "first_scorer", "market": "First Goalscorer"},
+        {"category": "last_scorer", "market": "Last Goalscorer"},
+        {"market": "Anytime Goalscorer in First Half"},
+        {"market": "To Score 2+"}, {"line": 1.5}, {"direction": "under"},
+        {"quote_id": ""}, {"quote_observed": False}, {"price_estimated": True},
+        {"player_id": ""}, {"player_team_id": "unrelated"},
+        {"category": "shots", "market": "Shots Over 0.5"},
+    ]
+    bot = SimpleNamespace(_NTR_BUILDER_PROP_POOL=[valid] + [dict(valid, **x) for x in alternatives])
+    result = guard._player_prop_combo_candidates(bot)
+    assert len(result) == 1
+    selected = result[0]
+    assert selected["market"] == "scorer" and selected["team"] == valid["team"]
+    for field in dispatch.RECEIPT_FIELDS:
+        if field in valid:
+            assert selected[field] == valid[field]
+    assert dispatch.combo_leg_has_source_proof(selected, now=clock)

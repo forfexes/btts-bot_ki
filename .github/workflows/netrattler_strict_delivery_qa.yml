@@ -4,6 +4,8 @@ name: NETRATTLER Strict Card Delivery QA
     branches: [main]
     paths:
       - btts_bot.py
+      - netrattler_builder_guard.py
+      - test_netrattler_strict_combo_ranking.py
       - netrattler_*.py
       - test_netrattler_*.py
       - .github/workflows/netrattler_strict_delivery_qa.yml
@@ -11,6 +13,8 @@ name: NETRATTLER Strict Card Delivery QA
     branches: [qa/strict-card-delivery-no-text-bypass]
     paths:
       - btts_bot.py
+      - netrattler_builder_guard.py
+      - test_netrattler_strict_combo_ranking.py
       - netrattler_strict_delivery.py
       - netrattler_clean_master_builder.py
       - test_netrattler_clean_master_builder.py

@@ -457,6 +457,9 @@ def _combo_quality(row: Dict[str, Any], num_tips: int = 3) -> float:
 def _player_prop_combo_candidates(bot) -> List[Dict[str, Any]]:
     """Expose only independently modelled REAL-ODDS player props to cross-match combos."""
     out: List[Dict[str, Any]] = []
+    strict = os.getenv("NETRATTLER_ORIGINAL_ONLY", "0") == "1"
+    if strict:
+        from netrattler_candidate_dispatch import combo_leg_has_source_proof, receipt_fields
     min_prob = _as_float(os.getenv("NETRATTLER_PLAYER_PROP_MIN_PROB", "0.55"), 0.55)
     if min_prob > 1:
         min_prob /= 100.0
@@ -490,15 +493,36 @@ def _player_prop_combo_candidates(bot) -> List[Dict[str, Any]]:
         if not player or _is_generic_player_label(player):
             continue
         category = str(safe.get("category") or "player_prop").lower()
-        market = "scorer" if category in {"score", "first_scorer", "last_scorer"} else "player_prop"
+        if category in {"first_scorer", "last_scorer"}:
+            continue
+        evidence = {}
+        if strict:
+            # The original Combo renderer presents scorer legs as Anytime.
+            # Check the incoming market before binary normalization rewrites it.
+            original_market = " ".join(str(raw.get("market") or "").lower().split())
+            sides = {str(raw.get(key) or "").strip().lower() for key in ("side", "direction")}
+            team_id = str(raw.get("player_team_id") or "").strip()
+            if (category != "score" or original_market not in {
+                    "anytime goalscorer", "anytime goal scorer", "to score", "player to score"}
+                    or _as_float(raw.get("line"), -1.0) != 0.5
+                    or not sides <= {"", "yes", "over"}
+                    or not str(raw.get("player_id") or "").strip()
+                    or not team_id or team_id not in {
+                        str(raw.get("home_id") or "").strip(), str(raw.get("away_id") or "").strip()}
+                    or not combo_leg_has_source_proof(raw)):
+                continue
+            evidence = receipt_fields(raw)
+        market = "scorer" if category == "score" else "player_prop"
         selection = f"{player} — {market_label}"
         out.append({
+            **evidence,
             "match": safe.get("match", ""),
             "league": safe.get("league", ""),
             "market": market,
             "tip": selection,
             "selection": selection,
             "player": player,
+            "team": safe.get("team", ""),
             "category": category,
             "line": safe.get("line"),
             "odds": q,
