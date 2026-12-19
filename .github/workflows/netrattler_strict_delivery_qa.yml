@@ -137,7 +137,7 @@ jobs:
           NETRATTLER_ORIGINAL_ONLY: '1'
           NETRATTLER_BLOCK_OVERPAINTED_MASTERS: '1'
           NETRATTLER_FULL_TRANSPORT_QA: output/full-transport-qa
-        run: python -m pytest -q test_netrattler_full_transport_qa.py
+        run: python -m pytest -q test_netrattler_full_transport_qa.py test_netrattler_strict_combo_ranking.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
