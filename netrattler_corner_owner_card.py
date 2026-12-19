@@ -72,7 +72,7 @@ def _render_owner_corner_v1(row, now, settlement=None):
     text(fmt(price, 2), (1047, 883), 200, 42, GOLD)
 
     probability = pct(row.get("probability"))
-    stake = first(row, "stake", "stake_units", "units")
+    stake = first(row, "stake", "stake_units")
     for x, label, value in (
         (306, "MODELLWAHRSCHEINLICHKEIT", None if probability is None else fmt(probability) + " %"),
         (893, "EINSATZ", None if stake is None else fmt(stake, 2) + " u"),
