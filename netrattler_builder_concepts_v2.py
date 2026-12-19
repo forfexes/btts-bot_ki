@@ -138,14 +138,27 @@ def _shot_bomb(rows: Sequence[builder.PropLeg], match_date: str) -> List[builder
 
 def _cards(rows: Sequence[builder.PropLeg], match_date: str) -> List[builder.BuilderPick]:
     """Real-price same-game booked-player builders, never synthetic SGP odds."""
-    cards = _distinct([x for x in rows if x.category == "yellow_cards" and x.line == 0.5 and _modelled(x)], 4)
+    groups: Dict[Tuple[str, str, str, str], Dict[str, builder.PropLeg]] = {}
+    for leg in sorted(rows, key=_rank, reverse=True):
+        identity = builder.booking_leg_identity(leg)
+        if identity and _modelled(leg):
+            fixture, player_id = identity
+            groups.setdefault(fixture, {}).setdefault(player_id, leg)
+
     out = []
-    for size in (2, 3, 4):
-        if len(cards) < size:
-            continue
-        pick = builder._make_builder("CARD BUILDER", f"BOOKED {size}L", cards[:size], match_date, 0.10)
-        if pick:
-            out.append(pick)
+    for players in groups.values():
+        # Production rejects repeated provider receipts for a fixture.
+        unique_receipts = {}
+        for leg in players.values():
+            unique_receipts.setdefault(str(leg.quote_id).strip(), leg)
+        cards = _distinct(list(unique_receipts.values()), max(builder.BOOKING_BUILDER_SIZES))
+        for size in builder.BOOKING_BUILDER_SIZES:
+            if len(cards) < size:
+                continue
+            # Slice a single ranked core; do not re-select players or quotes per size.
+            pick = builder._make_builder("CARD BUILDER", f"BOOKED {size}L", cards[:size], match_date, 0.10)
+            if pick:
+                out.append(pick)
     return out
 
 
@@ -238,6 +251,12 @@ def install() -> None:
         reserved: List[builder.BuilderPick] = []
         for style in EXTRA_STYLES:
             pick = next((x for x in extras if x.style == style), None)
+            if pick is not None:
+                reserved.append(pick)
+        # Keep larger requested booking sizes visible even when the base pool
+        # fills the run limit. These consume existing slots; no cap is raised.
+        for size in (5, 6):
+            pick = next((x for x in extras if x.style == "CARD BUILDER" and getattr(x, "leg_count", 0) == size), None)
             if pick is not None:
                 reserved.append(pick)
         reserved = reserved[:cap]

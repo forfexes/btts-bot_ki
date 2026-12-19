@@ -1728,6 +1728,9 @@ def build_builder_picks(
 ) -> List[BuilderPick]:
     props = deduplicate_props(raw_props)
     FUNNEL.clear()
+    if _LEG_FILTER is not None:
+        # props ist bereits gefiltert; clear() darf den Zaehler der Karten-Pruefung nicht verlieren.
+        FUNNEL['after_card_gate'] = len(props)
     FUNNEL['props_in'] = len(props)
     FUNNEL['cats_in'] = _cat_counts(props)
     run_date = match_date or date.today().isoformat()
@@ -1935,7 +1938,7 @@ def builder_pick_exists(pick: BuilderPick, supabase_url: str, supabase_key: str)
             f"{base}/rest/v1/netrattler_builder_picks",
             headers=_supabase_headers(supabase_key, "return=representation"),
             params={"match_date": f"eq.{pick.match_date}", "telegram_sent": "eq.true",
-                    "select": "legs", "limit": "500"},
+                    "select": "style,variant,legs", "limit": "500"},
             timeout=8,
         )
         if not same_day.ok:
@@ -1943,7 +1946,7 @@ def builder_pick_exists(pick: BuilderPick, supabase_url: str, supabase_key: str)
         mine = legset_from_legs([{"player": x.player, "match": x.match, "category": x.category, "line": x.line}
                                  for x in pick.legs])
         rows = same_day.json()
-        if any(legsets_overlap(legset_from_legs(r.get("legs")), mine) for r in rows):
+        if any(_booking_aware_overlap(legset_from_legs(r.get("legs")), mine, r, pick) for r in rows):
             return True
         # Tages-Deckel pro Spiel (ueber alle Laeufe): Same-Game-Builder aus demselben Spiel sind stark korreliert
         matches = {x.match for x in pick.legs}
@@ -1966,6 +1969,76 @@ def builder_pick_exists(pick: BuilderPick, supabase_url: str, supabase_key: str)
         return False
     except Exception:
         return None
+
+
+def is_booking_one_plus(leg: Any) -> bool:
+    """Accept the native half-line or an explicit observed binary booking market.
+
+    Keep the provider's line and quote receipt unchanged. A generic total, or an
+    integer price point without a positive booking market label, is not proof
+    of equivalence with Over 0.5.
+    """
+    def field(name, default=None):
+        return leg.get(name, default) if isinstance(leg, dict) else getattr(leg, name, default)
+    if field("category") != "yellow_cards":
+        return False
+    try:
+        line = float(field("line"))
+    except (TypeError, ValueError):
+        return False
+    if line == 0.5:
+        return True
+    return bool(line == 1.0 and field("odds_observed") is True
+                and field("quote_id") and field("quote_observed_at")
+                and norm(field("market")) in {"player to be booked", "to be booked"})
+
+
+def booking_leg_identity(leg: Any) -> Optional[Tuple[Tuple[str, str, str, str], str]]:
+    """Return fixture and player identity only for verified single bookings."""
+    def field(name, default=None):
+        return leg.get(name, default) if isinstance(leg, dict) else getattr(leg, name, default)
+
+    fixture = str(field("fixture_id") or "").strip()
+    home = str(field("home_id") or "").strip()
+    away = str(field("away_id") or "").strip()
+    player = str(field("player_id") or "").strip()
+    match = norm(field("match"))
+    if not (fixture and home and away and home != away and player and match
+            and field("odds_observed") is True and field("quote_id") and field("quote_observed_at")
+            and is_booking_one_plus(leg)):
+        return None
+    return (fixture, home, away, match), player
+
+
+BOOKING_BUILDER_SIZES = (2, 3, 4, 5, 6)
+
+
+def _booking_size_family(pick: Any) -> Optional[Tuple[str, str, str, str]]:
+    """Allow a size variant only within the explicit, identified CARD BUILDER path."""
+    if isinstance(pick, dict):
+        style, variant, legs = pick.get("style"), pick.get("variant"), pick.get("legs")
+    else:
+        style, variant, legs = pick.style, pick.variant, pick.legs
+    if style != "CARD BUILDER" or not isinstance(legs, (tuple, list)):
+        return None
+    size = len(legs)
+    if size not in BOOKING_BUILDER_SIZES or variant != f"BOOKED {size}L":
+        return None
+    identities = [booking_leg_identity(leg) for leg in legs]
+    if any(identity is None for identity in identities):
+        return None
+    fixtures = {identity[0] for identity in identities}
+    players = {identity[1] for identity in identities}
+    return next(iter(fixtures)) if len(fixtures) == 1 and len(players) == size else None
+
+
+def _booking_aware_overlap(a: frozenset, b: frozenset, left: Any, right: Any) -> bool:
+    family = _booking_size_family(left)
+    if family is not None and family == _booking_size_family(right):
+        # One pick per size for the verified booking family. Preserve the
+        # default overlap rule for other styles and unreliable identity.
+        return len(a) == len(b) or a == b
+    return legsets_overlap(a, b)
 
 
 def legsets_overlap(a: frozenset, b: frozenset, threshold: float = None) -> bool:
@@ -2128,6 +2201,9 @@ def run_builder_engine(
     if logger:
         _strict = str(os.getenv("NETRATTLER_BUILDER_STRICT_EDGE", "false")).lower() in {"1", "true", "yes", "on"}
         logger(f"MASTER BUILDER mode={'STRICT_EDGE' if _strict else 'COMPAT_REAL_ODDS'}")
+        if leg_filter is not None:
+            # Beine, die die Karten-Pruefung (Anbieter-Quittung, Anstoss, Foto, L15) bestehen.
+            logger(f"MASTER BUILDER card-gate passed={int(FUNNEL.get('after_card_gate', 0))}")
         category_counts: Dict[str, int] = {}
         match_counts: Dict[str, int] = {}
         for leg in normalized:
@@ -2149,11 +2225,24 @@ def run_builder_engine(
         )
 
     sent = 0
-    _sent_legsets: List[frozenset] = []
+    _sent_legsets: List[Tuple[frozenset, BuilderPick]] = []
     def _form(pk):
         v = [float(getattr(x, "hit_rate", 0) or 0) for x in pk.legs]
         return sum(v) / len(v) if v else 0.0
-    picks = sorted(picks, key=_form, reverse=True)  # beste Form zuerst -> pro Spiel gewinnt der staerkste Builder
+    # On identical form, prefer the named booking family to a generic duplicate.
+    picks = sorted(picks, key=lambda p: (_form(p), _booking_size_family(p) is not None), reverse=True)
+    # A fixture may send only four tickets. Rank new large booking variants
+    # before smaller siblings in the same family, without moving the slots
+    # of other fixtures or styles in the existing delivery order.
+    booking_slots = {}
+    for index, pick in enumerate(picks):
+        family = _booking_size_family(pick)
+        if family is not None:
+            booking_slots.setdefault(family, []).append(index)
+    for indices in booking_slots.values():
+        ranked = sorted((picks[i] for i in indices), key=lambda p: p.leg_count >= 5, reverse=True)
+        for index, pick in zip(indices, ranked):
+            picks[index] = pick
     for pick in picks:
         try:
             import netrattler_builder_limit as _bl
@@ -2165,7 +2254,7 @@ def run_builder_engine(
             pass
         _mine = legset_from_legs([{"player": x.player, "match": x.match, "category": x.category, "line": x.line}
                                   for x in pick.legs])
-        if any(legsets_overlap(_mine, _prev) for _prev in _sent_legsets):
+        if any(_booking_aware_overlap(_mine, _prev, pick, other) for _prev, other in _sent_legsets):
             if logger:
                 logger(f"MASTER BUILDER near-duplicate skipped: {pick.style} {pick.variant}")
             continue
@@ -2216,7 +2305,7 @@ def run_builder_engine(
                 telegram_chat_id=telegram_chat_id, message_text=message_text,
             )
             sent += 1
-            _sent_legsets.append(_mine)
+            _sent_legsets.append((_mine, pick))
             if logger:
                 logger(
                     f"MASTER BUILDER {pick.style} {pick.variant}: "

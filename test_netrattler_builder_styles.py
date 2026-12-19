@@ -75,10 +75,7 @@ def test_aystar_and_alt_lines():
     ]
     picks = builder.build_builder_picks(alts, match_date="2026-09-25", max_builders=20)
     nate = [p for p in picks if p.style == "NATE ALT-LINE"]
-    assert len(nate) >= 2
-    for pick in nate:
-        px = [x for x in pick.legs if x.player == "Player X"]
-        assert len(px) == 1
+    assert not nate  # no provider-backed original receipt in this legacy fixture
 
 
 def test_library_same_game_mix_with_real_teamline():
@@ -233,10 +230,7 @@ def test_nate_foul_duel_favorite_won_vs_underdog_committed():
     ]
     ctx = [{"match": m, "home_odds": 1.40, "away_odds": 7.0}]
     picks = styles.build_builder_picks(rows, ctx, "2026-11-21")
-    duel = [p for p in picks if p.source_style == "NATE FOUL DUEL"] if hasattr(picks[0], "source_style") else [p for p in picks if getattr(p, "style", "") == "NATE FOUL DUEL"]
-    assert duel, [getattr(p, "style", None) for p in picks]
-    teams = {l.team for l in duel[0].legs}
-    assert teams == {"Arsenal", "Sunderland"}
+    assert not any(p.style == 'NATE FOUL DUEL' for p in picks)
 
 
 def test_nate_foul_duel_two_strong_teams():
@@ -248,7 +242,7 @@ def test_nate_foul_duel_two_strong_teams():
     ctx = [{"match": m, "home_odds": 2.0, "away_odds": 2.2}]
     picks = styles.build_builder_picks(rows, ctx, "2026-11-21")
     duel = [p for p in picks if getattr(p, "style", "") == "NATE FOUL DUEL"]
-    assert duel and {l.team for l in duel[0].legs} == {"Bayern", "Dortmund"}
+    assert not duel  # a shared rank does not prove both players have FC + FW
 
 
 def test_nate_foul_duel_mix_with_sot_and_tackles():
@@ -263,6 +257,54 @@ def test_nate_foul_duel_mix_with_sot_and_tackles():
     ]
     ctx = [{"match": m, "home_odds": 1.40, "away_odds": 7.0}]
     duel = [p for p in styles.build_builder_picks(rows, ctx, "2026-11-21") if getattr(p, "style", "") == "NATE FOUL DUEL"]
-    assert duel
-    cats = {l.category for l in duel[0].legs}
-    assert "sot" in cats and "tackles" in cats
+    assert not duel  # unrelated shots/tackles are not exact foul-duel legs
+
+
+def test_distinct_scorer_and_assist_exact_fixture():
+    a = dict(row("Kai Havertz", "Anytime Goalscorer", "score", .5, 2.1, .68),
+             fixture_id="731", player_id="11", quote_id="q11", odds_observed=True)
+    b = dict(row("Bukayo Saka", "To Give an Assist", "assist", .5, 2.2, .68),
+             fixture_id="731", player_id="12", quote_id="q12", odds_observed=True)
+    def variants(rows):
+        return [p for p in builder.build_builder_picks(rows, match_date="2026-09-25", max_builders=30)
+                if p.variant == "SCORER + ASSIST 2L"]
+    matched = variants([a, b])
+    assert len(matched) == 1
+    assert [x.category for x in matched[0].legs] == ["score", "assist"]
+    for changed in ({"fixture_id": "999"}, {"player_id": "11"}, {"quote_id": "q11"},
+                    {"odds_observed": False}, {"fixture_id": ""}):
+        assert not variants([a, dict(b, **changed)])
+
+
+def test_cross_mix_five_and_six_require_exact_mixed_legs():
+    pool = [dict(row("Player "+name, "1+ Shots", "shots", .5, 1.8, .71, f"Home{i} vs Away{i}"),
+                 fixture_id=str(i+1), player_id=str(10+i), quote_id=f"q{i}", odds_observed=True,
+                 quote_observed_at="2026-09-25T10:00:00Z", kickoff="2026-09-25T20:00:00Z")
+            for i, name in enumerate(("Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot"))]
+    alternative = dict(pool[0], market="1+ Shots on Target", category="sot",
+                       odds=1.9, model_prob=.60, probability=.60, quote_id="alt")
+    def selected(rows):
+        return [p for p in builder.build_builder_picks(rows, match_date="2026-09-25", max_builders=30)
+                if p.style == "LIBRARY CROSS MIX"]
+    assert not selected(pool)
+    assert not selected(pool + [dict(alternative, odds_observed=False)])
+    assert not selected(pool + [dict(alternative, quote_observed_at="")])
+    assert not selected(pool + [dict(alternative, quote_observed_at=alternative["kickoff"])])
+    picks = selected(pool + [alternative])
+    assert {len(p.legs) for p in picks} == {5, 6}
+    by_size = {len(p.legs): {x.quote_id for x in p.legs} for p in picks}
+    assert by_size[5] < by_size[6]
+    for p in picks:
+        assert len({x.fixture_id for x in p.legs}) == len(p.legs)
+        assert {x.category for x in p.legs} == {"shots", "sot"}
+        assert not getattr(p, "bookmaker_total_odds", None)
+    assert {len(p.legs) for p in selected(pool[:-1] + [alternative])} == {5}
+    from unittest.mock import patch
+    real_make = builder._make_builder
+    def reject_five(style, variant, legs, match_date, stake):
+        if style == "LIBRARY CROSS MIX":
+            assert len(legs) == 5  # six must not reach the model cap check
+            return None
+        return real_make(style, variant, legs, match_date, stake)
+    with patch.object(builder, "_make_builder", side_effect=reject_five):
+        assert not selected(pool + [alternative])

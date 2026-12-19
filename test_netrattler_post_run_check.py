@@ -222,6 +222,19 @@ class PostRunTests(unittest.TestCase):
         self.assertFalse(ok)
 
 
+class CardGateDataGapTests(unittest.TestCase):
+    LOG = ("MASTER BUILDER card-gate passed={passed}\n"
+           "MASTER BUILDER normalized=30 · matches=2 · same-match≥2=2 · generated=0\n"
+           "Builder Engine: 0 Builder aus 222 Props gesendet\n"
+           "Coverage: builder=no_candidates\n")
+
+    def test_no_leg_passes_card_gate_is_data_gap(self):
+        self.assertEqual(coverage_warnings(self.LOG.format(passed=0)), [])
+
+    def test_enough_legs_but_nothing_generated_still_warns(self):
+        self.assertIn('Builder Engine sent zero builders', coverage_warnings(self.LOG.format(passed=12)))
+
+
 if __name__ == "__main__":
     unittest.main()
 

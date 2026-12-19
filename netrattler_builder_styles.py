@@ -14,6 +14,7 @@ Bet-Builder quote. The message explicitly asks for the live builder price.
 from __future__ import annotations
 
 import math
+from datetime import datetime
 import re
 import os
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -367,6 +368,23 @@ def _library_same_game_mix(props: Sequence[builder.PropLeg], match_date: str) ->
         if attack and contact and team:
             configs.append(("ATTACK + CONTACT + TEAMLINE 3L", [attack[0], contact[0], team[0]], 0.30))
 
+        # Two different players and two observed prices, not the single
+        # "score OR assist" market. Fixture and player names alone aren't proof.
+        scorer_assist = next(
+            ([score, assist] for score in attack for assist in attack
+             if score.category == "score" and assist.category == "assist"
+             and score.line == assist.line == 0.5
+             and score.fixture_id and score.fixture_id == assist.fixture_id
+             and score.player_id and assist.player_id and score.player_id != assist.player_id
+             and builder.norm(score.player) != builder.norm(assist.player)
+             and score.quote_id and assist.quote_id and score.quote_id != assist.quote_id
+             and score.odds_observed is True and assist.odds_observed is True
+             and _valid_builder([score, assist], min_legs=2, max_legs=2)),
+            None,
+        )
+        if scorer_assist:
+            configs.append(("SCORER + ASSIST 2L", scorer_assist, 0.25))
+
         scorer = next((x for x in attack if x.category in {"score", "assist", "score_assist"}), None)
         cards = next((x for x in team if x.category in {"team_cards", "match_cards"}), None)
         second_attack = next((x for x in attack if scorer is None or x.key() != scorer.key()), None)
@@ -490,6 +508,62 @@ def _library_cross_match(props: Sequence[builder.PropLeg], match_date: str) -> L
     return out
 
 
+def _library_cross_mix(props: Sequence[builder.PropLeg], match_date: str) -> List[builder.BuilderPick]:
+    """Five/six independently modelled markets, one exact quote per fixture."""
+    allowed = {"shots", "sot", "fouls", "fouls_won", "tackles", "tackles_committed",
+               "tackles_received", "yellow_cards", "goalkeeper_saves", "score",
+               "assist", "score_assist", "offsides"}
+    def observed_before_kickoff(leg):
+        try:
+            quote = datetime.fromisoformat(leg.quote_observed_at.replace("Z", "+00:00"))
+            kickoff = datetime.fromisoformat(leg.kickoff.replace("Z", "+00:00"))
+            return quote.utcoffset() is not None and kickoff.utcoffset() is not None and quote < kickoff
+        except (AttributeError, TypeError, ValueError):
+            return False
+
+    ranked = sorted((x for x in props if x.category in allowed and _modelled(x)
+                     and x.fixture_id and x.player_id and x.quote_id
+                     and x.odds_observed is True and observed_before_kickoff(x)), key=_strength, reverse=True)
+    def market_type(leg):
+        return "tackles_committed" if leg.category == "tackles" else leg.category
+
+    best = {}
+    for leg in ranked:
+        best.setdefault(leg.fixture_id, leg)
+    out = []
+    for size in (5, 6):
+        if size == 6:
+            if not out:
+                break
+            seed = out[0].legs
+            used = {x.fixture_id for x in seed}
+            options = [seed + [x] for x in ranked if x.fixture_id not in used]
+        else:
+            seed = list(best.values())[:size]
+            if len(seed) != size:
+                break
+            options = [seed]
+        if size == 5 and len({market_type(x) for x in seed}) == 1:
+            for alternative in ranked:
+                if market_type(alternative) != market_type(seed[0]):
+                    i = next((i for i, x in enumerate(seed)
+                              if x.fixture_id == alternative.fixture_id), size - 1)
+                    options.append(seed[:i] + [alternative] + seed[i + 1:])
+        for legs in options:
+            if (len({market_type(x) for x in legs}) < 2
+                    or len({x.fixture_id for x in legs}) != size
+                    or len({builder.norm(x.match) for x in legs}) != size
+                    or len({x.quote_id for x in legs}) != size
+                    or not _valid_builder(legs, min_legs=size, max_legs=size)):
+                continue
+            pick = builder._make_builder("LIBRARY CROSS MIX", f"CROSS MIX {size}L",
+                                         legs, match_date, 0.10)
+            if pick and pick.total_odds <= 120.0:
+                out.append(pick)
+                break
+    return out
+
+
 def _pick_rank(pick: builder.BuilderPick) -> Tuple[float, float, float, float]:
     avg_q = sum(x.quality for x in pick.legs) / len(pick.legs)
     avg_p = sum(x.probability for x in pick.legs) / len(pick.legs)
@@ -559,13 +633,17 @@ def _build_modelled(raw_props, match_contexts=None, match_date=None, max_builder
     premium: List[builder.BuilderPick] = []
     premium += _tips_bible(props, run_date)
     premium += _nate_category(props, run_date)
-    premium += _nate_foul_duel(props, run_date, match_contexts)
+    from netrattler_nate_patterns import selections
+    premium += selections(props, run_date, _modelled, _strength)
     premium += _godtipster_profiles(props, run_date)
-    premium += _nate_alt_lines(props, run_date)
     premium += _aystar_booking(props, run_date)
     premium += _aystar_mix(props, run_date)
     premium += _library_same_game_mix(props, run_date)
-    premium += _library_cross_match(props, run_date)
+    cross_mix = _library_cross_mix(props, run_date)
+    mixed_legsets = {frozenset(leg.key() for leg in pick.legs) for pick in cross_mix}
+    premium += [pick for pick in _library_cross_match(props, run_date)
+                if frozenset(leg.key() for leg in pick.legs) not in mixed_legsets]
+    premium += cross_mix
 
     legacy = _ORIG_BUILD(raw_props, match_contexts, run_date, max_builders=max(30, max_count * 2))
     fallback_styles = {"KEEPER SAVES", "SAME PLAYER", "PLAYER DUEL", "CROSS MATCH PROP ACCA"}
@@ -589,24 +667,31 @@ def _build_modelled(raw_props, match_contexts=None, match_date=None, max_builder
 
     limits = {
         "TIPS BIBLE": 4, "GODTIPSTER PROFILE": 4, "NATE CATEGORY": 4, "NATE FOUL DUEL": 3,
-        "NATE ALT-LINE": 4, "AYSTAR BOOKING": 3, "AYSTAR MIX": 2,
+        "NATE ALT-LINE": 4, "NATE ALT-TOGETHER": 2, "NATE FIXED 2X2": 3,
+        "NATE ALT-LINE 5L": 1, "NATE ALT-LINE 6L": 1, "NATE ALT-TOGETHER 5L": 1, "NATE ALT-TOGETHER 6L": 1,
+        "NATE FOUL TACKLES": 3, "NATE SHOT TRIPLET": 3, "NATE SIZE FIVE": 2, "NATE SIZE SIX": 2, "AYSTAR BOOKING": 3, "AYSTAR MIX": 2,
         "KEEPER SAVES": 2, "SAME PLAYER": 2, "PLAYER DUEL": 1,
         "CROSS MATCH PROP ACCA": 2,
         "LIBRARY SAME GAME": 4,
-        "LIBRARY CROSS MATCH": 4,
+        "LIBRARY CROSS MATCH": 4, "LIBRARY CROSS MIX": 2,
     }
     out: List[builder.BuilderPick] = []
     style_count: Dict[str, int] = {}
     match_count: Dict[str, int] = {}
     max_per_match = builder.as_int(os.getenv("NETRATTLER_MAX_BUILDERS_PER_MATCH", "8"), 8)
 
-    for style in ("TIPS BIBLE", "GODTIPSTER PROFILE", "NATE CATEGORY", "NATE FOUL DUEL", "NATE ALT-LINE", "AYSTAR BOOKING", "AYSTAR MIX", "LIBRARY SAME GAME", "LIBRARY CROSS MATCH"):
+    for style in ("NATE FOUL DUEL", "NATE FOUL TACKLES", "NATE SHOT TRIPLET", "NATE FIXED 2X2",
+                  "NATE SIZE FIVE", "NATE SIZE SIX", "NATE ALT-LINE 5L", "NATE ALT-TOGETHER 5L",
+                  "NATE ALT-LINE 6L", "NATE ALT-TOGETHER 6L", "NATE ALT-LINE", "NATE ALT-TOGETHER", "TIPS BIBLE", "GODTIPSTER PROFILE",
+                  "NATE CATEGORY", "AYSTAR BOOKING", "AYSTAR MIX", "LIBRARY SAME GAME", "LIBRARY CROSS MATCH", "LIBRARY CROSS MIX"):
         for pick in unique:
             if pick.style != style:
                 continue
+            key = pick.legs[0].match if len({x.match for x in pick.legs}) == 1 else "CROSS"
+            if key != "CROSS" and match_count.get(key,0)>=max_per_match:
+                continue
             out.append(pick)
             style_count[style] = 1
-            key = pick.legs[0].match if len({x.match for x in pick.legs}) == 1 else "CROSS"
             match_count[key] = match_count.get(key, 0) + 1
             break
         if len(out) >= max_count:
@@ -712,9 +797,14 @@ def ladder_tiers(pick, steps=3, floor=0.03):
 
 
 PUBLIC_STYLE = {
+    "NATE FIXED 2X2": "2×2", "NATE FOUL TACKLES": "Fouls + Tackles",
+    "NATE ALT-LINE 5L": "Alt-Line · 5 Beine", "NATE ALT-LINE 6L": "Alt-Line · 6 Beine",
+    "NATE ALT-TOGETHER 5L": "Alt-Line · Alle 5", "NATE ALT-TOGETHER 6L": "Alt-Line · Alle 6",
+    "NATE SIZE FIVE": "5er-Erweiterung", "NATE SIZE SIX": "6er-Erweiterung",
+    "NATE SHOT TRIPLET": "Schuss-Trio", "NATE ALT-TOGETHER": "Alt-Line · Alle",
     "NATE ALT-LINE": "Alt-Line", "NATE FOUL DUEL": "Foul-Duell", "NATE CATEGORY": "Kategorie", "GODTIPSTER PROFILE": "Profil",
     "TIPS BIBLE": "Standard", "AYSTAR BOOKING": "Karten", "AYSTAR MIX": "Mix",
-    "LIBRARY SAME GAME": "Same Game", "LIBRARY CROSS MATCH": "Cross Match",
+    "LIBRARY SAME GAME": "Same Game", "LIBRARY CROSS MATCH": "Cross Match", "LIBRARY CROSS MIX": "Cross-Mix",
 }
 
 

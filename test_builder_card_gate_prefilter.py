@@ -100,3 +100,18 @@ def test_missing_provider_receipt_is_rejected_first(monkeypatch):
     assert gate.builder_leg_filter("2026-12-14", stats)(Leg(quote_id="")) is False
     assert gate.builder_leg_filter("2026-12-14", stats)(Leg(odds_observed=None)) is False
     assert stats == {"missing_provider_receipt": 2} and calls == []
+
+
+def test_funnel_keeps_card_gate_count_after_clear():
+    engine = _fresh_engine()
+    engine.run_builder_engine([], lambda *_: None, match_date="2026-12-14", leg_filter=lambda leg: False)
+    assert engine.FUNNEL["after_card_gate"] == 0
+    engine._LEG_FILTER = lambda leg: True
+    try:
+        engine.deduplicate_props = lambda rows: list(rows)
+        engine.build_builder_picks([Leg(edge=1.0), Leg(edge=1.0, player="B")], [], "2026-12-14")
+    except AttributeError:
+        pass  # Stub-Beine reichen fuer die Generatoren nicht; der Zaehler ist vorher gesetzt
+    finally:
+        engine._LEG_FILTER = None
+    assert engine.FUNNEL["after_card_gate"] == 2

@@ -122,6 +122,10 @@ def render(family,record,*,now=None,settlement=None):
     from netrattler_five_owner_dynamic_qa import render_owner_reference_qa
     from netrattler_clean_card_renderer import render_qa_card,render_cross_mix_qa
     from netrattler_clean_master_builder import render_clean_master
+    if family == "goal" and record.get("goal_layout") == "floating-l15-v1":
+        from netrattler_goal_hunter_card import render_goal_hunter
+        validate_release_and_data(family,record,now=now,settlement=settlement)
+        return render_goal_hunter(record, now, settlement)
     if family == "fouls_cards" and record.get("booking_layout") == "floating-l15-v1":
         from netrattler_goal_hunter_card import render_goal_hunter
         validate_release_and_data(family,record,now=now,settlement=settlement)
