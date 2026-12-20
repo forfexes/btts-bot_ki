@@ -8,6 +8,7 @@ name: NETRATTLER Strict Card Delivery QA
       - test_builder_card_gate_prefilter.py
       - netrattler_builder_guard.py
       - test_netrattler_strict_combo_ranking.py
+      - test_sgo_props.py
       - netrattler_*.py
       - test_netrattler_*.py
       - .github/workflows/netrattler_strict_delivery_qa.yml
@@ -189,6 +190,10 @@ jobs:
         run: python -m unittest -v test_premium_blank_masters test_premium_verified_cards
       - name: Test actual Telegram renderers with mocked network
         run: python -m pytest -q test_netrattler_original_templates.py test_netrattler_crest_retry.py test_netrattler_espn_photo.py
+      - name: Verify ordinary Combo photos and original-message settlement offline
+        run: python -m pytest -q test_netrattler_combo_four_card.py test_netrattler_combo_scalable_card.py
+      - name: Verify SportsGameOdds quote parsing offline
+        run: python -m pytest -q test_sgo_props.py
       - name: Audit actual premium production route (no unconditional failure)
         run: |
           python - <<'PY'
