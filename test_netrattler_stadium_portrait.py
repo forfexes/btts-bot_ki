@@ -30,7 +30,8 @@ def test_layout_keeps_header_and_passes_gate(market,prob):
     payload=stadium.render_regular(market,"QA - KEIN ECHTER TIPP",tip,
         "QA HOME","QA AWAY",fixture_crest(),fixture_crest(),1.8)
     with Image.open(io.BytesIO(payload)) as im:
-        assert im.size==stadium.DIMENSIONS
+        expected = stadium.TIGHT_DIMENSIONS if market in stadium.TIGHT_CARD_VERSIONS else stadium.DIMENSIONS
+        assert im.size == expected
         assert im.convert("RGB").crop((0,0,1122,225)).tobytes()==stadium.load_master().crop((0,0,1122,225)).tobytes()
     assert gate.verified_regular_payload(payload)
 
@@ -240,3 +241,50 @@ def test_stats_one_x_two_renders_verified_bookmaker_and_preserves_old_compact():
     assert not stadium.can_edit_regular_layout("btts", stadium.PREVIOUS_COMPACT["1x2"])
     with pytest.raises(ValueError, match="Unverified"):
         _visible_words("1x2", {**tip, "odds_observed": False})
+
+
+@pytest.mark.parametrize("market", ["btts", "over25"])
+def test_tight_single_send_and_settlement_preserve_previous_receipts(market, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+    from zoneinfo import ZoneInfo
+    from netrattler_strict_delivery import send_regular, verified_regular_payload
+    import netrattler_one_x_two_card as compact
+    import netrattler_stats_match_cards as stats
+    from unittest.mock import Mock
+
+    monkeypatch.setenv("NETRATTLER_BLOCK_OVERPAINTED_MASTERS", "1")
+    kickoff = datetime.now(timezone.utc) + timedelta(days=1)
+    target = kickoff.astimezone(ZoneInfo("Europe/Zurich")).date().isoformat()
+    item = {**_sample(), "commence_time": kickoff.isoformat(), "tip_eligible": True,
+            "selection": "YES"}
+    # Exercise the live send and stats/card dispatcher, replacing only the
+    # asset boundary and the two external side effects.
+    sink = SimpleNamespace(render_card=stats.render_card, _send_photo=Mock(return_value=123),
+                           save_card=Mock())
+    with patch.object(stats, "_prime_exact_crest_cache"), \
+         patch.object(stats, "_badge_bytes", side_effect=_crest_bytes), \
+         patch.object(compact, "_text", wraps=compact._text) as labels:
+        assert send_regular(sink, "offline-only", "offline-only", market, item, target) == 123
+    raw = sink._send_photo.call_args.args[3]
+    assert Image.open(io.BytesIO(raw)).size == stadium.TIGHT_DIMENSIONS
+    entries = sink.save_card.call_args.args[2]
+    version = entries[0][1]["card_template_version"]
+    assert version == stadium.TIGHT_CARD_VERSIONS[market]
+    assert stadium.can_edit_regular_layout(market, version)
+    words = {str(call.args[2]): call.args[1] for call in labels.call_args_list}
+    assert {"1.80", "QA_TEST_SOURCE", "64 %   /   +15.7 %", "AUSWERTUNG", "OFFEN", "@prophunter"} <= set(words)
+    assert 20 <= words["AUSWERTUNG"][1] - words["64 %   /   +15.7 %"][1] <= 110
+    result = {"marks": {"0": "won"}, "ft": "2-1"}
+    with patch.object(stats, "_prime_exact_crest_cache"), \
+         patch.object(stats, "_badge_bytes", side_effect=_crest_bytes), \
+         patch.object(compact, "_text", wraps=compact._text) as labels:
+        settled = stats.render_card(entries, target, result)
+        previous = stats.render_card([(market, {**entries[0][1],
+            "card_template_version": stadium.PREVIOUS_TALL[market]})], target, result)
+    assert "GEWONNEN · 2:1" in {str(call.args[2]) for call in labels.call_args_list}
+    assert stadium.can_edit_regular_layout(market, stadium.PREVIOUS_TALL[market])
+    assert Image.open(io.BytesIO(previous)).size == stadium.DIMENSIONS
+    assert Image.open(io.BytesIO(settled)).size == stadium.TIGHT_DIMENSIONS
+    assert verified_regular_payload(settled, expected_dimensions=stadium.TIGHT_DIMENSIONS)
+    assert not verified_regular_payload(previous, expected_dimensions=stadium.TIGHT_DIMENSIONS)
