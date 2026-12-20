@@ -15,8 +15,9 @@ import requests
 BASE = os.getenv("SGO_BASE", "https://api.sportsgameodds.com/v2")
 LEAGUES = {"MLS": "MLS", "UEFA_CHAMPIONS_LEAGUE": "Champions League"}
 # SGO statID -> Builder-Kategorie
-STAT_CATEGORY = {"shots": "shots", "shots_onGoal": "sot", "tackles": "tackles", "assists": "assist",
-                 "goalie_saves": "saves", "yellowCards": "yellow_cards", "combinedCards": "yellow_cards"}
+STAT_CATEGORY = {"shots": "shots", "shots_onGoal": "sot", "tackles": "tackles_committed", "assists": "assist",
+                 "goalie_saves": "saves", "yellowCards": "yellow_cards"}
+# combinedCards includes reds and cannot be settled against yellow cards.
 MIN_ODDS, MAX_ODDS = 1.20, 15.0
 
 
@@ -31,11 +32,14 @@ def american_to_decimal(value: Any) -> Optional[float]:
 
 
 def _line_to_n_plus(over_under: Any) -> Optional[float]:
-    """Over 2.5 -> '3+' (Engine-Semantik: ganzzahlige Linie = N oder mehr)."""
+    """Only half-point Overs are equivalent to an integer N+ market."""
     try:
-        return float(math.floor(float(over_under)) + 1)
+        line = float(over_under)
     except (TypeError, ValueError):
         return None
+    if isinstance(over_under, bool) or not math.isfinite(line) or line < 0.5 or line % 1 != 0.5:
+        return None  # Whole/Asian lines can push or half-settle; not an N+ market.
+    return line + 0.5
 
 
 def parse_event(ev: Dict[str, Any], league_label: str, *, observed_at=None) -> List[Dict[str, Any]]:
@@ -99,7 +103,11 @@ def parse_event(ev: Dict[str, Any], league_label: str, *, observed_at=None) -> L
 
 def fetch_rows(hours_ahead: int = 36, limit: int = 10) -> List[Dict[str, Any]]:
     key = os.getenv("SPORTSGAMEODDS_API_KEY", "")
-    if not key or os.getenv("NETRATTLER_SGO", "on").lower() in {"off", "0", "false"}:
+    if os.getenv("NETRATTLER_SGO", "on").lower() in {"off", "0", "false"}:
+        print("SGO_PROP_FEED state=disabled", flush=True)
+        return []
+    if not key:
+        print("SGO_PROP_FEED state=missing_credentials", flush=True)
         return []
     now = datetime.now(timezone.utc)
     rows: List[Dict[str, Any]] = []
@@ -110,9 +118,26 @@ def fetch_rows(hours_ahead: int = 36, limit: int = 10) -> List[Dict[str, Any]]:
                 "startsAfter": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "startsBefore": (now + timedelta(hours=hours_ahead)).strftime("%Y-%m-%dT%H:%M:%SZ")})
             if not r.ok:
+                print(f"SGO_PROP_FEED league={lg} state=http_error http={r.status_code}", flush=True)
                 continue
-            for ev in (r.json().get("data") or []):
-                rows.extend(parse_event(ev, label, observed_at=datetime.now(timezone.utc).isoformat()))
-        except Exception:
-            continue
+            observed_at = datetime.now(timezone.utc).isoformat()
+            payload = r.json()
+            events = payload.get("data") if isinstance(payload, dict) else None
+            if not isinstance(events, list) or payload.get("success") is False:
+                print(f"SGO_PROP_FEED league={lg} state=invalid_response", flush=True)
+                continue
+            league_rows = []
+            failed = 0
+            for ev in events:
+                try:
+                    league_rows.extend(parse_event(ev, label, observed_at=observed_at))
+                except (AttributeError, TypeError, ValueError):
+                    failed += 1
+            verified = sum(row.get("quote_observed") is True for row in league_rows)
+            rows.extend(league_rows)
+            print(f"SGO_PROP_FEED league={lg} state=ok events={len(events)} "
+                  f"props={len(league_rows)} verified={verified} event_errors={failed}", flush=True)
+        except Exception as exc:
+            # Exception messages may contain URL or request data.
+            print(f"SGO_PROP_FEED league={lg} state=error class={type(exc).__name__}", flush=True)
     return rows
