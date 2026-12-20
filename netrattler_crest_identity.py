@@ -32,6 +32,7 @@ ALIASES = {
     'tanta sporting':'tanta', 'tanta sports':'tanta',
     'baladiyyat al mehalla':'baladiyyat el mahalla',
     'baladiyyat el mehalla':'baladiyyat el mahalla',
+    'guarda sad':'guarda',
     'olympique d adiake':'ofc adiake', 'olympique dadiake':'ofc adiake',
 
 }
@@ -50,6 +51,9 @@ _OFFICIAL_CRESTS = {
 # Owner-supplied crest files (provided by the project owner, 2026-12-13).
 # Exact club identity only; sha256 pins the committed bytes.
 _OWNER_CRESTS = {
+    # "Guarda" is the exact production feed label for senior Guarda FC vs Beira-Mar.
+    "guarda": ("assets/club_crests/guarda_fc.png",
+               "a89248a1a3704bc1870d17fed137c858769d1cd5427ca27e506f52b5fb0e4cb5"),
     "ofc adiake": ("assets/club_crests/ofc_adiake.png",
                    "e6806e8d8115638c5042b2175ae5b642822ce4e9e10fec09a25c8d35c3be8af6"),
     "js el omrane": ("assets/club_crests/js_el_omrane.png",
