@@ -52,3 +52,27 @@ def test_ofc_adiake_crest_exact_and_transparent(monkeypatch):
     monkeypatch.setattr(cards, "_BADGE_CACHE", {})
     monkeypatch.setattr(cards.requests, "get", deny_network)
     assert cards._badge_bytes("OFC Adiake") == data
+
+def test_guarda_owner_crest_stays_exact_and_has_transparent_exterior(monkeypatch):
+    from io import BytesIO
+    from PIL import Image
+
+    data = identity.owner_supplied_crest_bytes("Guarda")
+    assert data.startswith(b"\x89PNG")
+    for team in ("Guarda FC", "Guarda FC SAD", "Guarda Futebol Clube"):
+        assert identity.owner_supplied_crest_bytes(team) == data
+    for team in ("Guarda Desportiva", "Guarda Unida", "Guarda FC U19", "Beira-Mar"):
+        assert not identity.owner_supplied_crest_bytes(team)
+    with Image.open(BytesIO(data)) as im:
+        alpha = im.convert("RGBA").getchannel("A")
+        assert im.size == (139, 181)
+        assert alpha.getextrema() == (0, 255)
+        assert alpha.getpixel((0, 0)) == 0
+        assert alpha.getpixel((69, 31)) == 255  # keep the black GFC band
+
+    def deny_network(*a, **k):
+        raise AssertionError("network used")
+
+    monkeypatch.setattr(cards, "_BADGE_CACHE", {})
+    monkeypatch.setattr(cards.requests, "get", deny_network)
+    assert cards._badge_bytes("Guarda") == data
