@@ -74,3 +74,31 @@ def test_settlement_stays_on_exact_original_and_requires_all_ten_leg_receipts():
     with patch.object(card, "render_scalable_combo", wraps=card.render_scalable_combo) as new:
         assert render("combo", row, now=NOW)  # old receipt uses old layout
         new.assert_not_called()
+
+
+@pytest.mark.parametrize("count,grades,expected", [
+    (3, ("won", "lost", "push"), "GESAMT: VERLOREN"),
+    (4, ("won", "won", "won", "won"), "GESAMT: GEWONNEN"),
+    (3, ("void", "won", "push"), "GESAMT: GEWONNEN"),
+    (3, ("void", "void", "void"), "GESAMT: VOID"),
+    (3, ("push", "push", "push"), "GESAMT: PUSH"),
+    (3, ("void", "push", "void"), "GESAMT: OHNE WERTUNG"),
+])
+def test_formula_and_verified_overall_result_have_separate_rows(count, grades, expected):
+    module = four if count == 4 else card
+    row = dict(ticket(count), combo_layout=module.LAYOUT)
+    settled = dict(verified=True, legs=[
+        dict(fixture_id=leg["fixture_id"], quote_id=leg["quote_id"],
+             status=state, source="offline-fixture")
+        for leg, state in zip(row["legs"], grades)
+    ])
+    with patch.object(module, "_write", wraps=module._write) as write:
+        assert render("combo", row, now=NOW)
+        assert not any(c.args[1].startswith("GESAMT:") for c in write.call_args_list)
+        write.reset_mock()
+        assert render("combo", row, now=NOW, settlement=settled)
+    labels = [c.args[1] for c in write.call_args_list]
+    assert labels.count("FORMELQUOTE") == 1
+    assert labels.count(expected) == 1
+    assert f'{prod(leg["bookmaker_odds"] for leg in row["legs"]):.2f}'.replace(".", ",") in labels
+    assert [c.args[3] for c in write.call_args_list if c.args[1] == expected] == [1220]
