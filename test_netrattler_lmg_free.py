@@ -68,6 +68,40 @@ class GoalHunterFreeTests(unittest.TestCase):
         with patch.object(lmg,"_get",side_effect=[{"events":[]},previous]):
             self.assertEqual(lmg.load_espn_live_fixtures(now.replace(hour=6)),[])
 
+    def test_previous_day_main_uses_verified_minute_and_rejects_mismatch(self):
+        previous = board(65)
+        date = "2026-11-18T23:10:00Z"
+        previous["events"][0]["date"] = date
+        now = dt.datetime(2026, 11, 19, 0, 35, tzinfo=UTC)
+        for mismatch in (None, "team", "score", "clock"):
+            with self.subTest(mismatch=mismatch):
+                row = board(76 if mismatch != "clock" else 86)["events"][0]
+                game = {**row["competitions"][0], "date": date, "status": row["status"]}
+                if mismatch == "team":
+                    game["competitors"][0]["team"]["id"] = "999"
+                if mismatch == "score":
+                    game["competitors"][0]["score"] = "1"
+                summary = {**stats(), "header": {"id": "1234", "competitions": [game]}}
+                with patch.dict("os.environ", {"LMG_SEND": "true"}), \
+                     patch.object(lmg, "_get", side_effect=[{"events": []}, previous, summary]), \
+                     patch.object(lmg, "select_goal_tier", wraps=lmg.select_goal_tier) as scoring, \
+                     patch.object(lmg, "reserve_alert", return_value="1234"), \
+                     patch.object(lmg, "send_alert", return_value=777) as send, \
+                     patch.object(lmg, "mark_sent") as mark:
+                    result = lmg.main(now=now)
+                if mismatch is None:
+                    self.assertEqual(result["sent"], 1)
+                    self.assertEqual(scoring.call_args.args[0]["minute"], 76)
+                    sent_fixture, metrics = send.call_args.args
+                    self.assertEqual(sent_fixture["minute"], 76)
+                    self.assertEqual(sent_fixture["clock"], "76:17")
+                    self.assertEqual(sent_fixture["league"], "Serie A")
+                    mark.assert_called_once_with("1234", 777)
+                else:
+                    self.assertEqual(result["qualified"], 0)
+                    send.assert_not_called()
+                    scoring.assert_not_called()
+
     def test_minute_64_no_alert_65_to_85_allowed_and_86_plus_blocked(self):
         self.assertEqual(lmg.fixtures_from_espn(board(64)), [])
         self.assertEqual(lmg.fixtures_from_espn(board(65))[0]["minute"], 65)

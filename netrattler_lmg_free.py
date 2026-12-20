@@ -313,18 +313,22 @@ def _verify_previous_index_live(summary, fixture):
     header = summary.get("header") or {}
     games = header.get("competitions") or []
     if len(games) != 1 or str(header.get("id")) != str(fixture["fixture_id"]):
-        return False
+        return None
     game = games[0]
     projected = fixtures_from_espn({"events":[{
         "id":header.get("id"), "date":game.get("date"),
         "status":game.get("status"), "competitions":[game],
     }]})
     if len(projected)!=1:
-        return False
+        return None
     # Require exact fixture, participants, and unchanged score before scoring;
     # if play advances out of the eligible window, do not send a stale alert.
     actual = projected[0]
-    return all(actual[k]==fixture[k] for k in ("kickoff","home_id","away_id","hg","ag"))
+    if any(actual[k] != fixture[k] for k in ("kickoff", "home_id", "away_id", "hg", "ag")):
+        return None
+    if actual["minute"] < fixture["minute"]:
+        return None
+    return {**fixture, "minute": actual["minute"], "clock": actual["clock"]}
 
 
 def main(*, now=None):
@@ -341,9 +345,12 @@ def main(*, now=None):
             print("LMG_STATS_UNAVAILABLE", fixture["fixture_id"], str(exc)[:110])
             continue
         report["stats_checked"] += 1
-        if fixture.get("previous_index_day") and not _verify_previous_index_live(summary, fixture):
-            print("LMG_PREVIOUS_DATE_UNVERIFIED_LIVE", fixture["fixture_id"], flush=True)
-            continue
+        if fixture.get("previous_index_day"):
+            verified = _verify_previous_index_live(summary, fixture)
+            if verified is None:
+                print("LMG_PREVIOUS_DATE_UNVERIFIED_LIVE", fixture["fixture_id"], flush=True)
+                continue
+            fixture = verified
         metrics = metrics_from_espn(summary, fixture)
         tier = select_goal_tier(fixture, metrics)
         if tier is None:
