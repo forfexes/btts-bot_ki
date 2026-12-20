@@ -24348,6 +24348,8 @@ def _send_stat_insight_fallback(match_name, legs):
     Sendet eine reine Statistik-Analyse (keine Quote) wenn der Bet Builder
     für ein WM-Spiel keine sinnvolle Kombi bauen konnte. Nutzt FotMob-Kaderstats.
     """
+    if env("NETRATTLER_ORIGINAL_ONLY", "0") == "1":
+        return  # no plain-text stats in lieu of an approved Builder card
     _dedup_key = f"{match_name}_{datetime.now(timezone.utc).date()}"
     if _dedup_key in _STAT_INSIGHT_SENT_TODAY:
         return
