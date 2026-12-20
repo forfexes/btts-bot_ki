@@ -340,3 +340,38 @@ def test_owner_corner_production_send_renders_one_quote_and_retains_original_lay
     legacy = prod.render("corner", dict(row, corner_layout=owner.LAYOUT_V1), now=NOW)
     assert sent[0] != legacy
     assert "Ø Ecken · L10" in labels
+
+
+def test_corner_production_grid_keeps_reference_rows_when_history_is_partial(monkeypatch):
+    from types import SimpleNamespace
+    import netrattler_candidate_production as prod
+    import netrattler_corner_owner_card as owner
+
+    monkeypatch.setattr(prod, "require_release", lambda family: "test-release")
+    row = dict(one(), ticket_id="corner-owner-partial", market="corners",
+               selection="Über 9,5 Ecken", bookmaker="Pinnacle", league="Testliga",
+               home_avg_corners=4.0, away_avg_corners=6.1,
+               corner_history_home_games=15, corner_history_away_games=13,
+               away_venue_corners_l10=5.5, expected_corners=10.8, probability=.64, stake=1)
+    labels, saved = [], []
+    original_text = owner._text
+
+    def capture(draw, value, *args, **kwargs):
+        labels.append(value)
+        return original_text(draw, value, *args, **kwargs)
+
+    monkeypatch.setattr(owner, "_text", capture)
+    transport = SimpleNamespace(_send_photo=lambda *a: 124)
+    assert prod.send(transport, "offline", "123", "corner", row, now=NOW,
+                     reserve=lambda state: True,
+                     confirm=lambda state: saved.append(state) or True) == 124
+    assert saved[0]["original"]["corner_layout"] == owner.LAYOUT
+    assert {"Ø Ecken · L10 / L15", "Ø Heim / Auswärts", "H2H · Ecken",
+            "—  |  4,0", "5,5  |  —", "—  |  —"} <= set(labels)
+    assert not any("6,1" in value or "10,8" in value or "GESAMTQUOTE" in value for value in labels)
+    assert labels.count("1,81") == labels.count("QUOTE") == 1
+    labels.clear()
+    legacy = dict(row, corner_layout=owner.LAYOUT_V2)
+    assert prod.render("corner", legacy, now=NOW)
+    assert {"Ecken Ø · Historie", "Modell · erwartete Ecken"} <= set(labels)
+    assert "Ø Heim / Auswärts" not in labels
