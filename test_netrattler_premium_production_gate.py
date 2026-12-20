@@ -177,5 +177,81 @@ class ProductionTelegramRoutes(unittest.TestCase):
         self.assertEqual(ns["TELEGRAM_GROUPS"]["builder"], "-201")
 
 
+    def test_builder_cards_route_by_verified_family_and_return_exact_receipt(self):
+        import ast
+        import os
+        import sys
+        from types import ModuleType, SimpleNamespace
+        from unittest.mock import patch
+
+        root = WORKFLOW.parents[2]
+        def parse(filename):
+            return ast.parse((root / filename).read_text(encoding="utf-8"))
+
+        runner = next(node for node in ast.walk(parse("btts_bot.py"))
+                      if isinstance(node, ast.If) and
+                      ast.unparse(node.test) == "len(_builder_prop_pool) >= 3")
+        code = compile(ast.Module(body=[runner], type_ignores=[]), "<production dispatcher>", "exec")
+        card = next(node for node in parse("netrattler_builder_cards.py").body
+                    if isinstance(node, ast.FunctionDef) and node.name == "send_builder_card")
+        card_module = ModuleType("netrattler_builder_cards")
+        exec(compile(ast.Module(body=[card], type_ignores=[]), "<card dispatcher>", "exec"),
+             card_module.__dict__)
+        def run(builder_chat, combo_chat, *, transport_ok=True):
+            ns, text_calls = self.production(TELEGRAM_GROUP_BUILDER=builder_chat,
+                                             TELEGRAM_GROUP_PLAYER_PROPS=builder_chat,
+                                             TELEGRAM_GROUP_COMBOS=combo_chat)
+            calls, receipts = [], []
+            def fake_engine(**kwargs):
+                for style, category in (("LIBRARY CROSS MIX", "cross_mix"),
+                                        ("LIBRARY CROSS MATCH", "cross_mix"),
+                                        ("NATE ALT-LINE 5L", "builder")):
+                    pick = SimpleNamespace(legs=[object()] * 5, style=style, category=category)
+                    result = kwargs["send_pick"](pick, "")
+                    if result:
+                        receipts.append(result["result"])
+                        self.assertTrue(pick.formula_only)
+                        self.assertTrue(pick.estimated_odds)
+                return len(receipts), []
+            def dispatch(cards, token, chat, category, record, log):
+                calls.append((chat, category))
+                return len(calls) if transport_ok else None
+            def module(name, **attrs):
+                obj = ModuleType(name)
+                for key, value in attrs.items():
+                    setattr(obj, key, value)
+                return obj
+            mocks = {
+                "netrattler_builder_cards": card_module,
+                "netrattler_stats_match_cards": module("netrattler_stats_match_cards",
+                                                       _badge_bytes=None, _player_photo=None),
+                "netrattler_candidate_dispatch": module("netrattler_candidate_dispatch", dispatch=dispatch),
+                "netrattler_premium_live_bridge": module("netrattler_premium_live_bridge",
+                    builder_candidate_record=lambda pick, **_: {"category": pick.category,
+                                                                "legs": [{} for _ in pick.legs]}),
+                "netrattler_visual_gate": module("netrattler_visual_gate",
+                    validate_builder=lambda pick: (pick, []), builder_leg_filter=lambda *_: None),
+                "netrattler_builder_engine": module("netrattler_builder_engine"),
+                "netrattler_model_builders": module("netrattler_model_builders"),
+            }
+            ns.update(_builder_prop_pool=[{}] * 5, TELEGRAM_TOKEN="mock", target_date="2030-01-01",
+                      _builder_contexts=[], run_builder_engine=fake_engine)
+            with patch.dict(sys.modules, mocks), patch.dict(os.environ, {"NETRATTLER_ORIGINAL_ONLY": "1"}):
+                exec(code, ns)
+            self.assertEqual(text_calls, [])
+            self.assertEqual([x["chat"]["id"] for x in receipts],
+                             [x[0] for x in calls] if transport_ok else [])
+            return calls
+
+        self.assertEqual(run("-101", "-201"),
+                         [("-201", "cross_mix"), ("-201", "cross_mix"), ("-101", "builder")])
+        self.assertEqual(run("-101", ""), [("-101", "builder")])
+        self.assertEqual(run("-101", "-101"), [("-101", "builder")])
+        self.assertEqual(run("", "-201"), [("-201", "cross_mix"), ("-201", "cross_mix")])
+        self.assertEqual(run("", ""), [])
+        self.assertEqual(run("-101", "-201", transport_ok=False),
+                         [("-201", "cross_mix"), ("-201", "cross_mix"), ("-101", "builder")])
+
+
 if __name__ == "__main__":
     unittest.main()
