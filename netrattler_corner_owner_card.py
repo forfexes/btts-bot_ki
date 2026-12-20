@@ -10,7 +10,8 @@ from netrattler_candidate_settlement import grades, LABELS, COLORS
 import netrattler_master_cards as master
 
 LAYOUT_V1 = "owner-original-single-quote-v1"
-LAYOUT = "owner-original-single-quote-v2"
+LAYOUT_V2 = "owner-original-single-quote-v2"
+LAYOUT = "owner-original-single-quote-v3"
 CHROME = Path(__file__).resolve().parent / "assets/original_templates/corner_owner_chrome.webp"
 GOLD, CYAN, NAVY, WHITE = "#ffdc45", "#4be8ff", "#071421", "#f6fbff"
 
@@ -112,6 +113,33 @@ def _owner_canvas():
     return canvas
 
 
+def _original_grid(row):
+    """Fixed reference rows, with exact measured windows or visible missing values."""
+    def pair(side, family):
+        values = []
+        for size in (10, 15):
+            value = first(row, f"{side}_{family}_l{size}", f"{side}_l{size}_{family}",
+                          f"{side}_avg_{family}_l{size}", f"{side}_{family}_l{size}_avg")
+            # The live history collector currently sends an average with its
+            # actual sample size. Do not copy it into any other L-window.
+            if (value is None and family == "corners"
+                    and first(row, f"corner_history_{side}_games") == size):
+                value = first(row, f"{side}_avg_corners")
+            values.append(fmt(value if value is not None and value <= 30 else None))
+        return "  |  ".join(values)
+
+    count = first(row, "h2h_matches")
+    average = first(row, "h2h_avg_corners")
+    has_h2h = (count is not None and count > 0 and count.is_integer()
+               and average is not None and average <= 60)
+    return [
+        ("Ø Ecken · L10 / L15", *(pair(side, "corners") for side in ("home", "away"))),
+        ("Ø Heim / Auswärts", *(pair(side, "venue_corners") for side in ("home", "away"))),
+        ("H2H · Ecken", fmt(count, 0) + " Spiele" if has_h2h else "—",
+         "Ø " + fmt(average) if has_h2h else "—"),
+    ]
+
+
 def render_owner_corner(row, now, settlement=None):
     """Clean clone of the owner's Barcelona–Chelsea geometry, not its demo data."""
     if row.get("corner_layout") == LAYOUT_V1:
@@ -173,6 +201,8 @@ def render_owner_corner(row, now, settlement=None):
     expected = first(row, "expected_corners")
     if expected is not None and len(lines) < 3:
         lines.append(("Modell · erwartete Ecken", "", fmt(expected)))
+    if row.get("corner_layout") == LAYOUT:
+        lines = _original_grid(row)
     if lines:
         panel((34, 543, 1165, 792), radius=29)
         for y, (label, left, right) in zip((588, 668, 746), lines):
