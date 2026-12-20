@@ -81,6 +81,19 @@ API_FOOTBALL_KEY = API_FOOTBALL_KEYS[0] if API_FOOTBALL_KEYS else ""
 TELEGRAM_TOKEN = env("TELEGRAM_TOKEN")
 TELEGRAM_CHAT_ID = env("TELEGRAM_CHAT_ID")
 
+def _ntr_props_routes():
+    """Never infer a production Builder or Props audience from another route."""
+    props = env("TELEGRAM_GROUP_PLAYER_PROPS")
+    builder = env("TELEGRAM_GROUP_BUILDER")
+    if env("NETRATTLER_ORIGINAL_ONLY", "0") == "1":
+        return {"advanced_props": props, "props": props, "builder": builder}
+    # Preserve the non-production legacy execution mode.
+    fallback = env("TELEGRAM_GROUP_STATS") or TELEGRAM_CHAT_ID
+    return {"advanced_props": props or builder or fallback,
+            "props": props or builder or fallback,
+            "builder": builder or props or fallback}
+
+
 TELEGRAM_GROUPS = {
     "btts": env("TELEGRAM_GROUP_BTTS", TELEGRAM_CHAT_ID),
     "over25": env("TELEGRAM_GROUP_OVER25", TELEGRAM_CHAT_ID),
@@ -106,9 +119,7 @@ TELEGRAM_GROUPS = {
 
     "stats": env("TELEGRAM_GROUP_STATS", TELEGRAM_CHAT_ID),
 
-    "advanced_props": env("TELEGRAM_GROUP_PLAYER_PROPS") or env("TELEGRAM_GROUP_BUILDER") or env("TELEGRAM_GROUP_STATS") or TELEGRAM_CHAT_ID,
-    "props": env("TELEGRAM_GROUP_PLAYER_PROPS") or env("TELEGRAM_GROUP_BUILDER") or env("TELEGRAM_GROUP_STATS") or TELEGRAM_CHAT_ID,
-    "builder": env("TELEGRAM_GROUP_BUILDER") or env("TELEGRAM_GROUP_PLAYER_PROPS") or env("TELEGRAM_GROUP_STATS") or TELEGRAM_CHAT_ID,
+    **_ntr_props_routes(),
 }
 
 
@@ -7797,7 +7808,7 @@ def _send_market_daily_cards_to_own_groups(tips_by_market, target_date, stats=No
         ("combos", "🎰 Combos", TELEGRAM_GROUPS.get("combos"), len(tips_by_market.get("combo_multi", []))),
         ("corners", "🔵 Corner Sniper", TELEGRAM_GROUPS.get("corners"), len(tips_by_market.get("corners", []))),
         ("scorer", "🏆 Goal Hunter", TELEGRAM_GROUPS.get("scorer") or TELEGRAM_GROUPS.get("goal_hunter") or TELEGRAM_GROUPS.get("late_goals"), len(tips_by_market.get("scorer", []))),
-        ("builder", "🧱 Prop Builder", TELEGRAM_GROUPS.get("builder") or TELEGRAM_GROUPS.get("advanced_props"), len(tips_by_market.get("builder", []))),
+        ("builder", "🧱 Prop Builder", TELEGRAM_GROUPS.get("builder"), len(tips_by_market.get("builder", []))),
     ]
 
     sent = set()
@@ -23778,7 +23789,7 @@ def send_daily_report():
 
         _auto_void_old_pending()
 
-        stats_chat = TELEGRAM_GROUPS.get("stats", TELEGRAM_CHAT_ID)
+        stats_chat = _ntr_explicit_stats_group_chat()
         if stats_chat:
             # Nur eine echte Telegram-Quittung zaehlt als Zustellung. Kein zweiter Versuch:
             # eine fehlende Antwort kann trotzdem zugestellt worden sein.
@@ -24340,6 +24351,8 @@ def _send_stat_insight_fallback(match_name, legs):
     Sendet eine reine Statistik-Analyse (keine Quote) wenn der Bet Builder
     für ein WM-Spiel keine sinnvolle Kombi bauen konnte. Nutzt FotMob-Kaderstats.
     """
+    if env("NETRATTLER_ORIGINAL_ONLY", "0") == "1":
+        return  # no plain-text stats in lieu of an approved Builder card
     _dedup_key = f"{match_name}_{datetime.now(timezone.utc).date()}"
     if _dedup_key in _STAT_INSIGHT_SENT_TODAY:
         return
@@ -28375,7 +28388,9 @@ def main():
         except Exception:
             pass
         if len(_builder_prop_pool) >= 3:
-            _builder_chat = TELEGRAM_GROUPS.get("builder") or TELEGRAM_GROUPS.get("advanced_props") or TELEGRAM_GROUPS.get("props")
+            _builder_chat = TELEGRAM_GROUPS.get("builder")
+            if not _builder_chat:
+                log("   🏗️ Builder nicht gesendet: keine bestätigte TELEGRAM_GROUP_BUILDER-Zielgruppe", "WARN")
             if _builder_chat:
                 def _send_builder(msg):
                     return send_telegram(msg, chat_id=_builder_chat)
@@ -28416,6 +28431,9 @@ def main():
                 )
                 _ntr_builder_sent = int(_sent_n or 0)
                 log(f"   🏗️ Builder Engine: {_sent_n} Builder aus {len(_builder_prop_pool)} Props gesendet")
+                if _card_gate_stats:
+                    log("   🏗️ Builder Bildprüfung: " +
+                        ", ".join(f"{reason}={count}" for reason, count in sorted(_card_gate_stats.items())))
                 try:  # Diagnose: wo gehen Builder-Kandidaten verloren?
                     import netrattler_builder_engine as _be_mod
                     requests.post(f"{SUPABASE_URL}/rest/v1/netrattler_card_diag", timeout=15,

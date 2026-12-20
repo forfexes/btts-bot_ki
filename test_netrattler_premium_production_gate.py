@@ -85,5 +85,97 @@ class ProductionReleaseGate(unittest.TestCase):
         self.assertIn('NETRATTLER_BLOCK_OVERPAINTED_MASTERS: "1"', live)
 
 
+class ProductionTelegramRoutes(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import ast
+
+        # Execute production routes and report send functions without
+        # importing the bot or accessing credentials and network clients.
+        tree = ast.parse((WORKFLOW.parents[2] / "btts_bot.py").read_text(encoding="utf-8"))
+        names = {"env", "_ntr_props_routes", "_ntr_explicit_stats_group_chat",
+                 "_send_global_daily_stats_only_to_stats_group", "send_daily_report",
+                 "_send_stat_insight_fallback"}
+        nodes = [node for node in tree.body if (
+            isinstance(node, ast.FunctionDef) and node.name in names
+        ) or (
+            isinstance(node, ast.Assign) and any(
+                isinstance(dst, ast.Name) and dst.id == "TELEGRAM_GROUPS" for dst in node.targets
+            )
+        )]
+        assert len(nodes) == len(names) + 1
+        cls.code = compile(ast.Module(body=nodes, type_ignores=[]), "<production routes>", "exec")
+
+    def production(self, **routes):
+        from datetime import datetime, timedelta, timezone
+        from types import SimpleNamespace
+
+        calls = []
+        values = {"NETRATTLER_ORIGINAL_ONLY": "1", **routes}
+        today = datetime.now(timezone.utc).date().isoformat()
+        response = SimpleNamespace(ok=True, json=lambda: [{"date": today, "status": "win"}])
+        ns = {
+            "os": SimpleNamespace(getenv=lambda k, default="": values.get(k, default)),
+            "TELEGRAM_CHAT_ID": "main",
+            "SUPABASE_URL": "not-used",
+            "SUPABASE_KEY": "not-used",
+            "requests": SimpleNamespace(get=lambda *_a, **_kw: response),
+            "datetime": datetime, "timedelta": timedelta, "timezone": timezone,
+            "_daily_report_line": lambda *_: "",
+            "_ntr_calc_stats_from_rows": lambda *_: {"w": 1, "settled": 1},
+            "_auto_void_old_pending": lambda: None,
+            "_claim_daily_send": lambda *_: True,
+            "log": lambda *_: None,
+            "send_telegram": lambda message, chat: calls.append(chat) or 101,
+        }
+        exec(self.code, ns)
+        return ns, calls
+
+    def test_explicit_builder_does_not_receive_standalone_props(self):
+        ns, _ = self.production(TELEGRAM_GROUP_BUILDER=" -101 ", TELEGRAM_GROUP_STATS="-301")
+        self.assertEqual(ns["TELEGRAM_GROUPS"]["builder"], "-101")
+        self.assertEqual(ns["TELEGRAM_GROUPS"]["props"], "")
+        self.assertEqual(ns["TELEGRAM_GROUPS"]["advanced_props"], "")
+
+    def test_explicit_props_does_not_receive_builder_and_no_stats_fallback(self):
+        ns, _ = self.production(TELEGRAM_GROUP_PLAYER_PROPS="-201", TELEGRAM_GROUP_STATS="-301")
+        self.assertEqual(ns["TELEGRAM_GROUPS"]["builder"], "")
+        self.assertEqual(ns["TELEGRAM_GROUPS"]["props"], "-201")
+        self.assertEqual(ns["TELEGRAM_GROUPS"]["advanced_props"], "-201")
+        ns, _ = self.production(TELEGRAM_GROUP_STATS="-301")
+        for family in ("builder", "props", "advanced_props"):
+            self.assertEqual(ns["TELEGRAM_GROUPS"][family], "")
+
+    def test_both_report_entrypoints_block_builder_or_props_collision(self):
+        for route in ("TELEGRAM_GROUP_BUILDER", "TELEGRAM_GROUP_PLAYER_PROPS"):
+            with self.subTest(route=route):
+                ns, calls = self.production(TELEGRAM_GROUP_STATS="-101", **{route: "-101"})
+                ns["_send_global_daily_stats_only_to_stats_group"]("global report")
+                self.assertIsNone(ns["send_daily_report"]())
+                self.assertEqual(calls, [])
+
+    def test_reports_keep_explicit_separate_stats_and_do_not_use_main(self):
+        ns, calls = self.production(TELEGRAM_GROUP_STATS="-301", TELEGRAM_GROUP_BUILDER="-101",
+                                    TELEGRAM_GROUP_PLAYER_PROPS="-201")
+        ns["_send_global_daily_stats_only_to_stats_group"]("global report")
+        self.assertTrue(ns["send_daily_report"]())
+        self.assertEqual(calls, ["-301", "-301"])
+        ns, calls = self.production(TELEGRAM_GROUP_BUILDER="-101")
+        ns["_send_global_daily_stats_only_to_stats_group"]("global report")
+        self.assertIsNone(ns["send_daily_report"]())
+        self.assertEqual(calls, [])
+
+    def test_original_only_never_sends_plain_text_builder_fallback(self):
+        ns, calls = self.production(TELEGRAM_GROUP_STATS="-301", TELEGRAM_GROUP_BUILDER="-101")
+        ns["_send_stat_insight_fallback"]("Home vs Away", [])
+        self.assertEqual(calls, [])
+
+    def test_legacy_mode_preserves_previous_props_routes(self):
+        ns, _ = self.production(NETRATTLER_ORIGINAL_ONLY="0", TELEGRAM_GROUP_STATS="-301",
+                                TELEGRAM_GROUP_PLAYER_PROPS="-201")
+        self.assertEqual(ns["TELEGRAM_GROUPS"]["props"], "-201")
+        self.assertEqual(ns["TELEGRAM_GROUPS"]["builder"], "-201")
+
+
 if __name__ == "__main__":
     unittest.main()
