@@ -94,7 +94,8 @@ class ProductionTelegramRoutes(unittest.TestCase):
         # importing the bot or accessing credentials and network clients.
         tree = ast.parse((WORKFLOW.parents[2] / "btts_bot.py").read_text(encoding="utf-8"))
         names = {"env", "_ntr_props_routes", "_ntr_explicit_stats_group_chat",
-                 "_send_global_daily_stats_only_to_stats_group", "send_daily_report"}
+                 "_send_global_daily_stats_only_to_stats_group", "send_daily_report",
+                 "_send_stat_insight_fallback"}
         nodes = [node for node in tree.body if (
             isinstance(node, ast.FunctionDef) and node.name in names
         ) or (
@@ -162,6 +163,11 @@ class ProductionTelegramRoutes(unittest.TestCase):
         ns, calls = self.production(TELEGRAM_GROUP_BUILDER="-101")
         ns["_send_global_daily_stats_only_to_stats_group"]("global report")
         self.assertIsNone(ns["send_daily_report"]())
+        self.assertEqual(calls, [])
+
+    def test_original_only_never_sends_plain_text_builder_fallback(self):
+        ns, calls = self.production(TELEGRAM_GROUP_STATS="-301", TELEGRAM_GROUP_BUILDER="-101")
+        ns["_send_stat_insight_fallback"]("Home vs Away", [])
         self.assertEqual(calls, [])
 
     def test_legacy_mode_preserves_previous_props_routes(self):
