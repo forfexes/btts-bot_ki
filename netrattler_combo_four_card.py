@@ -79,6 +79,19 @@ def _canvas(tint_opacity=.66):
     return image
 
 
+def _overall_result(states):
+    """Display the formula ticket's sporting result, not a bookmaker payout."""
+    if "lost" in states:
+        result = "lost"
+    elif "won" in states:
+        result = "won"
+    elif len(set(states)) == 1:
+        result = states[0]
+    else:
+        return "GESAMT: OHNE WERTUNG", COLORS["void"]
+    return f"GESAMT: {LABELS[result]}", COLORS[result]
+
+
 def render_four_combo(record, now, settlement=None):
     from netrattler_five_owner_dynamic_qa import _ticket
 
@@ -107,6 +120,9 @@ def render_four_combo(record, now, settlement=None):
 
     _write(draw, "FORMELQUOTE", 72, 1154, 510, 53, WHITE)
     _write(draw, f"{total:.2f}".replace(".", ","), 1032, 1154, 430, 59, GOLD, "rm")
+    if states:
+        result, color = _overall_result(states)
+        _write(draw, result, 561, 1220, 980, 35, color, "mm")
     draw.polygon(((390, 1285), (429, 1271), (421, 1305), (410, 1297),
                   (404, 1304), (404, 1292)), fill=BLUE)
     draw.line((405, 1292, 423, 1277), fill=NAVY, width=2)
