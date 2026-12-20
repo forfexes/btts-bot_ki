@@ -131,3 +131,61 @@ def test_anytime_supplement_retains_only_exact_observed_receipts(monkeypatch):
         if field in valid:
             assert selected[field] == valid[field]
     assert dispatch.combo_leg_has_source_proof(selected, now=clock)
+
+
+def test_strict_combo_checks_alternative_with_same_final_ev_gate(monkeypatch):
+    # Execute the effective (last) original function from btts_bot.py, without
+    # importing its unrelated production startup or contacting any provider.
+    import ast
+    import os
+    from pathlib import Path
+    import netrattler_apif_match_quotes as quotes
+
+    monkeypatch.setenv("NETRATTLER_ORIGINAL_ONLY", "1")
+    monkeypatch.setenv("NETRATTLER_COMBO_ALLOW_UNFILTERED_FALLBACK", "0")
+    monkeypatch.setenv("NETRATTLER_MULTI_COMBO_MARKETS", "btts,over25,corners")
+    monkeypatch.setenv("NETRATTLER_COMBO_LEG_SHRINK_PP", "8")
+    monkeypatch.setenv("NETRATTLER_COMBO_MIN_EV", "1.08")
+    monkeypatch.setenv("NETRATTLER_MULTI_COMBO_MAX_TOTAL_ODDS", "40")
+    monkeypatch.setenv("NETRATTLER_COMBO_BLOCK_GROUPS", "")
+    monkeypatch.setattr(guard, "_player_prop_combo_candidates", lambda _: [])
+    monkeypatch.setattr(quotes, "attach_receipt", lambda row, **_: row)
+    file = Path(__file__).with_name("btts_bot.py")
+    tree = ast.parse(file.read_text())
+    names = {"generate_multi_combo_bets", "_is_combo_prop_leg", "_multi_combo_allowed_markets"}
+    definitions = {node.name: node for node in tree.body
+                   if isinstance(node, ast.FunctionDef) and node.name in names}
+    assert names == definitions.keys()
+    namespace = {"env": os.environ.get, "normalize_team_name": str.casefold,
+                 "_COMBO_MAIN_MARKETS": {"btts", "over25", "corners"}}
+    exec(compile(ast.Module(body=list(definitions.values()), type_ignores=[]),
+                 str(file), "exec"), namespace)
+    original = namespace["generate_multi_combo_bets"]
+    log = []
+    bot = SimpleNamespace(log=log.append, generate_multi_combo_bets=original,
+                          _multi_combo_allowed_markets=namespace["_multi_combo_allowed_markets"])
+    guard._install_multi_combo_guard(bot)
+    clock = datetime.now(timezone.utc)
+    base = [dict(_row(1, clock), odds=1.50, probability=75),
+            dict(_row(2, clock), odds=1.45, probability=77),
+            dict(_row(3, clock), market="corners", odds=1.45, probability=76)]
+    alternative = dict(_row(4, clock), market="btts", odds=2.15, probability=63)
+    no_receipt = dict(_row(5, clock), odds=4.0, probability=94, quote_id="")
+    wrong_day = dict(_row(6, clock), odds=4.0, probability=95,
+                     kickoff=clock + timedelta(days=1, minutes=10))
+    duplicate_fixture = dict(_row(7, clock), fixture_id="F4", odds=3.0, probability=59)
+    target = base[0]["kickoff"].astimezone(ZoneInfo("Europe/Zurich")).date()
+    assert original(base) is None  # The probability shrink is material.
+    assert bot.generate_multi_combo_bets(base, target_date=target) is None
+    result = bot.generate_multi_combo_bets(
+        [*base, alternative, no_receipt, wrong_day], target_date=target,
+    )
+    assert result and publishable_combo(result)
+    assert {row["quote_id"] for row in result["tips"]} == {"Q1", "Q2", "Q4"}
+    assert not result["combined_odds_observed"]
+    assert result["total_odds"] <= 40
+    with_alias = bot.generate_multi_combo_bets(
+        [*base, alternative, duplicate_fixture], target_date=target,
+    )
+    assert with_alias and len({row["fixture_id"] for row in with_alias["tips"]}) == 3
+    assert any("verified alternative accepted" in msg for msg in log)
