@@ -24547,6 +24547,9 @@ def run_pinnacle_props_bot(win_start_utc=None, win_end_utc=None, ch_tz=None, top
                 "starts": str(_xp.get("starts") or _xp.get("commence_time") or ""),
                 "source": str(_xp.get("source") or "extra"),
                 "is_team_market": False,
+                # Anbieter-Quittung (Quoten-ID, Abrufzeit) unveraendert weitergeben.
+                **{k: _xp[k] for k in ("quote_id", "quote_observed_at", "quote_observed",
+                                       "odds_observed", "price_estimated") if k in _xp},
             }
 
         _fx, _seen_fx = [], set()
@@ -28304,6 +28307,15 @@ def main():
             if _pml.get("load_error"):
                 _pml_msg += f" · load={str(_pml.get('load_error'))[:120]}"
             log(_pml_msg)
+        try:  # Fixture-/Team-/Spieler-ID zu vorhandenen Anbieter-Quoten (nur eindeutig)
+            from netrattler_provider_receipts import attach_identities
+            _rc = attach_identities(_NTR_BUILDER_PROP_POOL, target_date, (API_FOOTBALL_KEYS or [""])[0])
+            log(f"   🧾 Anbieter-Quittungen: {_rc}")
+            requests.post(f"{SUPABASE_URL}/rest/v1/netrattler_card_diag", timeout=15,
+                          headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}", "Content-Type": "application/json"},
+                          json={"info": {"probe": "provider_receipts", **_rc}})
+        except Exception as _rc_exc:
+            log(f"   🧾 Anbieter-Quittungen übersprungen: {type(_rc_exc).__name__}", "WARN")
         # Player Builder bleibt strikt player-only. Pinnacle Specials enthalten auch
         # BTTS/Team Goals; diese dürfen nie als "echte Player-Props" gezählt werden.
         _player_builder_categories = set(_REAL_PLAYER_BUILDER_CATS)
