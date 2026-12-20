@@ -145,9 +145,13 @@ def _render_neon_goal(record, kickoff, player, price, model, form, window, state
 
     def panel(box, edge=gold, *, slant=27, fill="#071525"):
         points = shape(box, slant)
-        glow = Image.new("RGBA", canvas.size)
-        ImageDraw.Draw(glow).line((*points, points[0]), fill=edge, width=15, joint="curve")
-        canvas.alpha_composite(glow.filter(ImageFilter.GaussianBlur(8)))
+        a,b,c,d = box
+        pad = 24
+        x,y = max(0,a-pad), max(0,b-pad)
+        glow = Image.new("RGBA", (min(canvas.width,c+pad)-x, min(canvas.height,d+pad)-y))
+        local = tuple((px-x,py-y) for px,py in points)
+        ImageDraw.Draw(glow).line((*local, local[0]), fill=edge, width=15, joint="curve")
+        canvas.alpha_composite(glow.filter(ImageFilter.GaussianBlur(8)), (x,y))
         d = ImageDraw.Draw(canvas)
         d.polygon(points, fill=fill)
         d.line((*points, points[0]), fill=edge, width=4, joint="curve")
@@ -165,16 +169,16 @@ def _render_neon_goal(record, kickoff, player, price, model, form, window, state
             d.line((x+dx*(size-8),y+dy*(size-8),x+dx*(size+9),y+dy*(size+9)),
                    fill=color,width=4)
 
-    d = panel((172,176,959,265), slant=39, fill=gold)
-    d.polygon(((211,179),(344,179),(307,262),(174,262)), fill="#071525")
-    target(252,220,24)
-    label("GOAL HUNTER",625,220,534,58,"#061323")
-    label("ANYTIME GOALSCORER",561,306,875,40,gold)
-    label(kickoff.strftime("%d.%m.%Y · %H:%M Uhr"),561,344,650,19,"#C2D9EC")
+    d = panel((172,246,959,331), slant=39, fill=gold)
+    d.polygon(((211,249),(344,249),(307,328),(174,328)), fill="#071525")
+    target(252,287,24)
+    label("GOAL HUNTER",625,288,534,58,"#061323")
+    label("ANYTIME GOALSCORER",561,355,875,40,gold)
+    label(kickoff.strftime("%d.%m.%Y · %H:%M Uhr"),561,385,650,19,"#C2D9EC")
 
-    _floating(canvas, record["player_photo"], (561,555), 606, 404)
-    _floating(canvas, record["home_crest"], (206,488), 204, 212)
-    _floating(canvas, record["away_crest"], (916,488), 204, 212)
+    _floating(canvas, record["player_photo"], (561,585), 606, 375)
+    _floating(canvas, record["home_crest"], (206,515), 204, 212)
+    _floating(canvas, record["away_crest"], (916,515), 204, 212)
     for start, name in ((30,record["home"]),(749,record["away"])):
         panel((start,661,start+343,746), cyan)
         label(str(name).upper(),start+171,705,282,35)
