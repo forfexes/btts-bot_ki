@@ -2,11 +2,15 @@
 from math import isfinite
 from zoneinfo import ZoneInfo
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 
 from netrattler_candidate_settlement import COLORS, LABELS, grades
 from netrattler_clean_card_renderer import _stamp, _text
 from netrattler_master_cards import _master, _png
+
+GOAL_LAYOUT_V1 = "floating-l15-v1"
+GOAL_LAYOUT = "floating-neon-v2"
+GOAL_LAYOUTS = (GOAL_LAYOUT_V1, GOAL_LAYOUT)
 
 
 def goal_window(series, size):
@@ -75,6 +79,8 @@ def render_goal_hunter(record, now, settlement, *, booking=False):
     scored = f"{form[0]}/{size}" if form is not None else "–"
     average = f"{form[1]:.2f}".replace(".", ",") if form is not None else "–"
     states = grades(record, settlement)
+    if not booking and record.get("goal_layout") == GOAL_LAYOUT:
+        return _render_neon_goal(record, kickoff, player, price, model, form, window, states)
     image = _master()
     _floating(image, record["player_photo"], (561, 586), 440, 378)
     _floating(image, record["home_crest"], (209, 504), 180, 190)
@@ -126,3 +132,81 @@ def render_goal_hunter(record, now, settlement, *, booking=False):
     d.line((766,1258,788,1244),fill=dark,width=2)
     label("@prophunter",942,1253,259,27)
     return _png(image)
+
+
+def _render_neon_goal(record, kickoff, player, price, model, form, window, states):
+    """Render the approved slanted neon design with live values only."""
+    canvas = _master()
+    gold, cyan, green, white = "#FFD35B", "#65E7FF", "#54FF91", "#FAFDFF"
+
+    def shape(box, slant):
+        a,b,c,d = box
+        return ((a+slant,b),(c,b),(c-slant,d),(a,d))
+
+    def panel(box, edge=gold, *, slant=27, fill="#071525"):
+        points = shape(box, slant)
+        glow = Image.new("RGBA", canvas.size)
+        ImageDraw.Draw(glow).line((*points, points[0]), fill=edge, width=15, joint="curve")
+        canvas.alpha_composite(glow.filter(ImageFilter.GaussianBlur(8)))
+        d = ImageDraw.Draw(canvas)
+        d.polygon(points, fill=fill)
+        d.line((*points, points[0]), fill=edge, width=4, joint="curve")
+        return d
+
+    def label(value, x, y, width, size, color=white):
+        _text(ImageDraw.Draw(canvas), str(value), (x,y), max_width=width,
+              max_height=size+12, start_size=size, color=color)
+
+    def target(x,y,size,color=gold):
+        d = ImageDraw.Draw(canvas)
+        d.ellipse((x-size,y-size,x+size,y+size), outline=color, width=4)
+        d.ellipse((x-5,y-5,x+5,y+5), fill=color)
+        for dx,dy in ((1,0),(-1,0),(0,1),(0,-1)):
+            d.line((x+dx*(size-8),y+dy*(size-8),x+dx*(size+9),y+dy*(size+9)),
+                   fill=color,width=4)
+
+    d = panel((172,176,959,265), slant=39, fill=gold)
+    d.polygon(((211,179),(344,179),(307,262),(174,262)), fill="#071525")
+    target(252,220,24)
+    label("GOAL HUNTER",625,220,534,58,"#061323")
+    label("ANYTIME GOALSCORER",561,306,875,40,gold)
+    label(kickoff.strftime("%d.%m.%Y · %H:%M Uhr"),561,344,650,19,"#C2D9EC")
+
+    _floating(canvas, record["player_photo"], (561,555), 606, 404)
+    _floating(canvas, record["home_crest"], (206,488), 204, 212)
+    _floating(canvas, record["away_crest"], (916,488), 204, 212)
+    for start, name in ((30,record["home"]),(749,record["away"])):
+        panel((start,661,start+343,746), cyan)
+        label(str(name).upper(),start+171,705,282,35)
+    panel((482,713,641,776), slant=23)
+    label("VS",561,746,90,39,gold)
+    panel((153,782,973,870), slant=40)
+    label(player.upper(),561,826,706,56)
+
+    suffix = window or ""
+    scored = f"{form[0]}/{suffix[4:]}" if form else "–"
+    average = f"{form[1]:.2f}".replace(".", ",") if form else "–"
+    for i,(title,value) in enumerate((
+        ("QUOTE",f"{price:.2f}".replace(".",",")),("MODELL",model),
+        ("MIT TOR"+suffix,scored),("TORE/SPIEL"+suffix,average),
+    )):
+        x=31+i*267
+        panel((x,895,x+253,1071), cyan, slant=12)
+        label(title,x+126,935,228,27)
+        panel((x+12,968,x+241,1055), green if i == 1 else gold, slant=13)
+        label(value,x+126,1010,194,53)
+
+    panel((41,1101,1091,1185), cyan, slant=34)
+    target(244,1142,21)
+    label(player.split()[-1]+" trifft",653,1142,653,56)
+    panel((32,1217,687,1306), slant=33)
+    target(100,1261,23)
+    label("AUSWERTUNG",281,1261,276,33)
+    outcome=LABELS[states[0]] if states else "OFFEN"
+    label(outcome,532,1261,245,40,COLORS[states[0]] if states else gold)
+    d = ImageDraw.Draw(canvas)
+    d.line(((722,1222),(694,1303)), fill=gold, width=4)
+    d.polygon(((732,1260),(795,1238),(780,1282),(763,1269),(753,1280),(756,1264)), fill=white)
+    d.line(((757,1266),(789,1244)),fill="#071525",width=3)
+    label("@prophunter",929,1261,257,35)
+    return _png(canvas)
