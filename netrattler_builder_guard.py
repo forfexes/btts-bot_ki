@@ -611,6 +611,8 @@ def _install_multi_combo_guard(bot) -> None:
                 best[key] = row
         pool = list(best.values())
         if len(pool) < n:
+            if strict_combo:
+                bot.log(f"COMBO_RANKING: {len(pool)} eligible selections for {n} legs")
             if os.getenv("NETRATTLER_COMBO_ALLOW_UNFILTERED_FALLBACK", "0") == "1":
                 return original_generate(pool if strict_combo else all_tips, num_tips=n)
             return None
@@ -656,7 +658,7 @@ def _install_multi_combo_guard(bot) -> None:
                     break
                 add_row(row)
 
-        if len(selected) < n:
+        if len(selected) < n and not strict_combo:
             return None
 
         # Respect the existing combined-odds cap. If the diversified selection is
@@ -694,10 +696,91 @@ def _install_multi_combo_guard(bot) -> None:
                 selected.append(row)
                 used_matches.add(match_key)
                 running *= q
-            if len(selected) < n:
+            if len(selected) < n and not strict_combo:
                 return None
 
-        result = original_generate(selected, num_tips=n)
+        def evaluate(rows):
+            if len(rows) != n:
+                return None
+            if strict_combo:
+                fixture_ids = {str(r.get("fixture_id") or "").strip() for r in rows}
+                if "" in fixture_ids or len(fixture_ids) != n:
+                    return None
+                if cap > 0 and math.prod(_as_float(r.get("odds") or r.get("oddsYes"), 0.0)
+                                         for r in rows) > cap:
+                    return None
+            # This remains the sole final evaluator for the existing minimum EV,
+            # prop cap, odds cap, normalized fixture uniqueness and receipt fields.
+            return original_generate(rows, num_tips=n)
+
+        result = evaluate(selected)
+        if strict_combo and not result:
+            # Diversification is a preference, not the only permitted ticket.
+            # Try small deterministic alternatives from the same verified pool.
+            # Never rerun source attach/filter or relax final evaluation.
+            shrink = _as_float(os.getenv("NETRATTLER_COMBO_LEG_SHRINK_PP", "8"), 8.0) / 100.0
+
+            def odds(row):
+                return _as_float(row.get("oddsYes", row.get("odds")), 0.0)
+
+            def net_value(row):
+                p = _prob01(row.get("probability") or row.get("model_prob") or row.get("prob"))
+                return max(0.05, min(0.95, p - shrink)) * odds(row)
+
+            def identity(row):
+                return (str(row.get("fixture_id") or "").strip(),
+                        str(row.get("match") or "").strip().casefold(),
+                        str(row.get("quote_id") or "").strip())
+
+            ranked = sorted(pool, key=lambda row: (-net_value(row), -_combo_quality(row, n), identity(row)))
+            priced = sorted(pool, key=lambda row: (odds(row), -net_value(row), identity(row)))
+            try:
+                max_props = max(0, int(os.getenv("NETRATTLER_MULTI_COMBO_MAX_PROP_LEGS", "1")))
+            except (TypeError, ValueError):
+                max_props = 1
+
+            def ticket(order):
+                rows, fixtures, matches = [], set(), set()
+                props, total = 0, 1.0
+                for row in order:
+                    fixture, match, _ = identity(row)
+                    market = str(row.get("market") or "btts").lower()
+                    prop = market not in {
+                        "btts", "over25", "corners", "1x2", "btts_ht", "over15_ht", "combo", "scorer",
+                    }
+                    if (not fixture or fixture in fixtures or not match or match in matches
+                            or (prop and props >= max_props)):
+                        continue
+                    q = odds(row)
+                    if q <= 1 or (cap > 0 and total * q > cap):
+                        continue
+                    rows.append(row)
+                    fixtures.add(fixture)
+                    matches.add(match)
+                    props += prop
+                    total *= q
+                    if len(rows) == n:
+                        break
+                return rows
+
+            seen = set()
+            candidates = [ranked, priced]
+            # Move one verified option to the front, then fill by adjusted EV.
+            # At most 26 alternate evaluations, independent of pool size.
+            for row in ranked[:16] + priced[:8]:
+                candidates.append([row, *(r for r in ranked if r is not row)])
+            for order in candidates:
+                alternate = ticket(order)
+                key = frozenset(identity(r) for r in alternate)
+                if key in seen:
+                    continue
+                seen.add(key)
+                result = evaluate(alternate)
+                if result:
+                    bot.log(f"COMBO_RANKING: verified alternative accepted for {n} legs")
+                    break
+            if not result:
+                bot.log(f"COMBO_RANKING: {len(pool)} eligible selections, no {n}-leg ticket passed final evaluation")
         if result:
             groups = []
             for row in result.get("tips", []) or []:
