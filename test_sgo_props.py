@@ -83,3 +83,59 @@ def test_fetch_rows_preserves_verified_quote_when_unproven_quote_is_higher():
         del books["betmgm"]["available"], books["fanduel"]["available"]
         (legacy,) = sgo.fetch_rows()
         assert legacy["source"] == "sgo_fanduel" and "quote_observed" not in legacy
+
+
+def test_verified_tackle_uses_builder_category_and_not_mixed_card_market():
+    player = "TEST_PLAYER_MLS"
+    markets = {}
+    for stat, bet, side, line in (
+        ("tackles", "ou", "over", "1.5"),
+        ("combinedCards", "yn", "yes", None),
+        ("yellowCards", "yn", "yes", None),
+        ("shots", "ou", "over", "2.0"),  # not equivalent to a 3+ wager
+    ):
+        oid = f"{stat}-{player}-game-{bet}-{side}"
+        markets[oid] = {
+            "statID": stat, "playerID": player, "periodID": "game",
+            "betTypeID": bet, "sideID": side,
+            "byBookmaker": {"book": {"odds": "+180", "available": True, "overUnder": line}},
+        }
+    event = {
+        "eventID": "fixture",
+        "teams": {"home": {"teamID": "H", "names": {"long": "Home FC"}},
+                  "away": {"teamID": "A", "names": {"long": "Away FC"}}},
+        "players": {player: {"name": "Test Player", "teamID": "H"}},
+        "status": {"startsAt": "2099-12-21T20:00:00Z"},
+        "odds": markets,
+    }
+    rows = {r["category"]: r for r in sgo.parse_event(event, "MLS", observed_at="2099-12-20T10:00:00Z")}
+    assert set(rows) == {"tackles_committed", "yellow_cards"}
+    assert rows["tackles_committed"]["line"] == 2.0
+    assert rows["tackles_committed"]["quote_id"] == f"fixture:tackles-{player}-game-ou-over:book"
+    assert rows["tackles_committed"]["odds_observed"] is True
+    assert rows["yellow_cards"]["quote_id"] == f"fixture:yellowCards-{player}-game-yn-yes:book"
+
+
+def test_fetch_distinguishes_empty_coverage_from_http_and_request_errors():
+    from contextlib import redirect_stdout
+    from io import StringIO
+    from unittest.mock import Mock, patch
+
+    output = StringIO()
+    empty, blocked = Mock(), Mock()
+    empty.ok = True
+    empty.json.return_value = {"success": True, "data": []}
+    blocked.ok = False
+    blocked.status_code = 429
+    leak = "synthetic-credential-do-not-log"
+    outcomes = [empty, blocked, RuntimeError(leak)]
+    with patch.dict(sgo.os.environ, {"SPORTSGAMEODDS_API_KEY": leak, "NETRATTLER_SGO": "on"}), \
+         patch.object(sgo, "LEAGUES", {"E": "Empty", "H": "Http Error", "X": "Request Error"}), \
+         patch.object(sgo.requests, "get", side_effect=outcomes) as get, redirect_stdout(output):
+        assert sgo.fetch_rows() == []
+    assert get.call_count == 3
+    summary = output.getvalue()
+    assert "league=E state=ok events=0 props=0 verified=0" in summary
+    assert "league=H state=http_error http=429" in summary
+    assert "league=X state=error class=RuntimeError" in summary
+    assert leak not in summary
