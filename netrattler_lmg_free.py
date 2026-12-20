@@ -278,11 +278,62 @@ def mark_sent(key, message_id):
     return sqlite_mark_sent(key, message_id)
 
 
-def main():
+def load_espn_live_fixtures(now=None):
+    """Include the previous index day near UTC midnight, with freshness checks."""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    url = f"{ESPN}/all/scoreboard"
+    def board(day):
+        return _get(url, params={"dates": day.strftime("%Y%m%d"), "limit": "1000"})
+
+    current = board(now)
+    fixtures = fixtures_from_espn(current)
+    if now.hour >= 8:
+        return fixtures
+    current_ids = {str(event.get("id")) for event in (current or {}).get("events") or []
+                   if isinstance(event, dict) and event.get("id") is not None}
+    try:
+        backlog = board(now - dt.timedelta(days=1))
+    except requests.RequestException as exc:
+        print("LMG_ESPN_PREVIOUS_DATE_UNAVAILABLE", str(exc).splitlines()[0][:120], flush=True)
+        return fixtures
+    known = {fx["fixture_id"] for fx in fixtures}
+    for fx in fixtures_from_espn(backlog):
+        # The current index is more recent even when it says finished or
+        # otherwise ineligible. Never let a previous-day snapshot override it.
+        elapsed = (now - fx["kickoff"]).total_seconds()
+        if (str(fx["fixture_id"]) in current_ids or fx["fixture_id"] in known
+                or not 45*60 <= elapsed <= 180*60):
+            continue
+        fixtures.append({**fx,"previous_index_day":True})
+        known.add(fx["fixture_id"])
+    return fixtures
+
+
+def _verify_previous_index_live(summary, fixture):
+    header = summary.get("header") or {}
+    games = header.get("competitions") or []
+    if len(games) != 1 or str(header.get("id")) != str(fixture["fixture_id"]):
+        return None
+    game = games[0]
+    projected = fixtures_from_espn({"events":[{
+        "id":header.get("id"), "date":game.get("date"),
+        "status":game.get("status"), "competitions":[game],
+    }]})
+    if len(projected)!=1:
+        return None
+    # Require exact fixture, participants, and unchanged score before scoring;
+    # if play advances out of the eligible window, do not send a stale alert.
+    actual = projected[0]
+    if any(actual[k] != fixture[k] for k in ("kickoff", "home_id", "away_id", "hg", "ag")):
+        return None
+    if actual["minute"] < fixture["minute"]:
+        return None
+    return {**fixture, "minute": actual["minute"], "clock": actual["clock"]}
+
+
+def main(*, now=None):
     send_enabled = (os.getenv("LMG_SEND") or "false").lower() in {"true", "yes", "1"}
-    board = _get(f"{ESPN}/all/scoreboard",
-                 params={"dates": dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d"), "limit": "1000"})
-    fixtures = fixtures_from_espn(board)
+    fixtures = load_espn_live_fixtures(now)
     fixtures.sort(key=lambda f: (f["minute"], f["fixture_id"]))
     report = {"live_candidates": len(fixtures), "stats_checked": 0,
               "qualified": 0, "sent": 0, "odds_calls": 0, "send_enabled": send_enabled}
@@ -294,6 +345,12 @@ def main():
             print("LMG_STATS_UNAVAILABLE", fixture["fixture_id"], str(exc)[:110])
             continue
         report["stats_checked"] += 1
+        if fixture.get("previous_index_day"):
+            verified = _verify_previous_index_live(summary, fixture)
+            if verified is None:
+                print("LMG_PREVIOUS_DATE_UNVERIFIED_LIVE", fixture["fixture_id"], flush=True)
+                continue
+            fixture = verified
         metrics = metrics_from_espn(summary, fixture)
         tier = select_goal_tier(fixture, metrics)
         if tier is None:

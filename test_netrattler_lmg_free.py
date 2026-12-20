@@ -41,6 +41,67 @@ def stats():
 
 
 class GoalHunterFreeTests(unittest.TestCase):
+    def test_midnight_previous_day_requires_fresh_live_summary(self):
+        previous = board()
+        row = previous["events"][0]
+        row["date"] = "2026-11-18T23:10:00Z"
+        now = dt.datetime(2026, 11, 19, 0, 25, tzinfo=UTC)
+        with patch.object(lmg,"_get",side_effect=[{"events":[]},previous]) as get:
+            found=lmg.load_espn_live_fixtures(now)
+            self.assertEqual([x.kwargs["params"]["dates"] for x in get.call_args_list],
+                             ["20261119","20261118"])
+        self.assertEqual([fx["fixture_id"] for fx in found],[1234])
+        summary={"header":{"id":"1234","competitions":[
+            {**row["competitions"][0], "date":row["date"], "status":row["status"]}]}}
+        self.assertTrue(lmg._verify_previous_index_live(summary,found[0]))
+        final={**row["status"],"type":{"state":"post"}}
+        summary["header"]["competitions"][0]["status"]=final
+        self.assertFalse(lmg._verify_previous_index_live(summary,found[0]))
+        with patch.object(lmg,"_get",side_effect=[{"events":[]},previous,summary]), \
+                patch.object(lmg,"send_alert") as send:
+            result = lmg.main(now=now)
+            self.assertEqual(result["live_candidates"],1)
+            self.assertEqual(result["qualified"],0)
+            send.assert_not_called()
+        with patch.object(lmg,"_get",side_effect=[{"events":[dict(row,status=final)]},previous]):
+            self.assertEqual(lmg.load_espn_live_fixtures(now),[])
+        with patch.object(lmg,"_get",side_effect=[{"events":[]},previous]):
+            self.assertEqual(lmg.load_espn_live_fixtures(now.replace(hour=6)),[])
+
+    def test_previous_day_main_uses_verified_minute_and_rejects_mismatch(self):
+        previous = board(65)
+        date = "2026-11-18T23:10:00Z"
+        previous["events"][0]["date"] = date
+        now = dt.datetime(2026, 11, 19, 0, 35, tzinfo=UTC)
+        for mismatch in (None, "team", "score", "clock"):
+            with self.subTest(mismatch=mismatch):
+                row = board(76 if mismatch != "clock" else 86)["events"][0]
+                game = {**row["competitions"][0], "date": date, "status": row["status"]}
+                if mismatch == "team":
+                    game["competitors"][0]["team"]["id"] = "999"
+                if mismatch == "score":
+                    game["competitors"][0]["score"] = "1"
+                summary = {**stats(), "header": {"id": "1234", "competitions": [game]}}
+                with patch.dict("os.environ", {"LMG_SEND": "true"}), \
+                     patch.object(lmg, "_get", side_effect=[{"events": []}, previous, summary]), \
+                     patch.object(lmg, "select_goal_tier", wraps=lmg.select_goal_tier) as scoring, \
+                     patch.object(lmg, "reserve_alert", return_value="1234"), \
+                     patch.object(lmg, "send_alert", return_value=777) as send, \
+                     patch.object(lmg, "mark_sent") as mark:
+                    result = lmg.main(now=now)
+                if mismatch is None:
+                    self.assertEqual(result["sent"], 1)
+                    self.assertEqual(scoring.call_args.args[0]["minute"], 76)
+                    sent_fixture, metrics = send.call_args.args
+                    self.assertEqual(sent_fixture["minute"], 76)
+                    self.assertEqual(sent_fixture["clock"], "76:17")
+                    self.assertEqual(sent_fixture["league"], "Serie A")
+                    mark.assert_called_once_with("1234", 777)
+                else:
+                    self.assertEqual(result["qualified"], 0)
+                    send.assert_not_called()
+                    scoring.assert_not_called()
+
     def test_minute_64_no_alert_65_to_85_allowed_and_86_plus_blocked(self):
         self.assertEqual(lmg.fixtures_from_espn(board(64)), [])
         self.assertEqual(lmg.fixtures_from_espn(board(65))[0]["minute"], 65)
@@ -95,7 +156,7 @@ class GoalHunterFreeTests(unittest.TestCase):
         with patch.dict("os.environ", {"LMG_SEND": "false", "PULSESCORE_API_KEY": "",
                                     "API_FOOTBALL_KEYS": ""}), \
              patch.object(lmg, "_get", side_effect=[board(), stats()]) as request:
-            result = lmg.main()
+            result = lmg.main(now=dt.datetime(2026, 11, 18, 12, tzinfo=UTC))
         self.assertEqual(result["qualified"], 1)
         self.assertEqual(result["odds_calls"], 0)
         self.assertEqual(result["sent"], 0)
@@ -108,7 +169,7 @@ class GoalHunterFreeTests(unittest.TestCase):
              patch.object(lmg, "reserve_alert", return_value="1234") as reserve, \
              patch.object(lmg, "send_alert", return_value=777) as send, \
              patch.object(lmg, "mark_sent") as settle:
-            result = lmg.main()
+            result = lmg.main(now=dt.datetime(2026, 11, 18, 12, tzinfo=UTC))
         self.assertEqual(result["sent"], 1)
         reserve.assert_called_once()
         send.assert_called_once()
@@ -120,7 +181,7 @@ class GoalHunterFreeTests(unittest.TestCase):
              patch.object(lmg, "reserve_alert", return_value="1234"), \
              patch.object(lmg, "send_alert", side_effect=lmg.CrestUnavailable("no crest")), \
              patch.object(lmg, "mark_sent") as settle:
-            result = lmg.main()
+            result = lmg.main(now=dt.datetime(2026, 11, 18, 12, tzinfo=UTC))
         self.assertEqual(result["sent"], 0)
         settle.assert_not_called()
 
@@ -129,7 +190,7 @@ class GoalHunterFreeTests(unittest.TestCase):
              patch.object(lmg, "_get", side_effect=[board(), stats()]), \
              patch.object(lmg, "reserve_alert", return_value=None), \
              patch.object(lmg, "send_alert") as send:
-            result = lmg.main()
+            result = lmg.main(now=dt.datetime(2026, 11, 18, 12, tzinfo=UTC))
         self.assertEqual(result["sent"], 0)
         send.assert_not_called()
 
