@@ -99,3 +99,51 @@ def test_observed_65_corner_line_is_not_silently_dropped(monkeypatch):
     assert tip and tip['line'] == 6.5 and tip['odds'] == 1.6
     monkeypatch.setattr(b, '_ntr_observed_corner_quotes', lambda *args: {6.5: (1.01, 'bookmaker')})
     assert b.analyze_corners_tip({'home': 'Arsenal', 'away': 'Chelsea'}, 'Premier League') is None
+
+
+def test_card_corner_history_requires_full_measured_venue_windows():
+    from netrattler_corner_history import corner_card_history
+    r = rows()[:15]
+    for i, game in enumerate(r):
+        if i >= 10:
+            game["HC"], game["AC"] = "0", "7"
+        if i >= 12:
+            game["HomeTeam"], game["AwayTeam"] = game["AwayTeam"], game["HomeTeam"]
+            game["HC"], game["AC"] = game["AC"], game["HC"]
+    result = corner_card_history(r, "Arsenal", "Chelsea")
+    assert result == {
+        "home_corners_l10": 6, "home_corners_l15": 4,
+        "away_corners_l10": 4, "away_corners_l15": 5,
+        "home_venue_corners_l10": 6, "away_venue_corners_l10": 4,
+        "h2h_matches": 15, "h2h_avg_corners": 9,
+    }
+
+
+def test_card_corner_history_omits_same_day_conflict_unplayed_and_unmeasured():
+    from netrattler_corner_history import corner_card_history
+    r = rows()[:10]
+    conflicted = dict(r[0], HC="5")
+    missing = dict(rows()[10], AC=None)
+    unplayed = dict(rows()[11], status="PST")
+    impossible = dict(rows()[12], HC=2.5)
+    future = dict(rows()[13], Date=str(date.today()))
+    assert corner_card_history(r + [conflicted, missing, unplayed, impossible, future, r[1]],
+                               "Arsenal", "Chelsea") == {
+        "h2h_matches": 9, "h2h_avg_corners": 10,
+    }
+    assert corner_card_history(r, "Arsenal", "Tottenham") == {
+        "home_corners_l10": 6, "home_venue_corners_l10": 6,
+    }
+
+
+def test_live_corner_tip_carries_measured_grid_windows(monkeypatch):
+    import btts_bot as b
+    monkeypatch.setenv("NETRATTLER_CORNER_REQUIRE_TEAM_STATS", "true")
+    monkeypatch.setenv("NETRATTLER_ORIGINAL_ONLY", "0")
+    monkeypatch.setattr(b, "_ntr_corner_history", lambda league: rows(), raising=False)
+    monkeypatch.setattr(b, "_ntr_observed_corner_quotes", lambda *args: {7.5: (1.60, "bookmaker")})
+    tip = b.analyze_corners_tip({"home": "Arsenal", "away": "Chelsea"}, "Premier League")
+    assert tip and tip["home_corners_l10"] == tip["home_venue_corners_l15"] == 6
+    assert tip["away_corners_l15"] == tip["away_venue_corners_l10"] == 4
+    assert tip["h2h_matches"] == 15 and tip["h2h_avg_corners"] == 10
+    assert tip["odds"] == 1.6 and tip["expected_corners"] == 10
