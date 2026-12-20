@@ -111,8 +111,8 @@ def test_new_goal_visual_palette_and_legacy_receipt(monkeypatch):
     v2 = dict(row,goal_layout=renderer.GOAL_LAYOUT)
     with Image.open(BytesIO(prod.render("goal",v2,now=NOW))) as new, Image.open(BytesIO(
         prod.render("goal",v1,now=NOW))) as old:
-        assert new.getpixel((390,205))[:3] == (255,211,91)  # filled gold banner
-        assert old.getpixel((390,205)) != new.getpixel((390,205))
+        assert new.getpixel((390,273))[:3] == (255,211,91)  # filled gold banner
+        assert old.getpixel((390,273)) != new.getpixel((390,273))
         assert new.getpixel((430,968))[:3] == (84,255,145)  # green model frame
     transport=Mock()
     transport._edit_photo.return_value=True
