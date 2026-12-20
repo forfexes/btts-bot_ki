@@ -1,30 +1,11 @@
 name: NETRATTLER Goal Hunter Live Backup
 
-on:
-  workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/netrattler_lmg_backup.yml
-  # Also scan when other proven NETRATTLER workflows complete.
-  # This bypasses missed Goal Hunter cron slots without requiring new secrets.
-  workflow_run:
-    workflows:
-      - NETRATTLER Post-Run Check
-      - NETRATTLER AI Tipp Bot
-      - NETRATTLER Odds Harvester V34
-      - NETRATTLER API-Football Targeted History
-      - NETRATTLER FPLCI Spielerstats Import
-      - NETRATTLER Footballdata.io Daily
-    types: [completed]
-  # Schedule paused pending approved premium card templates.
+# Disabled jobs must not queue competing runs against the five-minute scanner.
+"on":
+  workflow_dispatch: {}
 
 permissions:
   contents: read
-
-concurrency:
-  group: netrattler-lmg-free
-  cancel-in-progress: false
 
 jobs:
   scan:
