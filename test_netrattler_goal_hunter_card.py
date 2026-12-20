@@ -55,7 +55,7 @@ def test_new_goal_payload_real_route_has_no_fake_stats(monkeypatch,series15,seri
     assert prod.send(transport,"offline","123","goal",original,now=NOW,
           reserve=lambda state: True,confirm=lambda state: saved.append(state) or True)==717
     assert "goal_layout" not in original
-    assert saved[0]["original"]["goal_layout"] == "floating-l15-v1"
+    assert saved[0]["original"]["goal_layout"] == renderer.GOAL_LAYOUT
     sent=transport._send_photo.call_args.args[3]
     assert sent != old
     with Image.open(BytesIO(sent)) as pic:
@@ -102,3 +102,23 @@ def test_booking_send_and_settlement(monkeypatch,l15,l10,text):
            "quote_id":row["quote_id"],"status":"won","source":"offline"}]}
     assert prod.edit(transport,"offline",saved[0],dict(row,booking_layout="floating-l15-v1"),grade)
     assert transport._edit_photo.call_args.args[2]==717
+
+
+def test_new_goal_visual_palette_and_legacy_receipt(monkeypatch):
+    monkeypatch.setattr(prod, "require_release", lambda family: "offline-test")
+    row=goal()
+    v1 = dict(row,goal_layout=renderer.GOAL_LAYOUT_V1)
+    v2 = dict(row,goal_layout=renderer.GOAL_LAYOUT)
+    with Image.open(BytesIO(prod.render("goal",v2,now=NOW))) as new, Image.open(BytesIO(
+        prod.render("goal",v1,now=NOW))) as old:
+        assert new.getpixel((390,205))[:3] == (255,211,91)  # filled gold banner
+        assert old.getpixel((390,205)) != new.getpixel((390,205))
+        assert new.getpixel((430,968))[:3] == (84,255,145)  # green model frame
+    transport=Mock()
+    transport._edit_photo.return_value=True
+    grade={"verified":True,"legs":[{"fixture_id":row["fixture_id"],
+           "quote_id":row["quote_id"],"status":"won","source":"offline"}]}
+    history=prod.snapshot("goal",v1,NOW,"123")
+    history["message_id"]=718
+    assert prod.edit(transport,"offline",history,v1,grade)
+    assert transport._edit_photo.call_args.args[3] == prod.render("goal",v1,now=NOW,settlement=grade)
