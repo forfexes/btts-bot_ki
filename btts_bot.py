@@ -20597,7 +20597,10 @@ def analyze_corners_tip(fixture, league, target_date=None):
         diag["no_qualified_line"] = diag.get("no_qualified_line", 0) + 1
         return None
     edge, line_used, prob, quote, quote_source = max(candidates, key=lambda item: (item[0], item[2]))
+    from netrattler_corner_history import corner_card_history
+    card_history = corner_card_history(history, fixture["home"], fixture["away"], target_date)
     return {
+        **card_history,
         "match": f"{fixture['home']} vs {fixture['away']}", "league": league,
         "time": fixture.get("time_local") or fixture.get("time") or "", "tip": f"Over {line_used} Ecken",
         "selection": f"Over {line_used} Ecken", "line": float(line_used),
