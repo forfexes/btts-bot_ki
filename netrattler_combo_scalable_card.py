@@ -5,7 +5,7 @@ from PIL import ImageDraw
 
 from netrattler_candidate_settlement import COLORS, LABELS, grades
 from netrattler_clean_card_renderer import _logo
-from netrattler_combo_four_card import BLUE, GOLD, NAVY, WHITE, _canvas, _selection, _write
+from netrattler_combo_four_card import BLUE, GOLD, NAVY, WHITE, _canvas, _overall_result, _selection, _write
 from netrattler_master_cards import _png
 
 LAYOUT = "stadium-compact-combo-v1"
@@ -75,6 +75,9 @@ def render_scalable_combo(record, now, settlement=None):
 
     _write(draw, "FORMELQUOTE", 72, 1160, 510, 51, WHITE)
     _write(draw, f"{total:.2f}".replace(".", ","), 1032, 1160, 432, 56, GOLD, "rm")
+    if states:
+        result, color = _overall_result(states)
+        _write(draw, result, 561, 1220, 980, 35, color, "mm")
     draw.polygon(((390, 1285), (429, 1271), (421, 1305), (410, 1297),
                   (404, 1304), (404, 1292)), fill=BLUE)
     draw.line((405, 1292, 423, 1277), fill=NAVY, width=2)
