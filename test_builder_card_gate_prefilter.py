@@ -115,3 +115,18 @@ def test_funnel_keeps_card_gate_count_after_clear():
     finally:
         engine._LEG_FILTER = None
     assert engine.FUNNEL["after_card_gate"] == 2
+
+def test_anonymous_and_observed_alternative_never_share_gate_verdict(monkeypatch):
+    for reverse in (False, True):
+        calls = _patch(monkeypatch)
+        stats = {}
+        allow = gate.builder_leg_filter("2026-12-14", stats)
+        anonymous, verified = Leg(), Leg()
+        anonymous.line, anonymous.quote_id, anonymous.odds_observed = 0.5, "", None
+        verified.line, verified.quote_id = 1.5, "verified-alt"
+        legs = [(anonymous, False), (verified, True)]
+        for leg, accepted in (reversed(legs) if reverse else legs):
+            assert allow(leg) is accepted
+        assert allow(legs[1][0]) is True  # exact duplicate is still cached
+        assert stats == {"missing_provider_receipt": 1, "ok": 1}
+        assert calls == ["photo"]
