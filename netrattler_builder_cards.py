@@ -116,7 +116,7 @@ def render_builder_card(pick):
     out=io.BytesIO();im.save(out,format='PNG',optimize=True);return out.getvalue()
 
 
-def send_builder_card(token,chat,pick,log=print):
+def send_builder_card(token,chat,pick,log=print,*,cross_chat="",with_receipt=False):
     import os
     import netrattler_stats_match_cards as cards
     if os.getenv("NETRATTLER_ORIGINAL_ONLY", "0") == "1":
@@ -134,17 +134,25 @@ def send_builder_card(token,chat,pick,log=print):
             for out,leg in zip(record["legs"],checked.legs):
                 out["confirmed_starter"]=getattr(leg,"confirmed_starter",None)
                 out["player_photo_source"]=getattr(leg,"player_photo_source","")
-            mid=dispatch(cards,token,chat,record["category"],record,log)
+            category = record["category"]
+            target = cross_chat if with_receipt and category == "cross_mix" else chat
+            if not target:
+                log("BUILDER_CARD_DEFERRED: no explicit route for "+category)
+                return None
+            mid=dispatch(cards,token,target,category,record,log)
             if mid:
                 # The image uses a calculated combination, not an accepted
                 # bookmaker ticket. Keep this provenance on the original pick.
                 pick.estimated_odds=True
                 pick.formula_only=True
+                if with_receipt:
+                    # ExactTransport accepts only a positive ID from this exact chat.
+                    return {"ok":True,"result":{"message_id":mid,"chat":{"id":target}}}
             return mid
         except (ValueError,RuntimeError,OSError,TypeError,KeyError) as exc:
             log("BUILDER_CARD_DEFERRED: "+str(exc)[:150])
             return None
-    if not token or not chat:return None
+    if with_receipt or not token or not chat:return None
     from netrattler_visual_gate import validate_builder
     checked, reasons = validate_builder(pick)
     if reasons:
