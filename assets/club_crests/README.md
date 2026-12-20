@@ -9,3 +9,8 @@
   supplied by the project owner on 2026-12-13 (same provenance statement as above: owner-supplied, no documented re-use permission).
 
 - rfc_seraing.png, beerschot.png, west_ham_united.png, bristol_city.png: supplied by the project owner on 2026-12-13 (same provenance statement as above).
+
+
+- ofc_adiake.png: project-owner supplied and explicitly approved for use on 2026-12-20.
+  The uploaded PNG is the source; only near-white pixels connected to the outside were made transparent.
+  All visible source pixels are unchanged. No independent third-party licence is documented.

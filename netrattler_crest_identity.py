@@ -32,6 +32,7 @@ ALIASES = {
     'tanta sporting':'tanta', 'tanta sports':'tanta',
     'baladiyyat al mehalla':'baladiyyat el mahalla',
     'baladiyyat el mehalla':'baladiyyat el mahalla',
+    'olympique d adiake':'ofc adiake', 'olympique dadiake':'ofc adiake',
 
 }
 # Official fixture listing: https://tantaclub.net/fixtures/
@@ -49,6 +50,8 @@ _OFFICIAL_CRESTS = {
 # Owner-supplied crest files (provided by the project owner, 2026-12-13).
 # Exact club identity only; sha256 pins the committed bytes.
 _OWNER_CRESTS = {
+    "ofc adiake": ("assets/club_crests/ofc_adiake.png",
+                   "e6806e8d8115638c5042b2175ae5b642822ce4e9e10fec09a25c8d35c3be8af6"),
     "js el omrane": ("assets/club_crests/js_el_omrane.png",
                      "e13de31a9420a649debe99168ff38494967b41bb8431f3d5529e810fe0434e09"),
     "js omrane": ("assets/club_crests/js_el_omrane.png",
