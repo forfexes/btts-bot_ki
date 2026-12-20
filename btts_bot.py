@@ -28389,10 +28389,18 @@ def main():
             pass
         if len(_builder_prop_pool) >= 3:
             _builder_chat = TELEGRAM_GROUPS.get("builder")
+            _builder_original_only = env("NETRATTLER_ORIGINAL_ONLY", "0") == "1"
+            # Do not use TELEGRAM_GROUPS["combos"]: that mapping inherits Main.
+            _builder_cross_chat = os.getenv("TELEGRAM_GROUP_COMBOS", "").strip() if _builder_original_only else ""
+            _builder_props_chat = os.getenv("TELEGRAM_GROUP_PLAYER_PROPS", "").strip()
+            if _builder_cross_chat in (_builder_chat, _builder_props_chat):
+                _builder_cross_chat = ""
             if not _builder_chat:
                 log("   🏗️ Builder nicht gesendet: keine bestätigte TELEGRAM_GROUP_BUILDER-Zielgruppe", "WARN")
-            if _builder_chat:
+            if _builder_chat or _builder_cross_chat:
                 def _send_builder(msg):
+                    if not _builder_chat:
+                        return None
                     return send_telegram(msg, chat_id=_builder_chat)
 
                 def _send_builder_pick(pick, msg):
@@ -28402,9 +28410,13 @@ def main():
                     if pick.legs:
                         try:
                             from netrattler_builder_cards import send_builder_card
-                            mid = send_builder_card(TELEGRAM_TOKEN, _builder_chat, pick, log=log)
-                            if mid:
-                                return mid
+                            if _builder_original_only:
+                                receipt = send_builder_card(TELEGRAM_TOKEN, _builder_chat, pick, log=log,
+                                                            cross_chat=_builder_cross_chat, with_receipt=True)
+                            else:
+                                receipt = send_builder_card(TELEGRAM_TOKEN, _builder_chat, pick, log=log)
+                            if receipt:
+                                return receipt
                         except Exception as exc:
                             log(f"   🏗️ Builder-Bildfehler: {type(exc).__name__}", "WARN")
                     log("   🏗️ Builder nicht gesendet: Originalkarte unvollständig; kein Text-Fallback", "WARN")
@@ -28443,7 +28455,7 @@ def main():
                     pass
                 try:  # Modell-Builder (Fouls/Tackles, ohne Buchmacherquote)
                     import netrattler_model_builders as _mbld
-                    if os.getenv("NETRATTLER_PRELINEUP_MODEL_BUILDERS", "0") != "1":
+                    if not _builder_chat or os.getenv("NETRATTLER_PRELINEUP_MODEL_BUILDERS", "0") != "1":
                         raise RuntimeError("Modell-Builder nur mit bestaetigter Aufstellung (Lineup-Workflow)")
                     _mrows = list(globals().get("_NTR_MODEL_ROWS", []) or [])
                     _ntr_model_builder_sent = int(_mbld.run(_mrows, str(target_date), _send_builder, SUPABASE_URL, SUPABASE_KEY,
