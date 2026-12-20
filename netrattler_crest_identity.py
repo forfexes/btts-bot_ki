@@ -51,6 +51,8 @@ _OFFICIAL_CRESTS = {
 # Owner-supplied crest files (provided by the project owner, 2026-12-13).
 # Exact club identity only; sha256 pins the committed bytes.
 _OWNER_CRESTS = {
+    "real oviedo": ("assets/club_crests/real_oviedo.png",
+                    "970a5bea7180f2861d0d31e65c7d822dfeddbcf475de3b5342c8c6af9541ca14"),
     # "Guarda" is the exact production feed label for senior Guarda FC vs Beira-Mar.
     "guarda": ("assets/club_crests/guarda_fc.png",
                "a89248a1a3704bc1870d17fed137c858769d1cd5427ca27e506f52b5fb0e4cb5"),

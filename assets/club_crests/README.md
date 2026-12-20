@@ -19,3 +19,7 @@
 - guarda_fc.png: owner's 2026-12-20 Guarda FC JPEG, explicitly approved for use.
   Only dark pixels connected to the outside were made transparent; the shield's inner black band and all visible original pixels are unchanged.
   No independent third-party licence is documented.
+
+
+- real_oviedo.png: exact transparent PNG supplied and explicitly approved by the project owner on 2026-12-20.
+  The uploaded bytes are unchanged. No independent third-party licence is documented.

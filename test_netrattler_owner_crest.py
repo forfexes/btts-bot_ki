@@ -76,3 +76,25 @@ def test_guarda_owner_crest_stays_exact_and_has_transparent_exterior(monkeypatch
     monkeypatch.setattr(cards, "_BADGE_CACHE", {})
     monkeypatch.setattr(cards.requests, "get", deny_network)
     assert cards._badge_bytes("Guarda") == data
+
+def test_real_oviedo_owner_crest_offline_and_strict_asset(monkeypatch):
+    from netrattler_premium_live_bridge import _raw_asset
+
+    from hashlib import sha256
+
+    data = identity.owner_supplied_crest_bytes("Real Oviedo")
+    assert sha256(data).hexdigest() == "970a5bea7180f2861d0d31e65c7d822dfeddbcf475de3b5342c8c6af9541ca14"
+    assert data.startswith(b"\x89PNG")
+    assert identity.owner_supplied_crest_bytes("Real Oviedo CF") == data
+    for team in ("Oviedo", "Real Oviedo B", "Real Oviedo Femenino", "Real Oviedo U19", "Tenerife"):
+        assert not identity.owner_supplied_crest_bytes(team)
+    im = _raw_asset(data, "away", 40)
+    assert im.size == (100, 100)
+    assert im.getchannel("A").getextrema() == (0, 255)
+
+    def deny_network(*a, **k):
+        raise AssertionError("network used")
+
+    monkeypatch.setattr(cards, "_BADGE_CACHE", {})
+    monkeypatch.setattr(cards.requests, "get", deny_network)
+    assert cards._badge_bytes("Real Oviedo") == data
