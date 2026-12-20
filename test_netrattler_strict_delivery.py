@@ -20,7 +20,7 @@ def test_missing_source_or_kickoff_never_sends():
 
 def test_photo_receipt_only():
     cards=Mock()
-    cards.render_card.return_value=_master_png()
+    cards.render_card.return_value=_master_png(tight=True)
     cards._send_photo.return_value=123
     tip={"match":"QA HOME vs QA AWAY","oddsYes":2.56,"bookmaker":"Pinnacle","commence_time":"2099-11-25T18:00:00Z"}
     assert send_regular(cards,"QA","QA","over25",tip,"2099-11-25")==123
@@ -39,13 +39,20 @@ def test_actual_bot_has_no_original_mode_text_fallback():
     assert 'an_drop_post_shrink_' in source
 
 
-def _master_png(alter_header=False, blank=False, incomplete=False):
+def _master_png(alter_header=False, blank=False, incomplete=False, tight=False):
     image=load_master()
+    if tight:
+        from netrattler_stadium_portrait import TIGHT_DIMENSIONS
+        image=image.crop((0,0,*TIGHT_DIMENSIONS))
     if not blank:
         draw=ImageDraw.Draw(image)
         draw.rectangle((250,450,350,550),fill=(255,0,255))
         if not incomplete:
-            draw.rectangle((250,850,350,950),fill=(255,0,255))
+            if tight:
+                draw.rectangle((250,590,350,650),fill=(255,0,255))
+                draw.rectangle((250,975,350,1005),fill=(255,0,255))
+            else:
+                draw.rectangle((250,850,350,950),fill=(255,0,255))
     if alter_header:
         ImageDraw.Draw(image).rectangle((0,0,50,50),fill=(255,0,255))
     out=BytesIO()
@@ -57,10 +64,15 @@ def test_outgoing_invalid_or_altered_png_never_sends():
     tip={"match":"QA HOME vs QA AWAY","oddsYes":2.56,"bookmaker":"Pinnacle",
          "commence_time":"2099-11-25T18:00:00Z"}
     assert verified_regular_payload(_master_png())
-    for payload in (b"not PNG",_master_png(True),_master_png(blank=True),_master_png(incomplete=True)):
+    assert verified_regular_payload(_master_png(tight=True))
+    for payload in (b"not PNG",_master_png(True),_master_png(blank=True),_master_png(incomplete=True),
+                    _master_png(True,tight=True),_master_png(blank=True,tight=True),
+                    _master_png(incomplete=True,tight=True)):
         assert not verified_regular_payload(payload)
         cards.render_card.return_value=payload
         assert send_regular(cards,"QA","QA","over25",tip,"2099-11-25") is None
+    cards.render_card.return_value=_master_png()  # valid old layout, wrong for new Over 2.5 sends
+    assert send_regular(cards,"QA","QA","over25",tip,"2099-11-25") is None
     cards._send_photo.assert_not_called()
     cards.save_card.assert_not_called()
 
@@ -86,7 +98,7 @@ def test_conflicting_kickoff_evidence_blocks_before_render():
 
 def test_equivalent_timezone_offsets_do_not_conflict():
     cards=Mock()
-    cards.render_card.return_value=_master_png()
+    cards.render_card.return_value=_master_png(tight=True)
     cards._send_photo.return_value=123
     tip={"match":"QA HOME vs QA AWAY","oddsYes":2.56,"bookmaker":"Pinnacle",
          "commence_time":"2099-11-25T18:00:00Z",
@@ -101,7 +113,7 @@ def test_wrong_fixture_day_blocks_before_render():
     assert send_regular(cards,"QA","QA","over25",tip,"2099-11-25") is None
     cards.render_card.assert_not_called()
     cards._send_photo.assert_not_called()
-    cards.render_card.return_value=_master_png()
+    cards.render_card.return_value=_master_png(tight=True)
     cards._send_photo.return_value=123
     assert send_regular(cards,"QA","QA","over25",tip,"2099-11-26")==123
 
