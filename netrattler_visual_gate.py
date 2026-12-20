@@ -349,7 +349,14 @@ def builder_leg_filter(day, stats=None):
     cache = {}
 
     def allow(leg):
-        key = (str(getattr(leg, "player", "")), str(getattr(leg, "match", "")), str(getattr(leg, "category", "")))
+        # Names alone are not evidence: one line/source can be anonymous while
+        # a later line has a real provider receipt. Neither inherits a verdict.
+        key = tuple(repr(getattr(leg, field, None)) for field in (
+            "player", "team", "match", "category", "market", "line", "side", "direction",
+            "source", "fixture_provider", "fixture_id", "home_id", "away_id",
+            "player_id", "player_team_id", "quote_id", "quote_observed_at",
+            "odds_observed", "odds", "estimated", "kickoff",
+        ))
         if key in cache:
             return cache[key]
         if time.monotonic() > deadline:

@@ -4,6 +4,8 @@ name: NETRATTLER Strict Card Delivery QA
     branches: [main]
     paths:
       - btts_bot.py
+      - netrattler_visual_gate.py
+      - test_builder_card_gate_prefilter.py
       - netrattler_builder_guard.py
       - test_netrattler_strict_combo_ranking.py
       - netrattler_*.py
@@ -13,6 +15,8 @@ name: NETRATTLER Strict Card Delivery QA
     branches: [qa/strict-card-delivery-no-text-bypass]
     paths:
       - btts_bot.py
+      - netrattler_visual_gate.py
+      - test_builder_card_gate_prefilter.py
       - netrattler_builder_guard.py
       - test_netrattler_strict_combo_ranking.py
       - netrattler_strict_delivery.py
@@ -142,6 +146,8 @@ jobs:
           NETRATTLER_BLOCK_OVERPAINTED_MASTERS: '1'
           NETRATTLER_FULL_TRANSPORT_QA: output/full-transport-qa
         run: python -m pytest -q test_netrattler_full_transport_qa.py
+      - name: Check Builder receipt-specific candidate cache
+        run: python -m pytest -q test_builder_card_gate_prefilter.py -k 'anonymous_and_observed or same_leg_is_checked_once'
       - name: Run ordinary combo ranking and mock photo transport in isolation
         run: python -m pytest -q test_netrattler_strict_combo_ranking.py
       - uses: actions/upload-artifact@v4
