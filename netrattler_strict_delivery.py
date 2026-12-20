@@ -6,7 +6,10 @@ from PIL import Image, ImageChops
 from netrattler_premium_live_bridge import _split_match, _book_price
 from netrattler_visual_gate import club_same
 from netrattler_scorer_qualification import qualifies
-from netrattler_stadium_portrait import REGULAR, DIMENSIONS, load_master, _verified_time, regular_card_version
+from netrattler_stadium_portrait import (
+    REGULAR, DIMENSIONS, TIGHT_DIMENSIONS, TIGHT_CARD_VERSIONS,
+    load_master, _verified_time, regular_card_version,
+)
 
 def scorer_eligible(tip):
     try:
@@ -21,15 +24,18 @@ def scorer_eligible(tip):
     except (ValueError,TypeError,AttributeError):
         return False,"invalid_scorer"
 
-def verified_regular_payload(payload):
+def verified_regular_payload(payload, *, expected_dimensions=None):
     """Validate the actual outgoing PNG against the pinned owner master."""
     if not isinstance(payload, (bytes, bytearray)):
         return False
     try:
         master = load_master()
         with Image.open(BytesIO(payload)) as source:
-            if source.format != "PNG" or source.size != DIMENSIONS:
+            valid_sizes = ((expected_dimensions,) if expected_dimensions is not None
+                           else (DIMENSIONS, TIGHT_DIMENSIONS))
+            if source.format != "PNG" or source.size not in valid_sizes:
                 return False
+            is_tight = source.size == TIGHT_DIMENSIONS
             source.verify()
         with Image.open(BytesIO(payload)) as source:
             image = source.convert("RGB")
@@ -39,8 +45,12 @@ def verified_regular_payload(payload):
             return False
         # A blank owner master is not a rendered tip. Both the matchup area
         # and the selection/price area must contain actual data overlays.
-        for box in ((40, 400, DIMENSIONS[0]-40, 520),
-                    (40, 900, DIMENSIONS[0]-40, 1170)):
+        # The shortened formats still require the matchup, selection and
+        # visible result panel. Tall legacy guards remain unchanged.
+        required = ((40, 550, DIMENSIONS[0]-40, 692), (40, 952, DIMENSIONS[0]-40, 1024)) if is_tight else (
+            (40, 900, DIMENSIONS[0]-40, 1170),
+        )
+        for box in ((40, 400, DIMENSIONS[0]-40, 520), *required):
             if ImageChops.difference(master.crop(box), image.crop(box)).getbbox() is None:
                 return False
         return True
@@ -101,7 +111,8 @@ def send_regular(cards,token,chat,market,tip,target_date,log=print):
             row = attach_form(attach(row))
         entries=[(market,row)]
         payload=cards.render_card(entries,target_date)
-        if not verified_regular_payload(payload):
+        expected = TIGHT_DIMENSIONS if market in TIGHT_CARD_VERSIONS else DIMENSIONS
+        if not verified_regular_payload(payload, expected_dimensions=expected):
             log("ORIGINAL_CARD_DEFERRED: invalid or altered original PNG")
             return None
         if kickoff <= datetime.now(timezone.utc):

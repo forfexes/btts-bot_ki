@@ -20,7 +20,10 @@ VERSION = "master-background-20261127"
 PREVIOUS_COMPACT = {"1x2": "compact-1x2-20261205", "btts": "compact-btts-20261206"}
 STAMPED_1X2 = "compact-1x2-20261207"
 ONE_X_TWO_VERSION = "compact-1x2-20261209-form"
-BTTS_VERSION = "compact-btts-20261207"
+BTTS_VERSION = "compact-btts-20261220-tight"
+TIGHT_CARD_VERSIONS = {"btts": BTTS_VERSION, "over25": "compact-over25-20261220-tight"}
+TIGHT_DIMENSIONS = (1122, 1122)
+PREVIOUS_TALL = {"btts": "compact-btts-20261207", "over25": "compact-over25-20261206"}
 COMPACT_EXTRA = {"over25": "compact-over25-20261206", "btts_ht": "compact-btts-ht-20261206",
                  "over15_ht": "compact-over15-ht-20261206", "var": "compact-var-20261206"}
 REGULAR = frozenset({"btts", "over25", "btts_ht", "over15_ht", "1x2", "var"})
@@ -147,13 +150,14 @@ def _h2h_rows(tip, kickoff, home, away):
 
 
 def regular_card_version(market):
-    return {"1x2": ONE_X_TWO_VERSION, "btts": BTTS_VERSION, **COMPACT_EXTRA}.get(market, VERSION)
+    return {"1x2": ONE_X_TWO_VERSION, **COMPACT_EXTRA, **TIGHT_CARD_VERSIONS}.get(market, VERSION)
 
 
 def can_edit_regular_layout(market, version):
     return market in REGULAR and (
         version == regular_card_version(market) or
         version == VERSION or
+        (market in PREVIOUS_TALL and version == PREVIOUS_TALL[market]) or
         (market == "1x2" and version == STAMPED_1X2) or
         (market in PREVIOUS_COMPACT and version == PREVIOUS_COMPACT[market])
     )
@@ -180,11 +184,13 @@ def render_regular(market, selection, tip, home, away, first, second, price, res
     historical_version = tip.get("card_template_version") if result is not None else None
     previous_compact = market in PREVIOUS_COMPACT and historical_version == PREVIOUS_COMPACT[market]
     historical = historical_version == VERSION
+    compact_body = (market in TIGHT_CARD_VERSIONS and
+                    (result is None or historical_version == TIGHT_CARD_VERSIONS[market]))
     kickoff_reader = _verified_time if historical or previous_compact else _verified_regular_time
     kick = kickoff_reader(tip).replace(" Uhr", "")
     spec = dict(title=TITLES[market], tip=selection, odds=price, prob=prob, optional_prob=True,
                 league=str(tip.get("league") or "").strip() or None,
-                kickoff=kick or None, result=state, stats=[],
+                kickoff=kick or None, result=state, stats=[], compact_body=compact_body,
                 regular_presentation=(market in {"btts", "over25", "btts_ht", "over15_ht"}))
     if market == "btts" and not (result is not None and tip.get("card_template_version") == VERSION):
         from netrattler_one_x_two_card import render_btts

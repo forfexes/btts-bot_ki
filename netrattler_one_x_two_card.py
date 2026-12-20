@@ -114,14 +114,20 @@ def _telegram_brand(im, y=1324):
     _text(im,(x+mark_w+gap,y),handle,28,WHITE,slant=True,anchor="lm")
 
 
-def _finish(im, original, result="OFFEN"):
-    _box(im,(58,1212,1064,1284),BLUE,16)
-    _text(im,(89,1248),"AUSWERTUNG",24,CYAN,anchor="lm",slant=True)
+def _finish(im, original, result="OFFEN", *, compact_body=False):
+    top = 952 if compact_body else 1212
+    _box(im, (58, top, 1064, top+72), BLUE, 16)
+    _text(im,(89,top+36),"AUSWERTUNG",24,CYAN,anchor="lm",slant=True)
     result=result or "OFFEN"
     c=GREEN if result.startswith("GEWONNEN") else RED if result.startswith("VERLOREN") else WHITE
-    _text(im,(1034,1248),result,29,c,anchor="rm",width=681)
-    _telegram_brand(im)
+    _text(im,(1034,top+36),result,29,c,anchor="rm",width=681)
+    _telegram_brand(im, top+112)
     im.paste(original.crop((0,0,W,HEADER)),(0,0))
+    if compact_body:
+        from netrattler_stadium_portrait import TIGHT_DIMENSIONS
+        # The original header, club art and selection stay at their native
+        # size. Remove the empty pitch band, rather than stretching artwork.
+        im = im.crop((0, 0, *TIGHT_DIMENSIONS))
     return png(im)
 
 def png(im):
@@ -226,7 +232,7 @@ def render_btts(spec, home, away, first, second):
     result = spec.get("result") or "OFFEN"
     if spec.get("final_score"):
         result = f"{result} · {spec['final_score']}"
-    return _finish(im, original, result)
+    return _finish(im, original, result, compact_body=spec.get("compact_body", False))
 
 
 def render_regular_market(market, spec, home, away, first, second):
@@ -251,4 +257,4 @@ def render_regular_market(market, spec, home, away, first, second):
     result = spec.get("result") or "OFFEN"
     if spec.get("final_score"):
         result = f"{result} · {spec['final_score']}"
-    return _finish(im, original, result)
+    return _finish(im, original, result, compact_body=spec.get("compact_body", False))
