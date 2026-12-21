@@ -2,6 +2,7 @@
 """Offline regression: Telegram delivery must be reflected in stored builders."""
 import json
 import unittest
+from dataclasses import replace
 from unittest.mock import patch
 import netrattler_builder_engine as engine
 
@@ -28,7 +29,7 @@ class BuilderDeliveryTests(unittest.TestCase):
                                        3.01, .1, False, "2026-10-16")
         self.rows = []
 
-    def _run(self, result, *, existing=None, chat_id=None):
+    def _run(self, result, *, existing=None, chat_id=None, logger=None):
         def save(*args, **kwargs):
             self.rows.append(json.loads(kwargs["data"]))
             return _Post()
@@ -38,7 +39,7 @@ class BuilderDeliveryTests(unittest.TestCase):
               patch.object(engine.requests, "post", side_effect=save)):
             sent, _ = engine.run_builder_engine([], lambda _: result,
                                                 supabase_url="https://supabase.invalid",
-                                                supabase_key="test", chat_id=chat_id)
+                                                supabase_key="test", chat_id=chat_id, logger=logger)
         return sent
 
     def test_match_cap_counts_only_confirmed_telegram_delivery(self):
@@ -54,6 +55,21 @@ class BuilderDeliveryTests(unittest.TestCase):
                                            "2026-10-16", self.pick.legs, limit=4))
         self.assertEqual(observed[0]["telegram_sent"], "eq.true")
         self.assertEqual(observed[0]["status"], "neq.void")
+
+    def test_cross_mix_reports_only_verified_fixture_candidates_and_chat_receipts(self):
+        a, b = self.pick.legs
+        self.pick.legs = [replace(a, fixture_id="one"), replace(b, fixture_id="two")]
+        events = []
+        self.assertEqual(self._run(None, logger=events.append), 0)
+        self.assertIn("MASTER CROSS-MIX generated=1 · confirmed_receipts=0", events)
+        events.clear()
+        reply = {"ok": True, "result": {"message_id": 87, "chat": {"id": -10012}}}
+        self.assertEqual(self._run(reply, logger=events.append), 1)
+        self.assertIn("MASTER CROSS-MIX generated=1 · confirmed_receipts=1", events)
+        events.clear()
+        self.pick.legs[1] = replace(b, fixture_id="one")
+        self.assertEqual(self._run(reply, logger=events.append), 1)
+        self.assertIn("MASTER CROSS-MIX generated=0 · confirmed_receipts=0", events)
 
     def test_numeric_message_id_is_recorded(self):
         self.assertEqual(self._run(12345), 1)
