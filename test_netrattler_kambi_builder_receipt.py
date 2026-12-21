@@ -139,6 +139,65 @@ class KambiBuilderReceipt(unittest.TestCase):
                                     "outcome_participant_absent": 1}})
         self.assertTrue(all("quote_id" not in r for r in rows))
 
+    def test_shared_event_participant_replays_real_collector_with_exact_official_identity(self):
+        names = (("Sabah Kerjota", 201), ("Boris Petrov", 202))
+
+        def run(mutator=lambda offer_list: offer_list, getter=None):
+            raw_offers = []
+            for index, (name, alternate) in enumerate(names):
+                for offer_index in range(2):
+                    current_offer = 110 + index * 2 + offer_index
+                    outcome = {**OUTCOME, "id": 300 + index * 2 + offer_index,
+                               "betOfferId": current_offer, "participant": name,
+                               "participantId": alternate}
+                    criterion = OFFER["criterion"]
+                    if offer_index:
+                        criterion = {"label": "Player shots"}
+                        outcome.update(label="Over 1.5", type="OT_OVER", line=1500)
+                    raw_offers.append({**OFFER, "id": current_offer, "criterion": criterion,
+                                       "outcomes": [outcome]})
+            payload = {"events": [EVENT], "betOffers": mutator(raw_offers)}
+            counters = []
+            import os
+            with patch.dict(os.environ, {"NETRATTLER_PROP_WORKERS": "1"}, clear=True), \
+                 patch.object(sources, "_KAMBI_HOSTS", ["https://example.test"]), \
+                 patch.object(sources, "_KAMBI_BRANDS", ["ub"]), \
+                 patch.object(sources, "_KAMBI_LIST_CACHE", {}), \
+                 patch.object(sources, "X1_SNAPSHOT", []), \
+                 patch.object(sources, "_get_json", return_value={"events": [{"event": EVENT}]}), \
+                 patch.object(sources, "_kambi_prop_offer", return_value=(payload, SEEN)), \
+                 patch.object(sources, "fetch_1xbet_player_props", return_value=[]), \
+                 patch.object(sources, "fetch_oddspedia_player_props", return_value=[]), \
+                 patch.object(sources, "fetch_footymetrics_player_props", return_value=[]):
+                def attach(vals):
+                    counters.append(attach_kambi_receipts(vals, get=getter or api(), same_club=same, now=NOW))
+                rows = sources.collect_extra_player_props([{"home": "Pafos FC", "away": "Hearts"}],
+                                                          prepare_receipts=attach)
+            return {(r["player"], r["category"]): r for r in rows}, counters[0]
+
+        good, stats = run()
+        self.assertEqual(set(good), {(name, market) for name, _ in names for market in ("score", "shots")})
+        self.assertEqual(good["Sabah Kerjota", "score"]["player_id"], "901")
+        self.assertEqual(good["Boris Petrov", "shots"]["player_id"], "902")
+        self.assertEqual(good["Sabah Kerjota", "shots"]["quote_id"], "kambi:ub:101:111:301:104")
+        self.assertEqual(stats["resolved"], 4)
+        self.assertEqual(stats["requests"], 3)
+
+        def change(index, **fields):
+            def mutate(offers):
+                offers[index]["outcomes"][0].update(fields)
+                return offers
+            return mutate
+
+        for edit in (change(0, participantId=None), change(0, participantId=202),
+                     change(0, participantId=203), change(0, id=301)):
+            blocked, statistics = run(edit)
+            self.assertNotIn("quote_id", blocked["Sabah Kerjota", "score"])
+            self.assertIn("conflicting_native_identity", statistics["rejected"])
+
+        ambiguous, _ = run(getter=api(home=[OTHER, PLAYER]))
+        self.assertNotIn("quote_id", ambiguous["Sabah Kerjota", "score"])
+
     def test_same_native_participant_multiple_names_is_not_identity(self):
         rows = [dict(ROW, **receipt()), dict(ROW, player="Boris Petrov", **receipt(
             player="Boris Petrov", outcome={**OUTCOME, "participant": "Boris Petrov", "id": 105}))]
