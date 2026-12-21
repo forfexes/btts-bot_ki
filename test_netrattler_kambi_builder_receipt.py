@@ -65,7 +65,7 @@ class KambiBuilderReceipt(unittest.TestCase):
     def test_exact_identity_preserves_native_receipt_and_source_capture(self):
         row = dict(ROW, **receipt())
         stats = attach_kambi_receipts([row], get=api(), same_club=same, now=NOW)
-        self.assertEqual(stats, {"resolved": 1, "requests": 3})
+        self.assertEqual(stats, {"resolved": 1, "requests": 3, "rejected": {}})
         self.assertEqual((row["fixture_id"], row["home_id"], row["away_id"], row["player_id"], row["player_team_id"]),
                          ("801", "802", "803", "901", "803"))
         self.assertEqual(row["team"], "Hearts")
@@ -199,6 +199,16 @@ class KambiBuilderReceipt(unittest.TestCase):
             self.assertIs(original, payload)
             self.assertIsNotNone(captured)
             self.assertEqual(request.call_count, 2)
+
+    def test_pre_lookup_diagnostics_distinguish_staleness_and_club_mismatch(self):
+        good = dict(ROW, **receipt())
+        stale = dict(ROW, **receipt(observed_at="2026-12-20T14:39:59Z"))
+        mismatched = dict(good, match="Hearts vs Pafos FC")
+        stats = attach_kambi_receipts([stale, mismatched], get=api(), same_club=same, now=NOW)
+        self.assertEqual(stats, {"resolved": 0, "requests": 0,
+                                "rejected": {"ordered_club_mismatch": 1, "stale_observation": 1}})
+        self.assertNotIn("quote_id", stale)
+        self.assertNotIn("quote_id", mismatched)
 
     def test_quote_capture_is_not_cache_access(self):
         key = ("https://example.test", "ub", "101")
