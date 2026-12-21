@@ -1886,23 +1886,47 @@ def _results_by_day(results: Sequence[Dict[str, Any]]) -> Dict[str, List[Dict[st
 
 
 def _wrong_competition_for_confirmed_melbourne_men(tip, result, home, away, day):
-    """Scope a verified ESPN ingestion alias collision to one exact men's fixture.
+    """Exclude only identified copies of the same-day women's derby.
 
-    The two senior derbies shared names and date; ESPN's saved competition was
-    only "regular-season". The women's final must remain valid for women's
-    tips. Unclassified tips and all other conflicts remain fail-closed.
+    The stored ESPN row and the public scoreboard/detail adapters carry the
+    provider identity in different fields. Keep untyped conflicts fail-closed.
     """
     data = unpack(tip)
-    return (
-        day == "2026-12-19"
-        and str(home).strip().casefold() == "melbourne city"
-        and str(away).strip().casefold() == "melbourne victory"
-        and str(data.get("league") or "").strip().casefold() == "australia - a league"
-        and str(result.get("source") or "").lower().strip() == "espn"
-        and str(result.get("event_id") or "") == "401913220"
-        and norm(result.get("home_team") or "") == "melbourne city"
-        and norm(result.get("away_team") or "") == "melbourne victory"
-    )
+    if (day != "2026-12-19" or str(result.get("match_date") or "") != day
+            or str(home).strip().casefold() != "melbourne city"
+            or str(away).strip().casefold() != "melbourne victory"
+            or str(data.get("league") or "").strip().casefold() != "australia - a league"
+            or norm(result.get("home_team")) != "melbourne city"
+            or norm(result.get("away_team")) != "melbourne victory"):
+        return False
+
+    source = str(result.get("source") or "").strip().casefold()
+    table = str(result.get("_result_table") or "").strip().casefold()
+    if source == "espn" and str(result.get("event_id") or "") == "401913220":
+        return True  # Stored match_results representation (#150).
+
+    nested = result.get("raw")
+    if not isinstance(nested, dict) or score_row(result)[2:] != (0, 1):
+        return False
+
+    if table == "espn" and not source:
+        # ESPN public scoreboard stores the provider event in raw instead of
+        # the result-table event_id column.
+        return str(nested.get("id") or "") == "401913220"
+    if source == table == "fotmob":
+        # Exact A-League Women Round 8 event on the provider match page.
+        return str(nested.get("id") or nested.get("matchId") or "") == "1000020346"
+    if source == table == "sofascoredetail":
+        # The detail adapter omits league at the top level. Use the native
+        # tournament and finished status, not team names or the score alone.
+        tournament = nested.get("tournament")
+        status = nested.get("status")
+        if not isinstance(tournament, dict) or not isinstance(status, dict):
+            return False
+        return (str(tournament.get("name") or "").strip().casefold() in
+                {"a-league, women", "a-league women"}
+                and str(status.get("type") or "").casefold() == "finished")
+    return False
 
 
 def _find_result_strict(tip: Dict[str, Any], results: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -2101,6 +2125,8 @@ def _lenient_find_result(tip: Dict[str, Any], results: Sequence[Dict[str, Any]])
         ok_a = _strict_team_match(tip_away, away) or _contained_team_match(tip_away, away)
         if not (ok_h and ok_a) and not _anchored_pair_match(tip_home, tip_away, home, away) \
                 and not _reviewed_alias_pair(tip_home, tip_away, home, away):
+            continue
+        if _wrong_competition_for_confirmed_melbourne_men(tip, unpack(row), tip_home, tip_away, tip_day):
             continue
         if _category_flags(unpack(row).get("league"), home, away) != tip_flags:
             continue
