@@ -1885,6 +1885,26 @@ def _results_by_day(results: Sequence[Dict[str, Any]]) -> Dict[str, List[Dict[st
     return idx
 
 
+def _wrong_competition_for_confirmed_melbourne_men(tip, result, home, away, day):
+    """Scope a verified ESPN ingestion alias collision to one exact men's fixture.
+
+    The two senior derbies shared names and date; ESPN's saved competition was
+    only "regular-season". The women's final must remain valid for women's
+    tips. Unclassified tips and all other conflicts remain fail-closed.
+    """
+    data = unpack(tip)
+    return (
+        day == "2026-12-19"
+        and str(home).strip().casefold() == "melbourne city"
+        and str(away).strip().casefold() == "melbourne victory"
+        and str(data.get("league") or "").strip().casefold() == "australia - a league"
+        and str(result.get("source") or "").lower().strip() == "espn"
+        and str(result.get("event_id") or "") == "401913220"
+        and norm(result.get("home_team") or "") == "melbourne city"
+        and norm(result.get("away_team") or "") == "melbourne victory"
+    )
+
+
 def _find_result_strict(tip: Dict[str, Any], results: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """Find a result only when date + both team identities agree. No fuzzy fallback."""
     tip_home, tip_away, _ = match_parts(tip)
@@ -1913,6 +1933,8 @@ def _find_result_strict(tip: Dict[str, Any], results: Sequence[Dict[str, Any]]) 
         if not (_strict_team_match(tip_home, home) and _strict_team_match(tip_away, away)):
             continue
         raw = unpack(row)
+        if _wrong_competition_for_confirmed_melbourne_men(tip, raw, tip_home, tip_away, tip_day):
+            continue
         matches.append({
             "home": home,
             "away": away,
