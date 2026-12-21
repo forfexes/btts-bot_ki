@@ -22,3 +22,5 @@ jobs:
         run: python -m py_compile netrattler_builder_engine.py netrattler_builder_concepts_v2.py test_prop_ladders_cards_20261105.py test_netrattler_booking_size_family.py
       - name: Run ladder regression tests
         run: python -m pytest -q test_prop_ladders_cards_20261105.py test_netrattler_booking_size_family.py test_netrattler_builder_styles.py test_netrattler_builder_concepts_v2.py test_netrattler_1x_verified_props.py
+      - name: Replay Kambi Builder receipts through the production pool
+        run: python -m pytest -q test_netrattler_kambi_builder_receipt.py

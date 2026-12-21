@@ -1,0 +1,217 @@
+"""Offline replay of a labelled native Kambi quote, not an actual current tip."""
+import unittest
+import ast
+import re
+from pathlib import Path
+from types import SimpleNamespace
+from copy import deepcopy
+from unittest.mock import patch
+
+import netrattler_prop_sources as sources
+from netrattler_kambi_builder_receipt import attach_kambi_receipts, native_quote
+from netrattler_runtime_patch import fetch_kambi_player_props_rich
+
+
+SEEN = "2026-12-20T14:50:00Z"
+NOW = "2026-12-20T14:55:00Z"
+START = "2026-12-20T15:00:00Z"
+EVENT = {"id": 101, "homeName": "Pafos FC", "awayName": "Hearts", "start": START, "state": "NOT_STARTED"}
+OUTCOME = {"id": 103, "betOfferId": 102, "eventParticipantId": 104, "participant": "Sabah Kerjota",
+           "status": "OPEN", "changedDate": "2026-12-20T10:00:00Z", "label": "Yes", "type": "OT_YES",
+           "odds": 2600}
+OFFER = {"id": 102, "eventId": 101, "criterion": {"label": "Anytime Goalscorer"}, "outcomes": [OUTCOME]}
+PLAYER = {"id": 901, "name": "Sabah Kerjota"}
+OTHER = {"id": 902, "name": "Boris Petrov"}
+FIXTURE = {"fixture": {"id": 801, "date": START, "status": {"short": "NS"}},
+           "teams": {"home": {"id": 802, "name": "Pafos FC"}, "away": {"id": 803, "name": "Hearts"}}}
+ROW = {"source": "kambi_ub", "match": "Pafos FC vs Hearts", "player": "Sabah Kerjota",
+       "line": .5, "odds": 2.6, "market": "Anytime Goalscorer", "category": "score"}
+
+
+def same(a, b):
+    return str(a or "").casefold() == str(b or "").casefold()
+
+
+def receipt(event=None, offer=None, outcome=None, detail=None, **extra):
+    settings = dict(brand="ub", observed_at=SEEN, category="score",
+                    market=ROW["market"], player=ROW["player"], line=.5, odds=2.6)
+    return native_quote(EVENT if event is None else event, OFFER if offer is None else offer,
+                        OUTCOME if outcome is None else outcome,
+                        detail={"events": [EVENT]} if detail is None else detail, **{**settings, **extra})
+
+
+def api(fixtures=None, home=None, away=None):
+    fixtures = [FIXTURE] if fixtures is None else fixtures
+    home = [OTHER] if home is None else home
+    away = [PLAYER] if away is None else away
+    def get(path, params):
+        if path == "/fixtures":
+            return fixtures
+        tid = params["team"]
+        return [{"team": {"id": int(tid)}, "players": home if tid == "802" else away}]
+    return get
+
+
+class KambiBuilderReceipt(unittest.TestCase):
+    def assert_blocked(self, *, change=None, getter=None, now=NOW, max_calls=13):
+        row = dict(ROW, **receipt())
+        if change:
+            row.update(change)
+        stats = attach_kambi_receipts([row], get=getter or api(), same_club=same, now=now, max_calls=max_calls)
+        self.assertEqual(stats["resolved"], 0)
+        self.assertNotIn("quote_id", row)
+        return stats
+
+    def test_exact_identity_preserves_native_receipt_and_source_capture(self):
+        row = dict(ROW, **receipt())
+        stats = attach_kambi_receipts([row], get=api(), same_club=same, now=NOW)
+        self.assertEqual(stats, {"resolved": 1, "requests": 3})
+        self.assertEqual((row["fixture_id"], row["home_id"], row["away_id"], row["player_id"], row["player_team_id"]),
+                         ("801", "802", "803", "901", "803"))
+        self.assertEqual(row["team"], "Hearts")
+        self.assertEqual(row["quote_id"], "kambi:ub:101:102:103:104")
+        self.assertEqual(row["quote_observed_at"], "2026-12-20T14:50:00+00:00")
+        self.assertEqual(row["odds"], 2.6)
+
+    def test_normal_parsers_keep_original_payload(self):
+        with patch.object(sources, "_KAMBI_HOSTS", ["https://example.test"]), \
+             patch.object(sources, "_KAMBI_LIST_CACHE", {}), \
+             patch.object(sources, "_get_json", return_value={"events": [{"event": EVENT}]}), \
+             patch.object(sources, "_kambi_prop_offer", return_value=({"events": [EVENT], "betOffers": [OFFER]}, SEEN)):
+            for parser in (sources.fetch_kambi_player_props, fetch_kambi_player_props_rich):
+                rows = parser("Pafos FC", "Hearts")
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0]["_kambi_observation"]["outcome_id"], "103")
+
+    def test_scope_and_explicit_outcome_required(self):
+        for opts in (
+            {"market": "Goalscorer"}, {"market": "First Goalscorer"}, {"market": "Anytime 2+ Goalscorer"},
+            {"outcome": {**OUTCOME, "status": "SUSPENDED"}},
+            {"outcome": {**OUTCOME, "type": "OT_NO", "label": "No"}},
+            {"outcome": {**OUTCOME, "eventParticipantId": None}},
+            {"outcome": {**OUTCOME, "betOfferId": 999}}, {"offer": {**OFFER, "eventId": 999}},
+            {"outcome": {**OUTCOME, "line": 2000}}, {"outcome": {**OUTCOME, "participant": ""}},
+            {"outcome": {**OUTCOME, "participant": "S. Kerjota"}, "player": "S. Kerjota"},
+            {"detail": {"events": [{**EVENT, "start": "2026-12-20T16:00:00Z"}]}},
+            {"detail": {"events": [EVENT, EVENT]}}, {"detail": {"events": []}}, {"detail": {"events": None}},
+            {"observed_at": None}, {"observed_at": START},
+        ):
+            with self.subTest(opts=opts):
+                self.assertEqual(receipt(**opts), {})
+
+    def test_over_requires_explicit_half_line(self):
+        raw = {**OUTCOME, "type": "OT_OVER", "label": "Over 1.5", "line": 1500}
+        self.assertTrue(receipt(outcome=raw, category="shots", market="Player shots", line=1.5))
+        self.assertEqual(receipt(outcome={**raw, "line": 2500}, category="shots", market="Player shots", line=1.5), {})
+        self.assertEqual(receipt(outcome={**raw, "label": "Over 0.5"}, category="shots", market="Player shots", line=1.5), {})
+        self.assertEqual(receipt(outcome={**raw, "label": "Over 2", "line": 2000}, category="shots", market="Player shots", line=2), {})
+
+    def test_stale_mismatch_and_budget_fail_closed(self):
+        misdate = deepcopy(FIXTURE)
+        misdate["fixture"]["date"] = "2026-12-20T15:01:00Z"
+        swapped = deepcopy(FIXTURE)
+        swapped["teams"]["home"], swapped["teams"]["away"] = swapped["teams"]["away"], swapped["teams"]["home"]
+        for bad in (api([misdate]), api([swapped]), api([FIXTURE, FIXTURE]), api(home=[PLAYER]), api(away=[{"id": 901, "name": "S. Kerjota"}])):
+            self.assert_blocked(getter=bad)
+        self.assert_blocked(now="2026-12-20T14:49:59Z")
+        self.assert_blocked(now=START)
+        for field in ("market", "odds", "line", "source", "player"):
+            self.assert_blocked(change={field: "different"})
+        self.assertEqual(self.assert_blocked(max_calls=2)["requests"], 2)
+        row = dict(ROW, **receipt(observed_at="2026-12-20T14:39:59Z"))
+        self.assertEqual(attach_kambi_receipts([row], get=api(), same_club=same, now=NOW)["requests"], 0)
+
+    def test_same_native_participant_multiple_names_is_not_identity(self):
+        rows = [dict(ROW, **receipt()), dict(ROW, player="Boris Petrov", **receipt(
+            player="Boris Petrov", outcome={**OUTCOME, "participant": "Boris Petrov", "id": 105}))]
+        self.assertEqual(attach_kambi_receipts(rows, get=api(), same_club=same, now=NOW)["resolved"], 0)
+
+    def test_collector_does_not_replace_verified_quote_with_higher_anonymous_price(self):
+        import os
+        from contextlib import ExitStack
+        native = dict(ROW, **receipt())
+        anonymous = dict(ROW, source="1xbet", odds=5.0)
+        fx = [{"home": "Pafos FC", "away": "Hearts"}]
+
+        def run(getter):
+            with ExitStack() as stack:
+                stack.enter_context(patch.dict(os.environ, {"NETRATTLER_PROP_WORKERS": "1"}, clear=True))
+                for key, value in {"_KAMBI_BRANDS": ["ub"], "X1_SNAPSHOT": []}.items():
+                    stack.enter_context(patch.object(sources, key, value))
+                for key, value in {"fetch_kambi_player_props": [native], "fetch_1xbet_player_props": [anonymous],
+                                   "fetch_oddspedia_player_props": [], "fetch_footymetrics_player_props": []}.items():
+                    stack.enter_context(patch.object(sources, key, return_value=value))
+                rows = sources.collect_extra_player_props(fx, prepare_receipts=lambda vals: (
+                    attach_kambi_receipts(vals, get=getter, same_club=same, now=NOW)))
+                self.assertEqual(len(rows), 1)
+                return rows[0]
+
+        good = run(api())
+        self.assertEqual((good["source"], good["odds"]), ("kambi_ub", 2.6))
+        self.assertIn("quote_id", good)
+        self.assertNotIn("_kambi_observation", good)
+        bad = run(api(fixtures=[]))
+        self.assertEqual((bad["source"], bad["odds"]), ("1xbet", 5.0))
+        self.assertNotIn("quote_id", bad)
+
+    def test_receipt_reaches_real_builder_pool_and_visual_prefilter(self):
+        # Load the actual Builder code without importing monolithic bot startup.
+        from netrattler_candidate_dispatch import receipt_fields
+        import netrattler_visual_gate as visual
+        row = dict(ROW, **receipt())
+        self.assertEqual(attach_kambi_receipts([row], get=api(), same_club=same, now=NOW)["resolved"], 1)
+        tree = ast.parse(Path(__file__).with_name("btts_bot.py").read_text())
+        names = {"_ntr_market_line", "_ntr_collect_prop", "_ntr_ingest_provider_prop", "run_pinnacle_props_bot"}
+        defs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names}
+        converter = next(n for n in ast.walk(defs.pop("run_pinnacle_props_bot"))
+                         if isinstance(n, ast.FunctionDef) and n.name == "_convert_extra_prop")
+        pool = []
+        ns = {"re": re, "receipt_fields": receipt_fields, "_NTR_BUILDER_PROP_POOL": pool,
+              "_ntr_pool_norm": lambda value: str(value or "").lower()}
+        exec(compile(ast.Module(body=[*defs.values(), converter], type_ignores=[]), "<real pool>", "exec"), ns)
+        normalized = ns["_convert_extra_prop"](row)
+        normalized["_cat"] = "score"
+        ns["_ntr_ingest_provider_prop"](normalized)
+        self.assertEqual(len(pool), 1)
+        self.assertEqual((pool[0]["line"], pool[0]["quote_id"], pool[0]["team"]), (1, row["quote_id"], "Hearts"))
+
+        neon = SimpleNamespace(_stat_series=lambda *args: [], _number=float)
+        gate = lambda r: visual._check_leg(SimpleNamespace(**r), "2026-12-20", neon, None, None, cheap_first=True)
+        self.assertEqual(gate(pool[0])[1], {"missing_measured_l15"})
+
+        # A reclassified line must not inherit the original source receipt.
+        pool.clear()
+        normalized["player_prop"] = "Sabah Kerjota Anytime Goalscorer Over 1.5"
+        ns["_ntr_ingest_provider_prop"](normalized)
+        self.assertEqual(pool[0]["line"], 2)
+        self.assertEqual(gate(pool[0])[1], {"missing_provider_receipt"})
+
+    def test_corner_prefetch_keeps_original_offer_capture_for_builder(self):
+        host = "https://example.test"
+        payload = {"events": [EVENT], "betOffers": [OFFER]}
+        with patch.object(sources, "_KAMBI_HOSTS", [host]), \
+             patch.object(sources, "_KAMBI_LIST_CACHE", {}), \
+             patch.object(sources, "_KAMBI_OFFER_CACHE", {}), \
+             patch.object(sources, "_KAMBI_OFFER_OBSERVATIONS", {}), \
+             patch.object(sources, "_get_json", side_effect=[{"events": [{"event": EVENT}]}, payload]) as request:
+            self.assertEqual(sources.fetch_kambi_match_corners("Pafos FC", "Hearts"), [])
+            original, captured = sources._kambi_prop_offer((host, "ub", "101"))
+            self.assertIs(original, payload)
+            self.assertIsNotNone(captured)
+            self.assertEqual(request.call_count, 2)
+
+    def test_quote_capture_is_not_cache_access(self):
+        key = ("https://example.test", "ub", "101")
+        with patch.object(sources, "_KAMBI_OFFER_CACHE", {}), \
+             patch.object(sources, "_KAMBI_OFFER_OBSERVATIONS", {}), \
+             patch.object(sources, "_get_json", return_value={"events": [EVENT]}) as request:
+            original, captured = sources._kambi_prop_offer(key)
+            self.assertIsNotNone(captured)
+            self.assertEqual(sources._kambi_prop_offer(key), (original, captured))
+            self.assertEqual(request.call_count, 1)
+            sources._KAMBI_OFFER_CACHE[key] = {"events": [EVENT]}
+            self.assertIsNone(sources._kambi_prop_offer(key)[1])
+
+
+if __name__ == "__main__":
+    unittest.main()
