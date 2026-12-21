@@ -26,3 +26,5 @@ jobs:
         run: python -m pytest -q test_netrattler_kambi_builder_receipt.py
       - name: Verify Cross-Mix funnel with fake transport
         run: python -m pytest -q test_netrattler_builder_delivery.py -k cross_mix_reports
+      - name: Verify stored tackle evidence against the original card reader
+        run: python -m unittest -q test_netrattler_stored_api_tackles.py
