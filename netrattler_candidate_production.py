@@ -170,6 +170,28 @@ def snapshot(family,record,rendered_at,chat):
             "rendered_at":_stamp(rendered_at).isoformat(),
             "original":_snapshot(record)}
 
+def _verify_outgoing_png(payload):
+    """Reject a bad final bitmap before creating a durable reservation."""
+    if not isinstance(payload,(bytes,bytearray)):
+        raise ValueError("Outgoing card is not PNG bytes")
+    try:
+        with Image.open(BytesIO(payload)) as image:
+            if image.format!="PNG":
+                raise ValueError("Outgoing card must be PNG")
+            image.verify()
+        with Image.open(BytesIO(payload)) as image:
+            image.load()
+    except (OSError,SyntaxError,TypeError,Image.DecompressionBombError) as exc:
+        raise ValueError("Unreadable outgoing card PNG") from exc
+
+def _verify_prematch_at_send(family,record,clock):
+    if family in LIVE:
+        return
+    from netrattler_five_owner_dynamic_qa import _observed
+    rows=record["legs"] if family in MULTI else (record,)
+    for row in rows:
+        _observed(row,clock)
+
 def send(cards,token,chat,family,record,*,reserve,confirm,log=print,now=None):
     """Production photo send only after a caller's durable atomic reservation.
 
@@ -198,9 +220,16 @@ def send(cards,token,chat,family,record,*,reserve,confirm,log=print,now=None):
         if yellow_card_selection(record):
             record = dict(record, booking_layout="floating-l15-v1")
     payload=render(family,record,now=clock)
+    _verify_outgoing_png(payload)
     state=snapshot(family,record,clock,chat)
+    _verify_prematch_at_send(family,record,_stamp(now or datetime.now(timezone.utc)))
     if reserve(state) is not True:
         log("CANDIDATE_SEND_DEFERRED: duplicate or unavailable durable reservation")
+        return None
+    try:
+        _verify_prematch_at_send(family,record,_stamp(now or datetime.now(timezone.utc)))
+    except ValueError:
+        log("CANDIDATE_SEND_DEFERRED: pre-match evidence expired during reservation; no upload")
         return None
     mid=cards._send_photo(token,chat,"",payload,log)
     if type(mid) is not int or mid<=0:
