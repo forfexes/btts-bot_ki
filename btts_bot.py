@@ -8641,8 +8641,43 @@ def _rr_supabase(home, away, date_str) -> dict:
         return {}
     headers = {"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}"}
 
+    # The canonical table is keyed by match_date, unlike the legacy sources.
+    # Only a unique score for the exact ordered teams may settle a tip.
+    try:
+        response = requests.get(
+            f"{SUPABASE_URL}/rest/v1/match_results", headers=headers,
+            params={"match_date": f"eq.{date_str}", "home_team": f"eq.{home}",
+                    "away_team": f"eq.{away}", "status": "eq.finished", "limit": "50",
+                    "select": "match_date,home_team,away_team,status,home_score,away_score,ht_home,ht_away"},
+            timeout=8,
+        )
+        if response.ok:
+            rows = response.json()
+            if not isinstance(rows, list) or len(rows) >= 50:
+                return {}
+            rows = [row for row in rows if
+                    (row.get("match_date"), row.get("home_team"), row.get("away_team"), row.get("status"))
+                    == (date_str, home, away, "finished")]
+            def score_pairs(left, right):
+                return {(row[left], row[right]) for row in rows
+                        if type(row.get(left)) is int and type(row.get(right)) is int
+                        and row[left] >= 0 and row[right] >= 0}
+            scores = score_pairs("home_score", "away_score")
+            halves = score_pairs("ht_home", "ht_away")
+            if len(scores) > 1 or len(halves) > 1:
+                return {}
+            # Without a measured half, retain existing resolver behavior;
+            # _rr_make_result otherwise coalesces absent halves to 0:0.
+            if len(scores) == len(halves) == 1:
+                hs, aws = scores.pop()
+                hh, ha = halves.pop()
+                if hh <= hs and ha <= aws:
+                    return _rr_make_result(hs, aws, hh, ha, "supabase_match_results")
+                return {}
+    except (ValueError, TypeError, AttributeError, requests.RequestException):
+        pass
+
     for table, h_col, a_col, hs_col, as_col, ht_h, ht_a in [
-        ("match_results", "home_team", "away_team", "home_score", "away_score", "ht_home", "ht_away"),
         ("international_results", "home_team", "away_team", "home_score", "away_score", None, None),
         ("football_historical_matches", "home_team", "away_team", "home_score", "away_score", "ht_home_score", "ht_away_score"),
     ]:
