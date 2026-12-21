@@ -439,3 +439,45 @@ def test_corner_provider_receipt_keeps_exact_fixture_book_and_timestamp(monkeypa
     assert not apif.observed_corner_receipts("QA Home","QA Away",day,now=now)
     monkeypatch.setattr(apif,"_ODDS_CACHE",{1234567:[dict(offered,fixture={"id":999})]})
     assert not apif.observed_corner_receipts("QA Home","QA Away",day,now=now)
+
+@pytest.mark.parametrize("payload", [None, b"not a PNG", b"\x89PNG\r\n\x1a\n"])
+def test_candidate_rejects_invalid_outgoing_image_before_reservation(monkeypatch,payload):
+    from unittest.mock import Mock
+    import netrattler_candidate_production as production
+    monkeypatch.setattr(production,"render",lambda *a,**k:payload)
+    fake,reserve,confirm=Mock(),Mock(),Mock()
+    with pytest.raises(ValueError,match="PNG"):
+        production.send(fake,"OFFLINE","OFFLINE","corner",one(),
+                        reserve=reserve,confirm=confirm,now=FIVE_NOW)
+    for op in (reserve,confirm,fake._send_photo):
+        op.assert_not_called()
+
+
+@pytest.mark.parametrize("phase", ["render", "reservation"])
+def test_candidate_rechecks_prematch_clock_before_upload(monkeypatch,phase):
+    from datetime import datetime,timedelta,timezone
+    from unittest.mock import Mock
+    import netrattler_candidate_production as production
+    start=datetime(2026,12,20,12,tzinfo=timezone.utc)
+    elapsed=start+timedelta(seconds=2)
+    calls=iter((start,elapsed) if phase=="render" else (start,start,elapsed))
+    monkeypatch.setattr(production,"datetime",SimpleNamespace(now=lambda _:next(calls)))
+    out=BytesIO()
+    Image.new("RGB",(40,60),"blue").save(out,format="PNG")
+    monkeypatch.setattr(production,"render",lambda *a,**k:out.getvalue())
+    monkeypatch.setattr(production,"snapshot",lambda *a,**k:{})
+    row=one()
+    row.update(bookmaker="Pinnacle",quote_observed=True,price_estimated=False,
+               quote_observed_at=(start-timedelta(minutes=1)).isoformat(),
+               kickoff=(start+timedelta(seconds=1)).isoformat())
+    fake,reserve,confirm=Mock(),Mock(return_value=True),Mock()
+    if phase=="render":
+        with pytest.raises(ValueError,match="pre-match"):
+            production.send(fake,"OFFLINE","OFFLINE","corner",row,reserve=reserve,confirm=confirm)
+        reserve.assert_not_called()
+    else:
+        assert production.send(fake,"OFFLINE","OFFLINE","corner",row,
+                               reserve=reserve,confirm=confirm,log=lambda _:None) is None
+        reserve.assert_called_once()
+    confirm.assert_not_called()
+    fake._send_photo.assert_not_called()
