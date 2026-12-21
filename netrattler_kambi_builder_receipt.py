@@ -49,8 +49,11 @@ def native_quote(event, offer, outcome, *, detail, brand, observed_at, category,
             and _id(outcome.get("betOfferId")) == offer_id
             and re.fullmatch(r"[a-z0-9]+", str(brand or ""))):
         return {}
+    events = detail.get("events") if isinstance(detail, dict) else None
+    if not isinstance(events, list):
+        return {}
     matches = [
-        e for raw in detail.get("events", [])
+        e for raw in events
         if isinstance(raw, dict)
         for e in [raw.get("event") or raw]
         if isinstance(e, dict) and _id(e.get("id")) == event_id

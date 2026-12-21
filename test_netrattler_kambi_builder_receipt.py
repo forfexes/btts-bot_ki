@@ -1,5 +1,9 @@
 """Offline replay of a labelled native Kambi quote, not an actual current tip."""
 import unittest
+import ast
+import re
+from pathlib import Path
+from types import SimpleNamespace
 from copy import deepcopy
 from unittest.mock import patch
 
@@ -89,7 +93,7 @@ class KambiBuilderReceipt(unittest.TestCase):
             {"outcome": {**OUTCOME, "line": 2000}}, {"outcome": {**OUTCOME, "participant": ""}},
             {"outcome": {**OUTCOME, "participant": "S. Kerjota"}, "player": "S. Kerjota"},
             {"detail": {"events": [{**EVENT, "start": "2026-12-20T16:00:00Z"}]}},
-            {"detail": {"events": [EVENT, EVENT]}}, {"detail": {"events": []}},
+            {"detail": {"events": [EVENT, EVENT]}}, {"detail": {"events": []}}, {"detail": {"events": None}},
             {"observed_at": None}, {"observed_at": START},
         ):
             with self.subTest(opts=opts):
@@ -149,6 +153,38 @@ class KambiBuilderReceipt(unittest.TestCase):
         bad = run(api(fixtures=[]))
         self.assertEqual((bad["source"], bad["odds"]), ("1xbet", 5.0))
         self.assertNotIn("quote_id", bad)
+
+    def test_receipt_reaches_real_builder_pool_and_visual_prefilter(self):
+        # Load the actual Builder code without importing monolithic bot startup.
+        from netrattler_candidate_dispatch import receipt_fields
+        import netrattler_visual_gate as visual
+        row = dict(ROW, **receipt())
+        self.assertEqual(attach_kambi_receipts([row], get=api(), same_club=same, now=NOW)["resolved"], 1)
+        tree = ast.parse(Path(__file__).with_name("btts_bot.py").read_text())
+        names = {"_ntr_market_line", "_ntr_collect_prop", "_ntr_ingest_provider_prop", "run_pinnacle_props_bot"}
+        defs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names}
+        converter = next(n for n in ast.walk(defs.pop("run_pinnacle_props_bot"))
+                         if isinstance(n, ast.FunctionDef) and n.name == "_convert_extra_prop")
+        pool = []
+        ns = {"re": re, "receipt_fields": receipt_fields, "_NTR_BUILDER_PROP_POOL": pool,
+              "_ntr_pool_norm": lambda value: str(value or "").lower()}
+        exec(compile(ast.Module(body=[*defs.values(), converter], type_ignores=[]), "<real pool>", "exec"), ns)
+        normalized = ns["_convert_extra_prop"](row)
+        normalized["_cat"] = "score"
+        ns["_ntr_ingest_provider_prop"](normalized)
+        self.assertEqual(len(pool), 1)
+        self.assertEqual((pool[0]["line"], pool[0]["quote_id"], pool[0]["team"]), (1, row["quote_id"], "Hearts"))
+
+        neon = SimpleNamespace(_stat_series=lambda *args: [], _number=float)
+        gate = lambda r: visual._check_leg(SimpleNamespace(**r), "2026-12-20", neon, None, None, cheap_first=True)
+        self.assertEqual(gate(pool[0])[1], {"missing_measured_l15"})
+
+        # A reclassified line must not inherit the original source receipt.
+        pool.clear()
+        normalized["player_prop"] = "Sabah Kerjota Anytime Goalscorer Over 1.5"
+        ns["_ntr_ingest_provider_prop"](normalized)
+        self.assertEqual(pool[0]["line"], 2)
+        self.assertEqual(gate(pool[0])[1], {"missing_provider_receipt"})
 
     def test_quote_capture_is_not_cache_access(self):
         key = ("https://example.test", "ub", "101")

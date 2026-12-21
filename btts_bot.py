@@ -22486,6 +22486,37 @@ def _ntr_collect_prop(player, team, match_name, league, market, category=None,
 
 
 
+def _ntr_ingest_provider_prop(p):
+    """Send an unchanged selection and (if exact) its receipt to the Builder pool."""
+    _desc = p.get("player_prop", "")
+    _category = {
+        "booked": "yellow_cards",
+        "tackles": "tackles_committed",
+        "corners": "team_corners",
+    }.get(p["_cat"], p["_cat"])
+    _player = (
+        _desc.rstrip("?") if p.get("is_team_market")
+        else (p.get("_player_name") or _ntr_extract_player(_desc, p.get("selection", "")))
+    )
+    _pool_line = _ntr_market_line(_desc, 1)
+    _verified_market = p.get("_verified_market")
+    # Never attach the native receipt to a rewritten market or threshold.
+    _receipt_valid = _verified_market is None or (
+        _verified_market == (_category, _pool_line) and not p.get("_is_either"))
+    _ntr_collect_prop(
+        _player, p.get("_verified_player_team", "") if _receipt_valid else "",
+        p.get("match", ""), p.get("league", ""), _desc,
+        category=_category,
+        line=_pool_line,
+        odds=p.get("odds", 0),
+        probability=p.get("prob", 0),
+        source=str(p.get("source") or "pinnacle"),
+        kickoff=p.get("starts", ""),
+        games=0, source_receipt=p if _receipt_valid else None,
+    )
+    return _category
+
+
 def _ntr_enrich_prop_pool_with_player_ml(rows: list) -> dict:
     """Attach independent player probabilities before REAL_ODDS builder selection.
 
@@ -24547,6 +24578,10 @@ def run_pinnacle_props_bot(win_start_utc=None, win_end_utc=None, ch_tz=None, top
             _match = str(_xp.get("match") or "").strip()
             if not _player or not _market or not _match or _od <= 1.01:
                 return None
+            _verified = (str(_xp.get("source") or "").startswith("kambi_")
+                         and _xp.get("fixture_provider") == "apifootball"
+                         and _xp.get("quote_observed") is True
+                         and str(_xp.get("quote_id") or "").startswith("kambi:"))
             return {
                 "selection": f"Over {_line:g}",
                 "player_prop": (f"{_market} Over {_line:g}" if _market.lower().startswith(_player.lower()) else f"{_player} {_market} Over {_line:g}"),
@@ -24559,8 +24594,9 @@ def run_pinnacle_props_bot(win_start_utc=None, win_end_utc=None, ch_tz=None, top
                 "starts": str(_xp.get("starts") or _xp.get("commence_time") or ""),
                 "source": str(_xp.get("source") or "extra"),
                 "is_team_market": False,
-                **receipt_fields(_xp),
-                "_verified_player_team": str(_xp.get("team") or "") if _xp.get("quote_observed") is True else "",
+                **(receipt_fields(_xp) if _verified else {}),
+                "_verified_player_team": str(_xp.get("team") or "") if _verified else "",
+                "_verified_market": (str(_xp.get("category") or ""), int(_line) + 1) if _verified else None,
             }
 
         _fx, _seen_fx = [], set()
@@ -24770,28 +24806,9 @@ def run_pinnacle_props_bot(win_start_utc=None, win_end_utc=None, ch_tz=None, top
 
         valid.append(p)
 
-        _desc = p.get("player_prop", "")
-        _category = {
-            "booked": "yellow_cards",
-            "tackles": "tackles_committed",
-            "corners": "team_corners",
-        }.get(p["_cat"], p["_cat"])
-        _player = (
-            _desc.rstrip("?") if p.get("is_team_market")
-            else (p.get("_player_name") or _ntr_extract_player(_desc, p.get("selection", "")))
-        )
         _before_pool = len(_NTR_BUILDER_PROP_POOL)
         _prop_t = time.perf_counter()
-        _ntr_collect_prop(
-            _player, p.get("_verified_player_team", ""), p.get("match", ""), p.get("league", ""), _desc,
-            category=_category,
-            line=_ntr_market_line(_desc, 1),
-            odds=p.get("odds", 0),
-            probability=p.get("prob", 0),
-            source=str(p.get("source") or "pinnacle"),
-            kickoff=p.get("starts", ""),
-            games=0, source_receipt=p,
-        )
+        _category = _ntr_ingest_provider_prop(p)
         _prop_secs["pool"] += time.perf_counter() - _prop_t
         if len(_NTR_BUILDER_PROP_POOL) > _before_pool and p.get("_cat") in _REAL_PLAYER_BUILDER_CATS:
             try:
