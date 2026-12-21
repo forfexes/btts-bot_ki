@@ -17345,8 +17345,9 @@ def generate_multi_combo_bets(all_tips, num_tips=3, *, target_date=None):
     - market-specific sanity caps block malformed bookmaker prices;
     - absurd combined prices are rejected instead of posted to Telegram.
     """
+    from netrattler_combo_rejection_diag import reject
     if not all_tips:
-        return None
+        return reject('empty_candidate')
 
     def _leg_cap(market):
         caps = {
@@ -17411,7 +17412,7 @@ def generate_multi_combo_bets(all_tips, num_tips=3, *, target_date=None):
             continue
 
     if not normalized:
-        return None
+        return reject('empty_normalized_pool')
 
     sorted_tips = sorted(
         normalized,
@@ -17440,7 +17441,8 @@ def generate_multi_combo_bets(all_tips, num_tips=3, *, target_date=None):
             break
 
     if len(selected) < num_tips:
-        return None
+        reason = 'normalized_legs' if len(normalized) < num_tips else 'distinct_match_or_prop_cap'
+        return reject(reason)
 
     total_odds = 1.0
     combined_probability = 1.0
@@ -17459,10 +17461,10 @@ def generate_multi_combo_bets(all_tips, num_tips=3, *, target_date=None):
     except Exception:
         max_total_odds = 40.0
     if total_odds > max_total_odds:
-        return None
+        return reject('final_total_odds_cap')
     # Nur Kombis mit positivem Erwartungswert nach ehrlicher Wahrscheinlichkeit.
     if combined_probability * total_odds < float(env("NETRATTLER_COMBO_MIN_EV", "1.08")):
-        return None
+        return reject("model_ev_after_shrink")
 
     avg_confidence = sum(t.get("confidence", 0) for t in selected) / len(selected)
     labels = {

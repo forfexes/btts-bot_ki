@@ -699,18 +699,30 @@ def _install_multi_combo_guard(bot) -> None:
             if len(selected) < n and not strict_combo:
                 return None
 
+        from collections import Counter
+        from netrattler_combo_rejection_diag import capture_rejections
+        rejected_attempts = Counter()
+
         def evaluate(rows):
             if len(rows) != n:
+                if strict_combo:
+                    rejected_attempts["incomplete_candidate"] += 1
                 return None
             if strict_combo:
                 fixture_ids = {str(r.get("fixture_id") or "").strip() for r in rows}
                 if "" in fixture_ids or len(fixture_ids) != n:
+                    rejected_attempts["fixture_identity_conflict"] += 1
                     return None
                 if cap > 0 and math.prod(_as_float(r.get("odds") or r.get("oddsYes"), 0.0)
                                          for r in rows) > cap:
+                    rejected_attempts["wrapper_total_odds_cap"] += 1
                     return None
-            # This remains the sole final evaluator for the existing minimum EV,
-            # prop cap, odds cap, normalized fixture uniqueness and receipt fields.
+                with capture_rejections() as reasons:
+                    result = original_generate(rows, num_tips=n)
+                if not result:
+                    rejected_attempts[reasons[0] if reasons else "unclassified_final_rejection"] += 1
+                return result
+            # Preserve the sole final evaluator and its inputs.
             return original_generate(rows, num_tips=n)
 
         result = evaluate(selected)
@@ -797,7 +809,10 @@ def _install_multi_combo_guard(bot) -> None:
                         break
             if not result:
                 coverage = "exhaustive" if exhaustive else "bounded"
-                bot.log(f"COMBO_RANKING: {len(pool)} eligible selections, no {n}-leg ticket passed final evaluation ({coverage} search)")
+                reasons = ", ".join(f"{code}={count}" for code, count in sorted(rejected_attempts.items()))
+                bot.log(f"COMBO_RANKING: {len(pool)} eligible selections, no {n}-leg ticket passed "
+                        f"final evaluation ({coverage} search); attempts={sum(rejected_attempts.values())}; "
+                        f"reject_reasons=[{reasons}]")
         if result:
             groups = []
             for row in result.get("tips", []) or []:

@@ -177,6 +177,17 @@ def test_strict_combo_checks_alternative_with_same_final_ev_gate(monkeypatch):
     target = base[0]["kickoff"].astimezone(ZoneInfo("Europe/Zurich")).date()
     assert original(base) is None  # The probability shrink is material.
     assert bot.generate_multi_combo_bets(base, target_date=target) is None
+    assert "model_ev_after_shrink=" in log[-1]
+    assert "exhaustive search" in log[-1]
+    assert "Sandbox " not in log[-1] and "Q1" not in log[-1]
+    seven = [dict(_row(i, clock), odds=1.50, probability=72) for i in range(10, 17)]
+    assert bot.generate_multi_combo_bets(seven, target_date=target) is None
+    import re
+    diagnostic = log[-1]
+    assert "7 eligible selections" in diagnostic and "exhaustive search" in diagnostic
+    counts = re.search(r"attempts=(\d+); reject_reasons=\[model_ev_after_shrink=(\d+)\]", diagnostic)
+    assert counts and int(counts[1]) == int(counts[2]) >= 35
+    assert "Sandbox" not in diagnostic and "Q10" not in diagnostic
     result = bot.generate_multi_combo_bets(
         [*base, alternative, no_receipt, wrong_day], target_date=target,
     )
@@ -207,4 +218,7 @@ def test_strict_combo_checks_alternative_with_same_final_ev_gate(monkeypatch):
     assert any("verified small-pool alternative accepted" in msg for msg in log)
     assert bot.generate_multi_combo_bets([*cheap, corner, *middle[:1]], target_date=target) is None
     assert "exhaustive search" in log[-1]
+    assert "model_ev_after_shrink=" in log[-1]
+    assert "wrapper_total_odds_cap=" in log[-1]
+    assert "Sandbox " not in log[-1] and "Q1" not in log[-1]
 
