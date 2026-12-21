@@ -24,3 +24,6 @@ def test_guadalajara_mens_exact_cross_midnight_corner_result():
                 dict(corners,home_corners=None), dict(corners,home_corners=8)):
         revised = [men, women, youth, bad] + ([corners2] if bad.get("fixture_id") in (9401876934,1551004) else [])
         assert m._verified_guadalajara_mens_corners(tip,revised) is None
+    for bad_men in (dict(men, event_id="unverified"), dict(men, status="live"), dict(men, source="other"), dict(men, home_team="Necaxa", away_team="Guadalajara"), dict(men, home_score=2)):
+        assert m._verified_guadalajara_mens_corners(tip,[bad_men,women,youth,corners,corners2]) is None
+    assert m._verified_guadalajara_mens_corners(dict(tip, group_key=""), results) is None

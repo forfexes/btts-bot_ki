@@ -2110,16 +2110,27 @@ def _verified_guadalajara_mens_corners(tip, results):
     home, away, _ = match_parts(tip)
     if (row_date(tip) != "2026-10-20" or str(data.get("league") or "").strip().casefold() != "liga mx"
             or str(data.get("market") or "").strip().casefold() != "corners"
+            or str(data.get("group_key") or "").strip().casefold() != "corners"
             or (str(home).strip().casefold(), str(away).strip().casefold()) != ("guadalajara", "necaxa")):
         return None
     scoped = []
+    exact_mens_final = False
     for row in results:
         raw = unpack(row)
+        if (row_date(row) == "2026-10-20" and str(raw.get("source") or "").strip().casefold() == "espn"
+                and str(raw.get("event_id") or "") == "401876934"
+                and str(raw.get("status") or "").strip().casefold() == "finished"):
+            h, a, hs, aw = score_row(row)
+            if (str(h).strip().casefold(), str(a).strip().casefold(), hs, aw) != ("guadalajara", "necaxa", 1, 0):
+                return None
+            exact_mens_final = True
         # The same-day women's ESPN row has no retained gender label.
         if (row_date(row) == "2026-10-20" and str(raw.get("source") or "").casefold() == "espn"
                 and str(raw.get("event_id") or "") == "401924374"):
             continue
         scoped.append(row)
+    if not exact_mens_final:
+        return None
     resolved = _find_result_core(tip, scoped)
     if not resolved or (resolved["home_score"], resolved["away_score"]) != (1, 0):
         return None
