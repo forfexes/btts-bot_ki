@@ -121,6 +121,24 @@ class KambiBuilderReceipt(unittest.TestCase):
         row = dict(ROW, **receipt(observed_at="2026-12-20T14:39:59Z"))
         self.assertEqual(attach_kambi_receipts([row], get=api(), same_club=same, now=NOW)["requests"], 0)
 
+    def test_conflict_shape_checks_the_other_native_field_without_unlocking_quotes(self):
+        def row(name, outcome_id, participant_id):
+            outcome = {**OUTCOME, "id": outcome_id, "participant": name}
+            if participant_id is not None:
+                outcome["participantId"] = participant_id
+            return dict(ROW, player=name, **receipt(player=name, outcome=outcome))
+
+        rows = [row("Sabah Kerjota", 103, 201), row("Boris Petrov", 105, 202),
+                row("Chris Ford", 106, 202), row("Derek Wood", 107, None)]
+        stats = attach_kambi_receipts(rows, get=api(), same_club=same, now=NOW)
+        self.assertEqual(stats, {"resolved": 0, "requests": 0,
+                                "rejected": {"conflicting_native_identity": 4},
+                                "native_conflict_shape": {
+                                    "outcome_participant_distinguishes_name": 1,
+                                    "outcome_participant_also_shared": 2,
+                                    "outcome_participant_absent": 1}})
+        self.assertTrue(all("quote_id" not in r for r in rows))
+
     def test_same_native_participant_multiple_names_is_not_identity(self):
         rows = [dict(ROW, **receipt()), dict(ROW, player="Boris Petrov", **receipt(
             player="Boris Petrov", outcome={**OUTCOME, "participant": "Boris Petrov", "id": 105}))]
