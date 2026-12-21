@@ -7,6 +7,7 @@ import math
 import re
 import time
 import unicodedata
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 _MAX_AGE = timedelta(minutes=15)
@@ -147,6 +148,7 @@ def attach_kambi_receipts(rows, *, get, same_club, now=None, max_calls=13, max_s
         return _records(blocks[0].get("players"))
 
     identities = {}
+    rejected = Counter()
     for rec in (row.get("_kambi_observation") for row in rows):
         if isinstance(rec, dict):
             key = tuple(str(rec.get(k) or "") for k in ("brand", "event_id", "participant_id"))
@@ -155,22 +157,31 @@ def attach_kambi_receipts(rows, *, get, same_club, now=None, max_calls=13, max_s
     for row in rows:
         rec = row.get("_kambi_observation")
         if not isinstance(rec, dict) or row.get("fixture_id"):
+            rejected["not_unresolved_native_quote"] += 1
             continue
         if (not all(_id(rec.get(k)) for k in ("event_id", "offer_id", "outcome_id", "participant_id"))
                 or len(identities[(rec["brand"], rec["event_id"], rec["participant_id"])]) != 1):
+            rejected["conflicting_native_identity"] += 1
             continue
         start, seen, changed = (_stamp(rec.get(k)) for k in ("kickoff", "observed_at", "changed_at"))
-        if not (start and seen and changed and changed <= seen <= clock < start and clock - seen <= _MAX_AGE):
+        if not (start and seen and changed and clock and changed <= seen <= clock < start):
+            rejected["invalid_or_closed_observation"] += 1
+            continue
+        if clock - seen > _MAX_AGE:
+            rejected["stale_observation"] += 1
             continue
         if not (row.get("source") == f"kambi_{rec.get('brand')}" and _name(row.get("player")) == _name(rec.get("player"))
                 and all(row.get(k) == rec.get(k) for k in ("category", "market", "line", "odds"))):
+            rejected["normalized_row_mismatch"] += 1
             continue
         h, sep, a = str(row.get("match") or "").partition(" vs ")
         if not (sep and same_club(h, rec.get("home")) and same_club(a, rec.get("away"))
                 and not same_club(h, a)):
+            rejected["ordered_club_mismatch"] += 1
             continue
         payload = fetch("/fixtures", "date", start.date().isoformat())
         if not payload:
+            rejected["official_fixtures_unavailable"] += 1
             continue
         fixtures = []
         for f in payload:
@@ -180,6 +191,7 @@ def attach_kambi_receipts(rows, *, get, same_club, now=None, max_calls=13, max_s
                     and same_club(a, away.get("name")) and (fx.get("status") or {}).get("short") == "NS"):
                 fixtures.append((_id(fx.get("id")), _id(home.get("id")), _id(away.get("id"))))
         if len(fixtures) != 1:
+            rejected["official_fixture_not_unique"] += 1
             continue
         fixture_id, home_id, away_id = fixtures[0]
         if not all(fixtures[0]) or home_id == away_id:
@@ -204,4 +216,4 @@ def attach_kambi_receipts(rows, *, get, same_club, now=None, max_calls=13, max_s
                    kickoff=start.isoformat(), quote_id=quote_id, quote_observed_at=seen.isoformat(),
                    quote_observed=True, odds_observed=True, price_estimated=False)
         resolved += 1
-    return {"resolved": resolved, "requests": calls}
+    return {"resolved": resolved, "requests": calls, "rejected": dict(sorted(rejected.items()))}
