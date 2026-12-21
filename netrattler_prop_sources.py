@@ -277,6 +277,25 @@ _KAMBI_HOSTS = [
 ]
 _KAMBI_LIST_CACHE: Dict[tuple, Any] = {}
 _KAMBI_OFFER_CACHE: Dict[tuple, Any] = {}
+_KAMBI_OFFER_OBSERVATIONS: Dict[tuple, tuple] = {}
+
+
+def _kambi_prop_offer(key):
+    """Timestamp an actual response, never a later read of the cached offer."""
+    from datetime import datetime, timezone
+    host, brand, event_id = key
+    if key not in _KAMBI_OFFER_CACHE:
+        payload = _get_json(
+            f"{host}/offering/v2018/{brand}/betoffer/event/{event_id}.json",
+            params={"lang": "en_GB", "market": "GB"},
+        )
+        if isinstance(payload, dict):
+            _KAMBI_OFFER_OBSERVATIONS[key] = (payload, datetime.now(timezone.utc))
+        _KAMBI_OFFER_CACHE[key] = payload
+    offer = _KAMBI_OFFER_CACHE.get(key)
+    observed = _KAMBI_OFFER_OBSERVATIONS.get(key)
+    return offer, observed[1] if observed and observed[0] is offer else None
+
 
 
 _CRIT_STAT_SPLIT = re.compile(
@@ -300,7 +319,9 @@ def kambi_player_from_criterion(crit: str) -> str:
 def fetch_kambi_player_props(home: str, away: str, brand: str = "ub") -> List[Dict[str, Any]]:
     """Holt Player-Props fuer ein Spiel ueber die Kambi offering-API."""
     props: List[Dict[str, Any]] = []
+    from netrattler_kambi_builder_receipt import native_quote
     event_id = None
+    selected_event = None
     host_used = None
     for host in _KAMBI_HOSTS:
         _lk = (host, brand)
@@ -321,6 +342,7 @@ def fetch_kambi_player_props(home: str, away: str, brand: str = "ub") -> List[Di
             combo = f"{home_n} {away_n}".strip() or name.replace(" - ", " ")
             if _event_pair_match(e, home, away):
                 event_id = e.get("id")
+                selected_event = e
                 host_used = host
                 break
         if event_id:
@@ -329,12 +351,7 @@ def fetch_kambi_player_props(home: str, away: str, brand: str = "ub") -> List[Di
         return []
 
     _ok = (host_used, brand, str(event_id))
-    if _ok not in _KAMBI_OFFER_CACHE:
-        _KAMBI_OFFER_CACHE[_ok] = _get_json(
-            f"{host_used}/offering/v2018/{brand}/betoffer/event/{event_id}.json",
-            params={"lang": "en_GB", "market": "GB"},
-        )
-    offer = _KAMBI_OFFER_CACHE.get(_ok)
+    offer, observed_at = _kambi_prop_offer(_ok)
     if isinstance(offer, dict) and _kambi_event_live(offer):
         return {}
     if not offer:
@@ -384,11 +401,13 @@ def fetch_kambi_player_props(home: str, away: str, brand: str = "ub") -> List[Di
             line = float(line) / 1000.0 if line else _line_from(oc.get("label", ""), 0.5)
             if not _valid_player_candidate(player, home, away):
                 continue
+            market = f"{crit} | {offer_type}" if cat == "score" and offer_type else crit
             props.append({
                 "player": player, "team": "", "match": match_name, "league": "",
-                "market": (f"{crit} | {offer_type}" if cat == "score" and offer_type else crit),
-                "category": cat, "line": line, "odds": odds,
+                "market": market, "category": cat, "line": line, "odds": odds,
                 "source": f"kambi_{brand}",
+                **native_quote(selected_event, bo, oc, detail=offer, brand=brand, observed_at=observed_at,
+                               category=cat, market=market, player=player, line=line, odds=odds),
             })
     return props
 
@@ -1043,6 +1062,7 @@ def collect_extra_player_props(
     fixtures: List[Dict[str, str]],
     log: Optional[Callable[[str], Any]] = None,
     max_matches: int = 60,
+    prepare_receipts=None,
 ) -> List[Dict[str, Any]]:
     """Collect real player props with category-depth first, not raw row count.
 
@@ -1062,6 +1082,7 @@ def collect_extra_player_props(
                 pass
 
     out_best: Dict[tuple, Dict[str, Any]] = {}
+    native_candidates: Dict[tuple, List[Dict[str, Any]]] = {}
     per_source: Dict[str, int] = {}
     per_cat: Counter = Counter()
     matched_matches = set()
@@ -1089,6 +1110,8 @@ def collect_extra_player_props(
             odds, line = row["odds"], row["line"]
             row["source"] = source_name
             key = (_norm_name(row.get("player", "")), _norm_name(row.get("match", "")), cat, round(line, 2))
+            if prepare_receipts is not None and row.get("_kambi_observation"):
+                native_candidates.setdefault(key, []).append(row)
             prev = out_best.get(key)
             if prev is None or float(prev.get("odds") or 0) < odds:
                 out_best[key] = row
@@ -1204,7 +1227,15 @@ def collect_extra_player_props(
     except Exception as _tm_exc:
         _log(f"   🌍 TM-NT: Fehler {str(_tm_exc)[:80]}")
 
-    out = list(out_best.values())
+    if prepare_receipts is not None and native_candidates:
+        # Keep the best complete quote, not an anonymous higher price. If none
+        # can be verified, leave the original ranking and gate behavior intact.
+        prepare_receipts([r for key in sorted(native_candidates) for r in native_candidates[key]])
+        for key, candidates in native_candidates.items():
+            verified = [r for r in candidates if r.get("quote_id") and r.get("quote_observed") is True]
+            if verified:
+                out_best[key] = max(verified, key=lambda r: (r["odds"], r["quote_id"]))
+    out = [{k: v for k, v in row.items() if k != "_kambi_observation"} for row in out_best.values()]
     per_source = Counter(str(r.get("source") or "unknown") for r in out if not r.get("_no_real_odds"))
     mirror_counts = Counter(str(r["bookmaker_host"]) for r in out if r.get("source") == "1xbet" and r.get("bookmaker_host"))
     if mirror_counts:

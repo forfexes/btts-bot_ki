@@ -24513,6 +24513,18 @@ def run_pinnacle_props_bot(win_start_utc=None, win_end_utc=None, ch_tz=None, top
     # mit echten Player-Props abdeckt, werden genau diese Fixtures ergänzt.
     try:
         from netrattler_prop_sources import collect_extra_player_props
+        from netrattler_kambi_builder_receipt import attach_kambi_receipts
+        from netrattler_crest_identity import same_club
+        from netrattler_candidate_dispatch import receipt_fields
+
+        def _prepare_extra_prop_receipts(rows):
+            try:
+                counts = attach_kambi_receipts(
+                    rows, get=lambda path, params: _af_request(path, params, timeout=4),
+                    same_club=same_club)
+                log(f"   🧾 Kambi Builder-Quotenbelege: {counts}")
+            except Exception as exc:
+                log(f"   🧾 Kambi Builder-Quotenbelege: {type(exc).__name__}", "WARN")
 
         def _prop_match_key(_match):
             _m = str(_match or "").strip()
@@ -24547,6 +24559,8 @@ def run_pinnacle_props_bot(win_start_utc=None, win_end_utc=None, ch_tz=None, top
                 "starts": str(_xp.get("starts") or _xp.get("commence_time") or ""),
                 "source": str(_xp.get("source") or "extra"),
                 "is_team_market": False,
+                **receipt_fields(_xp),
+                "_verified_player_team": str(_xp.get("team") or "") if _xp.get("quote_observed") is True else "",
             }
 
         _fx, _seen_fx = [], set()
@@ -24602,7 +24616,8 @@ def run_pinnacle_props_bot(win_start_utc=None, win_end_utc=None, ch_tz=None, top
             pass
         _probe_fx = _missing_fx[:_supp_cap]
         _extra = list(
-            collect_extra_player_props(_probe_fx, log=log, max_matches=len(_probe_fx))
+            collect_extra_player_props(_probe_fx, log=log, max_matches=len(_probe_fx),
+                                       prepare_receipts=_prepare_extra_prop_receipts)
         ) if _probe_fx else []
 
         _converted = [row for row in (_convert_extra_prop(x) for x in _extra) if row]
@@ -24768,7 +24783,7 @@ def run_pinnacle_props_bot(win_start_utc=None, win_end_utc=None, ch_tz=None, top
         _before_pool = len(_NTR_BUILDER_PROP_POOL)
         _prop_t = time.perf_counter()
         _ntr_collect_prop(
-            _player, "", p.get("match", ""), p.get("league", ""), _desc,
+            _player, p.get("_verified_player_team", ""), p.get("match", ""), p.get("league", ""), _desc,
             category=_category,
             line=_ntr_market_line(_desc, 1),
             odds=p.get("odds", 0),

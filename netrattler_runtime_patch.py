@@ -71,8 +71,11 @@ def _participant(outcome: Dict[str, Any]) -> str:
 
 def fetch_kambi_player_props_rich(home: str, away: str, brand: str = "ub") -> List[Dict[str, Any]]:
     """Same public Kambi feed as before, but classify from the full market metadata."""
+    from netrattler_kambi_builder_receipt import native_quote
+
     props: List[Dict[str, Any]] = []
     event_id = None
+    selected_event = None
     host_used = None
 
     for host in prop_sources._KAMBI_HOSTS:
@@ -93,6 +96,7 @@ def fetch_kambi_player_props_rich(home: str, away: str, brand: str = "ub") -> Li
             combo = f"{home_name} {away_name}".strip() or str(name).replace(" - ", " ")
             if prop_sources._event_pair_match(event, home, away) and not prop_sources._kambi_event_live(event):
                 event_id = event.get("id")
+                selected_event = event
                 host_used = host
                 break
         if event_id:
@@ -102,12 +106,7 @@ def fetch_kambi_player_props_rich(home: str, away: str, brand: str = "ub") -> Li
         return []
 
     offer_key = (host_used, brand, str(event_id))
-    if offer_key not in prop_sources._KAMBI_OFFER_CACHE:
-        prop_sources._KAMBI_OFFER_CACHE[offer_key] = prop_sources._get_json(
-            f"{host_used}/offering/v2018/{brand}/betoffer/event/{event_id}.json",
-            params={"lang": "en_GB", "market": "GB"},
-        )
-    offer = prop_sources._KAMBI_OFFER_CACHE.get(offer_key)
+    offer, observed_at = prop_sources._kambi_prop_offer(offer_key)
     if isinstance(offer, dict) and prop_sources._kambi_event_live(offer):
         return []
     if not offer:
@@ -149,6 +148,9 @@ def fetch_kambi_player_props_rich(home: str, away: str, brand: str = "ub") -> Li
                 "odds": odds,
                 "source": f"kambi_{brand}",
                 "real_observed_line": True,
+                **native_quote(selected_event, bet_offer, outcome, detail=offer, brand=brand,
+                               observed_at=observed_at, category=category, market=market_text,
+                               player=player, line=float(line), odds=odds),
             })
     return props
 
