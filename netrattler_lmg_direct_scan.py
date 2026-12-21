@@ -44,6 +44,7 @@ REPO = "forfexes/btts-bot_ki"
 OWNER_SWITCH = "NETRATTLER_LMG_EXTERNAL_RUNNER"
 PROD_SWITCH = "NETRATTLER_TG_PRODUCTION_APPROVED"
 CYCLE_SECONDS = 165
+SPORTSCORE_SECONDS = 30
 STEPS = (
     ("init", ("netrattler_lmg_store.py", "init"), 35),
     ("scan", ("netrattler_lmg_fotmob.py",), 100),
@@ -142,6 +143,7 @@ def live_preflight(root, state, env, deadline, fd):
 
 def run_cycle(root, env):
     started = time.monotonic()
+    sportscore_slot = int(time.time()) // 180 % 4 == 0
     deadline = started + CYCLE_SECONDS
     if not check_release():
         raise GateError("owner_release_unverified")
@@ -163,6 +165,18 @@ def run_cycle(root, env):
             step_env = dict(env, LMG_SEND="true" if name in {"scan", "settle"} else "false")
             command([sys.executable, *argv], root=root, env=step_env,
                     timeout=min(limit, remaining), code=name + "_failed", lock_fd=fd)
+        # Re-home the approved non-sending GitHub source-health collector.
+        # Run at most once per 12-minute slot and only with room after the
+        # important live scan/settlement. A health failure never repeats a send.
+        if sportscore_slot and deadline - time.monotonic() >= SPORTSCORE_SECONDS:
+            health_env = {k: v for k, v in env.items() if not k.startswith(
+                ("TELEGRAM_", "API_FOOTBALL_", "SUPABASE_")
+            )}
+            health_env.update(LMG_SEND="false", LMG_SPORTSCORE_SHADOW="true",
+                              SPORTSOURCE_CREDIT="Powered by SportScore — https://sportscore.com/")
+            command([sys.executable, "netrattler_lmg_sportscore_shadow.py"],
+                    root=root, env=health_env, timeout=SPORTSCORE_SECONDS,
+                    code="sportscore_health_failed", lock_fd=fd)
     return round(time.monotonic() - started, 3)
 
 
@@ -172,7 +186,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not args.live:
         print(json.dumps({"mode": "offline", "steps": [step[0] for step in STEPS],
-                          "goal_interval_seconds": 180, "send": False}))
+                          "goal_interval_seconds": 180, "sportscore_max_cadence_seconds": 720, "send": False}))
         return 0
     try:
         elapsed = run_cycle(ROOT, os.environ.copy())

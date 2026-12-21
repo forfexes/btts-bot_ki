@@ -33,7 +33,7 @@ class DirectScanTest(unittest.TestCase):
         self.assertEqual(json.loads(stdout.getvalue())["reason"], "owner_release_unverified")
 
     def _run_live_mock(self, *, owner="true", global_switch="true",
-                       remote="abc", init_error=False):
+                       remote="abc", init_error=False, sportscore_due=False):
         records = []
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -56,6 +56,11 @@ class DirectScanTest(unittest.TestCase):
                         return "/same/git/root"
                     return "HEAD" if tail[1] == "--abbrev-ref" else "abc"
                 env = options["env"]
+                if argv[1] == "netrattler_lmg_sportscore_shadow.py":
+                    self.assertNotIn("TELEGRAM_TOKEN", env)
+                    self.assertNotIn("TELEGRAM_GROUP_LATE_GOALS", env)
+                    self.assertNotIn("API_FOOTBALL_KEY", env)
+                    self.assertEqual(env["LMG_SPORTSCORE_SHADOW"], "true")
                 records.append((argv[1:], env["LMG_SEND"], env["LMG_SQLITE_SYNC"],
                                 env["LMG_SQLITE_PATH"], options["timeout"]))
                 if init_error:
@@ -65,8 +70,10 @@ class DirectScanTest(unittest.TestCase):
             with patch.object(runner, "ROOT", root), \
                     patch.object(runner, "check_release", return_value=True), \
                     patch.object(runner, "command", side_effect=command), \
+                    patch.object(runner.time, "time", return_value=720 if sportscore_due else 900), \
                     patch.dict(os.environ, {
                         "TELEGRAM_TOKEN": "mock-secret",
+                        "API_FOOTBALL_KEY": "not-for-shadow",
                         "TELEGRAM_GROUP_LATE_GOALS": "mock-room",
                         "LMG_SQLITE_PATH": "/wrong/path",
                         "LMG_SQLITE_SYNC": "false",
@@ -87,6 +94,13 @@ class DirectScanTest(unittest.TestCase):
         self.assertEqual([r[1] for r in records], ["false", "true", "true", "false", "false"])
         self.assertTrue(all(r[2] == "true" and "/.lmg-state/data/" in r[3] and
                             0 < r[4] <= runner.CYCLE_SECONDS for r in records))
+
+    def test_due_sportscore_is_non_sending_and_after_the_live_scan(self):
+        result, records, out = self._run_live_mock(sportscore_due=True)
+        self.assertEqual(result, 0)
+        self.assertEqual(out["status"], "cycle_completed")
+        self.assertEqual(records[-1][0], ["netrattler_lmg_sportscore_shadow.py"])
+        self.assertEqual(records[-1][1], "false")
 
     def test_denied_external_owner_production_kill_switch_or_state_drift(self):
         for overrides, reason in (
