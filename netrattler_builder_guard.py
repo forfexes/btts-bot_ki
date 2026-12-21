@@ -779,8 +779,25 @@ def _install_multi_combo_guard(bot) -> None:
                 if result:
                     bot.log(f"COMBO_RANKING: verified alternative accepted for {n} legs")
                     break
+            # Greedy orders can miss a feasible set under the combined price cap.
+            # Exhaust small verified pools (for example 8 choose 3 = 56) without
+            # adding odds requests or changing any final gate.
+            from itertools import combinations
+            exhaustive = math.comb(len(ranked), n) <= 56
+            if not result and exhaustive:
+                seen.add(frozenset(identity(r) for r in selected))
+                for alternate in combinations(ranked, n):
+                    key = frozenset(identity(r) for r in alternate)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    result = evaluate(alternate)
+                    if result:
+                        bot.log(f"COMBO_RANKING: verified small-pool alternative accepted for {n} legs")
+                        break
             if not result:
-                bot.log(f"COMBO_RANKING: {len(pool)} eligible selections, no {n}-leg ticket passed final evaluation")
+                coverage = "exhaustive" if exhaustive else "bounded"
+                bot.log(f"COMBO_RANKING: {len(pool)} eligible selections, no {n}-leg ticket passed final evaluation ({coverage} search)")
         if result:
             groups = []
             for row in result.get("tips", []) or []:

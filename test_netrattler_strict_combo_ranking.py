@@ -189,3 +189,22 @@ def test_strict_combo_checks_alternative_with_same_final_ev_gate(monkeypatch):
     )
     assert with_alias and len({row["fixture_id"] for row in with_alias["tips"]}) == 3
     assert any("verified alternative accepted" in msg for msg in log)
+
+    # Every old greedy order misses the only feasible ticket here. The cheap
+    # pair looks attractive before probability shrink; the high-priced corner
+    # crowds the middle-priced legs out under the combined-odds cap.
+    monkeypatch.setenv("NETRATTLER_MULTI_COMBO_MAX_TOTAL_ODDS", "25")
+    cheap = [dict(_row(1, clock), odds=1.45, probability=70),
+             dict(_row(2, clock), odds=1.45, probability=70)]
+    corner = dict(_row(3, clock), market="corners", selection="Over 8.5",
+                  line=8.5, odds=6.0, probability=29.5)
+    middle = [dict(_row(i, clock), odds=2.90, probability=52) for i in (4, 5, 6)]
+    assert original([*cheap, corner]) is None
+    assert original(middle) and publishable_combo(original(middle))
+    result = bot.generate_multi_combo_bets([*cheap, corner, *middle], target_date=target)
+    assert result and publishable_combo(result)
+    assert {row["quote_id"] for row in result["tips"]} == {"Q4", "Q5", "Q6"}
+    assert any("verified small-pool alternative accepted" in msg for msg in log)
+    assert bot.generate_multi_combo_bets([*cheap, corner, *middle[:1]], target_date=target) is None
+    assert "exhaustive search" in log[-1]
+
