@@ -682,6 +682,24 @@ class SettlementV21Tests(unittest.TestCase):
         self.assertEqual(new["raw"]["result_source"], "new")
         self.assertEqual(old["raw"]["result_source"], "old")
 
+    def test_repeat_upsert_preserves_image_proof_without_elevating_caption(self):
+        base = {"settlement_id": "image-test", "tip_id": "same-tip",
+                "status": "win", "telegram_msg_id": 45, "telegram_chat_id": "-100"}
+        for surface, verified in (("image", True), ("caption", False),
+                                  ("already_unchanged", False)):
+            with self.subTest(surface=surface):
+                old = dict(base, raw={"telegram_edit_ok": True,
+                                     "telegram_edit_surface": surface,
+                                     "telegram_image_result_verified": verified})
+                new = dict(base, raw={"result_source": "fixture-regression"})
+                self.assertEqual(mod.preserve_telegram_edit_receipts([new], [old]), 1)
+                self.assertEqual(new["raw"]["telegram_edit_surface"], surface)
+                self.assertIs(new["raw"]["telegram_image_result_verified"], verified)
+                for change in ({"telegram_msg_id": 46}, {"reason": "changed outcome evidence"}):
+                    moved = dict(base, raw={}, **change)
+                    self.assertEqual(mod.preserve_telegram_edit_receipts([moved], [old]), 0)
+                    self.assertNotIn("telegram_image_result_verified", moved["raw"])
+
     def test_failed_edit_retry_budget_survives_repeat_upsert(self):
         old = {
             "settlement_id": "retry", "tip_id": "t-2", "status": "loss",
