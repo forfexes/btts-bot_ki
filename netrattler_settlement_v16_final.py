@@ -2126,8 +2126,69 @@ def _has_corners(res: Optional[Dict[str, Any]]) -> bool:
     return h is not None and a is not None
 
 
+def _verified_guadalajara_mens_corners(tip, results):
+    """Exact October derby crosswalk: men's local ESPN date, measured UTC corners."""
+    data = unpack(tip)
+    home, away, _ = match_parts(tip)
+    if (row_date(tip) != "2026-10-20" or str(data.get("league") or "").strip().casefold() != "liga mx"
+            or str(data.get("market") or "").strip().casefold() != "corners"
+            or str(data.get("group_key") or "").strip().casefold() != "corners"
+            or (str(home).strip().casefold(), str(away).strip().casefold()) != ("guadalajara", "necaxa")):
+        return None
+    scoped = []
+    exact_mens_final = False
+    for row in results:
+        raw = unpack(row)
+        if (row_date(row) == "2026-10-20" and str(raw.get("source") or "").strip().casefold() == "espn"
+                and str(raw.get("event_id") or "") == "401876934"
+                and str(raw.get("status") or "").strip().casefold() == "finished"):
+            h, a, hs, aw = score_row(row)
+            if (str(h).strip().casefold(), str(a).strip().casefold(), hs, aw) != ("guadalajara", "necaxa", 1, 0):
+                return None
+            exact_mens_final = True
+        # The same-day women's ESPN row has no retained gender label.
+        if (row_date(row) == "2026-10-20" and str(raw.get("source") or "").casefold() == "espn"
+                and str(raw.get("event_id") or "") == "401924374"):
+            continue
+        scoped.append(row)
+    if not exact_mens_final:
+        return None
+    resolved = _find_result_core(tip, scoped)
+    if not resolved or (resolved["home_score"], resolved["away_score"]) != (1, 0):
+        return None
+    # Never suppress a remaining incompatible candidate, even if a strict
+    # local-day score was found and the adjacent-day fallback was not used.
+    if _lenient_find_result(tip, scoped) is None:
+        return None
+    measured = []
+    for row in scoped:
+        raw = unpack(row)
+        fid = str(raw.get("fixture_id") or "")
+        if (row_date(row) != "2026-10-21" or raw.get("_result_table") != "netrattler_api_corner_history"
+                or str(raw.get("league_id") or "") != "262" or
+                fid not in {"1551004", "9401876934"}):
+            continue
+        h, a, hs, aw = score_row(row)
+        if (norm(h) not in {"guadalajara", "guadalajara chivas"} or norm(a) != "necaxa" or (hs, aw) != (1, 0)):
+            return None
+        corners = (raw.get("home_corners"), raw.get("away_corners"))
+        if any(type(n) is not int or n < 0 for n in corners):
+            return None
+        measured.append((fid, corners, row))
+    if not measured or len({e[1] for e in measured}) != 1:
+        return None
+    result = dict(resolved)
+    result["home_corners"], result["away_corners"] = measured[0][1]
+    result["raw"] = measured[0][2]
+    result["result_source"] = "netrattler_api_corner_history"
+    return result
+
+
 def find_result(tip: Dict[str, Any], results: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """Ergebnis finden; bei Ecken-Tipps bevorzugt eine Quelle (z.B. FotMob), die Ecken wirklich liefert."""
+    verified = _verified_guadalajara_mens_corners(tip, results)
+    if verified is not None:
+        return verified
     res = _find_result_core(tip, results)
     if res is not None and not _has_corners(res) and (group_of(tip) == "corners" or category_of(tip) in {"corners", "team_corners", "match_corners"}):
         with_c = [r for r in results if _has_corners(r)]
