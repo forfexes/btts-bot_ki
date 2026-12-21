@@ -18,6 +18,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   licensed-shadow:
+    if: vars.NETRATTLER_LMG_EXTERNAL_RUNNER != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
