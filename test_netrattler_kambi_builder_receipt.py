@@ -186,6 +186,20 @@ class KambiBuilderReceipt(unittest.TestCase):
         self.assertEqual(pool[0]["line"], 2)
         self.assertEqual(gate(pool[0])[1], {"missing_provider_receipt"})
 
+    def test_corner_prefetch_keeps_original_offer_capture_for_builder(self):
+        host = "https://example.test"
+        payload = {"events": [EVENT], "betOffers": [OFFER]}
+        with patch.object(sources, "_KAMBI_HOSTS", [host]), \
+             patch.object(sources, "_KAMBI_LIST_CACHE", {}), \
+             patch.object(sources, "_KAMBI_OFFER_CACHE", {}), \
+             patch.object(sources, "_KAMBI_OFFER_OBSERVATIONS", {}), \
+             patch.object(sources, "_get_json", side_effect=[{"events": [{"event": EVENT}]}, payload]) as request:
+            self.assertEqual(sources.fetch_kambi_match_corners("Pafos FC", "Hearts"), [])
+            original, captured = sources._kambi_prop_offer((host, "ub", "101"))
+            self.assertIs(original, payload)
+            self.assertIsNotNone(captured)
+            self.assertEqual(request.call_count, 2)
+
     def test_quote_capture_is_not_cache_access(self):
         key = ("https://example.test", "ub", "101")
         with patch.object(sources, "_KAMBI_OFFER_CACHE", {}), \

@@ -698,12 +698,7 @@ def fetch_kambi_match_corners(home: str, away: str, brand: str = "ub") -> List[D
     if not event_id or not host_used:
         return []
     _ok = (host_used, brand, str(event_id))
-    if _ok not in _KAMBI_OFFER_CACHE:
-        _KAMBI_OFFER_CACHE[_ok] = _get_json(
-            f"{host_used}/offering/v2018/{brand}/betoffer/event/{event_id}.json",
-            params={"lang": "en_GB", "market": "GB"},
-        )
-    offer = _KAMBI_OFFER_CACHE.get(_ok)
+    offer, _ = _kambi_prop_offer(_ok)
     if not offer:
         return []
     out=[]
@@ -892,12 +887,7 @@ def fetch_kambi_team_specials(home: str, away: str, brand: str = "ub") -> Dict[s
         return {}
 
     _ok = (host_used, brand, str(event_id))
-    if _ok not in _KAMBI_OFFER_CACHE:
-        _KAMBI_OFFER_CACHE[_ok] = _get_json(
-            f"{host_used}/offering/v2018/{brand}/betoffer/event/{event_id}.json",
-            params={"lang": "en_GB", "market": "GB"},
-        )
-    offer = _KAMBI_OFFER_CACHE.get(_ok)
+    offer, _ = _kambi_prop_offer(_ok)
     if not offer:
         return {}
     return _extract_kambi_team_specials(offer)
