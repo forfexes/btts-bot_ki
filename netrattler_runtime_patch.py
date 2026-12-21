@@ -106,7 +106,7 @@ def fetch_kambi_player_props_rich(home: str, away: str, brand: str = "ub") -> Li
         return []
 
     offer_key = (host_used, brand, str(event_id))
-    offer, observed_at = prop_sources._kambi_prop_offer(offer_key)
+    offer, observed_at = prop_sources._kambi_prop_offer(offer_key, refresh_stale=True)
     if isinstance(offer, dict) and prop_sources._kambi_event_live(offer):
         return []
     if not offer:
