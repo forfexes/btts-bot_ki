@@ -398,7 +398,7 @@ def _observed_game_log(player, team, category, match_date):
         if column == "tackles":
             try:
                 fallback = _stored_api_tackle_fallback(
-                    requests, url, headers, player_filter, player, str(match_date)[:10], rows)
+                    requests, url, headers, player_filter, player, team, str(match_date)[:10], rows)
             except Exception:
                 # Optional read failure never replaces a known measurement.
                 pass
