@@ -149,6 +149,10 @@ def attach_kambi_receipts(rows, *, get, same_club, now=None, max_calls=13, max_s
 
     identities = {}
     alternative_ids = {}
+    alternative_names = {}
+    alternative_offers = {}
+    incomplete_native_keys = set()
+    outcome_identities = {}
     conflict_shape = Counter()
     rejected = Counter()
     for rec in (row.get("_kambi_observation") for row in rows):
@@ -157,8 +161,22 @@ def attach_kambi_receipts(rows, *, get, same_club, now=None, max_calls=13, max_s
             name = _name(rec.get("player"))
             identities.setdefault(key, set()).add(name)
             alternate = _id(rec.get("outcome_participant_id"))
+            if not alternate or alternate == key[2]:
+                incomplete_native_keys.add(key)
             if alternate:
-                alternative_ids.setdefault((*key[:2], alternate), set()).add(name)
+                alt_key = (*key[:2], alternate)
+                alternative_ids.setdefault(alt_key, set()).add(name)
+                alternative_names.setdefault((*key[:2], name), set()).add(alternate)
+                offer_id = _id(rec.get("offer_id"))
+                if offer_id and _id(rec.get("outcome_id")):
+                    marker = (*alt_key, name, str(rec.get("observed_at") or ""))
+                    alternative_offers.setdefault(marker, {}).setdefault(offer_id, set()).add(
+                        (str(rec.get("category")), str(rec.get("market")), str(rec.get("line")))
+                    )
+            outcome_key = (*key[:2], _id(rec.get("outcome_id")))
+            outcome_identities.setdefault(outcome_key, set()).add(
+                (_id(rec.get("offer_id")), key[2], alternate, name)
+            )
 
     for row in rows:
         rec = row.get("_kambi_observation")
@@ -170,16 +188,33 @@ def attach_kambi_receipts(rows, *, get, same_club, now=None, max_calls=13, max_s
             conflict_shape["invalid_native_id"] += 1
             continue
         key = tuple(str(rec.get(k) or "") for k in ("brand", "event_id", "participant_id"))
-        if len(identities[key]) != 1:
+        outcome_key = (*key[:2], _id(rec.get("outcome_id")))
+        if len(outcome_identities[outcome_key]) != 1:
             rejected["conflicting_native_identity"] += 1
+            conflict_shape["outcome_identity_changed"] += 1
+            continue
+        shared_native = len(identities[key]) != 1
+        if shared_native:
             alternate = _id(rec.get("outcome_participant_id"))
+            name = _name(rec.get("player"))
+            alt_key = (*key[:2], alternate)
             if not alternate:
                 conflict_shape["outcome_participant_absent"] += 1
-            elif len(alternative_ids[(*key[:2], alternate)]) != 1:
+            elif len(alternative_ids[alt_key]) != 1:
                 conflict_shape["outcome_participant_also_shared"] += 1
             else:
                 conflict_shape["outcome_participant_distinguishes_name"] += 1
-            continue
+            # participantId is not an official player ID. Require a complete
+            # source split and repeated corroboration across distinct offers;
+            # the official two-squad exact match below remains mandatory.
+            offers = alternative_offers.get((*alt_key, name, str(rec.get("observed_at") or "")), {})
+            terms = set().union(*offers.values())
+            if (key in incomplete_native_keys
+                    or alternative_ids.get(alt_key) != {name}
+                    or alternative_names.get((*key[:2], name)) != {alternate}
+                    or len(offers) < 2 or len(terms) < 2):
+                rejected["conflicting_native_identity"] += 1
+                continue
         start, seen, changed = (_stamp(rec.get(k)) for k in ("kickoff", "observed_at", "changed_at"))
         if not (start and seen and changed and clock and changed <= seen <= clock < start):
             rejected["invalid_or_closed_observation"] += 1
@@ -233,6 +268,8 @@ def attach_kambi_receipts(rows, *, get, same_club, now=None, max_calls=13, max_s
                    kickoff=start.isoformat(), quote_id=quote_id, quote_observed_at=seen.isoformat(),
                    quote_observed=True, odds_observed=True, price_estimated=False)
         resolved += 1
+        if shared_native:
+            conflict_shape["outcome_participant_officially_resolved"] += 1
     stats = {"resolved": resolved, "requests": calls, "rejected": dict(sorted(rejected.items()))}
     if conflict_shape:
         # Aggregate counts only. Never include native IDs, players, prices or payloads in logs.
