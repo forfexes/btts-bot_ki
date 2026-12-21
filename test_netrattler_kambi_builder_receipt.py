@@ -210,6 +210,26 @@ class KambiBuilderReceipt(unittest.TestCase):
         self.assertNotIn("quote_id", stale)
         self.assertNotIn("quote_id", mismatched)
 
+    def test_old_offer_refetches_once_and_only_success_refreshes_timestamp(self):
+        from datetime import datetime, timedelta, timezone
+        now = datetime.now(timezone.utc)
+        ok = ("https://example.test", "ub", "101")
+        bad = ("https://example.test", "ub", "102")
+        cached = {"events": [EVENT]}
+        new = {"events": [dict(EVENT)]}
+        stamp = now - timedelta(minutes=16)
+        with patch.object(sources, "_KAMBI_OFFER_CACHE", {ok: cached, bad: cached}), \
+             patch.object(sources, "_KAMBI_OFFER_OBSERVATIONS", {ok: (cached, stamp), bad: (cached, stamp)}), \
+             patch.object(sources, "_KAMBI_STALE_REFRESHES", set()), \
+             patch.object(sources, "_get_json", side_effect=[new, None]) as get:
+            result, latest = sources._kambi_prop_offer(ok, refresh_stale=True)
+            self.assertIs(result, new)
+            self.assertGreaterEqual(latest, now)
+            self.assertEqual(sources._kambi_prop_offer(ok, refresh_stale=True), (new, latest))
+            self.assertEqual(sources._kambi_prop_offer(bad, refresh_stale=True), (None, None))
+            self.assertEqual(sources._kambi_prop_offer(bad, refresh_stale=True), (cached, stamp))
+            self.assertEqual(get.call_count, 2)
+
     def test_quote_capture_is_not_cache_access(self):
         key = ("https://example.test", "ub", "101")
         with patch.object(sources, "_KAMBI_OFFER_CACHE", {}), \

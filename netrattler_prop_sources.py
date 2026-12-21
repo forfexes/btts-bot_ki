@@ -278,20 +278,39 @@ _KAMBI_HOSTS = [
 _KAMBI_LIST_CACHE: Dict[tuple, Any] = {}
 _KAMBI_OFFER_CACHE: Dict[tuple, Any] = {}
 _KAMBI_OFFER_OBSERVATIONS: Dict[tuple, tuple] = {}
+_KAMBI_STALE_REFRESHES = set()
+_KAMBI_STALE_REFRESH_LIMIT = 8
+import threading as _kambi_threads
+_KAMBI_REFRESH_LOCK = _kambi_threads.Lock()
 
 
-def _kambi_prop_offer(key):
+def _kambi_prop_offer(key, *, refresh_stale=False):
     """Timestamp an actual response, never a later read of the cached offer."""
-    from datetime import datetime, timezone
+    from datetime import datetime, timedelta, timezone
     host, brand, event_id = key
-    if key not in _KAMBI_OFFER_CACHE:
+    refresh = False
+    if refresh_stale and key in _KAMBI_OFFER_CACHE:
+        original = _KAMBI_OFFER_OBSERVATIONS.get(key)
+        with _KAMBI_REFRESH_LOCK:
+            if (original and original[0] is _KAMBI_OFFER_CACHE.get(key)
+                    and datetime.now(timezone.utc) - original[1] >= timedelta(minutes=10)
+                    and key not in _KAMBI_STALE_REFRESHES
+                    and len(_KAMBI_STALE_REFRESHES) < _KAMBI_STALE_REFRESH_LIMIT):
+                _KAMBI_STALE_REFRESHES.add(key)
+                refresh = True
+    if refresh or key not in _KAMBI_OFFER_CACHE:
         payload = _get_json(
             f"{host}/offering/v2018/{brand}/betoffer/event/{event_id}.json",
             params={"lang": "en_GB", "market": "GB"},
         )
         if isinstance(payload, dict):
             _KAMBI_OFFER_OBSERVATIONS[key] = (payload, datetime.now(timezone.utc))
-        _KAMBI_OFFER_CACHE[key] = payload
+            _KAMBI_OFFER_CACHE[key] = payload
+        elif not refresh:
+            _KAMBI_OFFER_CACHE[key] = payload
+        else:
+            # A failed refresh cannot turn the old cached price into a fresh one.
+            return None, None
     offer = _KAMBI_OFFER_CACHE.get(key)
     observed = _KAMBI_OFFER_OBSERVATIONS.get(key)
     return offer, observed[1] if observed and observed[0] is offer else None
@@ -351,7 +370,7 @@ def fetch_kambi_player_props(home: str, away: str, brand: str = "ub") -> List[Di
         return []
 
     _ok = (host_used, brand, str(event_id))
-    offer, observed_at = _kambi_prop_offer(_ok)
+    offer, observed_at = _kambi_prop_offer(_ok, refresh_stale=True)
     if isinstance(offer, dict) and _kambi_event_live(offer):
         return {}
     if not offer:
