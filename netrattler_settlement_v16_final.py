@@ -2925,7 +2925,8 @@ def preserve_telegram_edit_receipts(rows: Sequence[Dict[str, Any]],
                 if item.get("settlement_id")}
     preserved = 0
     keys = ("telegram_edit_ok", "telegram_edit_attempts",
-            "telegram_edit_error", "telegram_edited_at")
+            "telegram_edit_error", "telegram_edited_at",
+            "telegram_edit_surface", "telegram_image_result_verified")
     for row in rows:
         old = previous.get(str(row.get("settlement_id") or ""))
         if not old or not _original_update_allowed(row):
