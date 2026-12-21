@@ -2196,6 +2196,13 @@ def run_builder_engine(
         picks = build_builder_picks(raw_props, match_contexts, match_date)
     finally:
         _LEG_FILTER = None
+    def is_cross_mix(pick):
+        # Mirror the strict renderer: different fixture IDs, not match labels.
+        fixtures = {str(leg.fixture_id or "").strip() for leg in pick.legs}
+        return "" not in fixtures and len(fixtures) > 1
+
+    cross_mix_generated = sum(is_cross_mix(pick) for pick in picks)
+    cross_mix_receipts = 0
     if leg_filter is not None:
         FUNNEL['after_card_gate'] = FUNNEL.get('after_card_gate', 0)
     if logger:
@@ -2305,6 +2312,12 @@ def run_builder_engine(
                 telegram_chat_id=telegram_chat_id, message_text=message_text,
             )
             sent += 1
+            if (is_cross_mix(pick) and isinstance(send_result, dict)
+                    and send_result.get("ok") is True and isinstance(telegram_chat, dict)
+                    and telegram_chat.get("id") is not None
+                    and isinstance(telegram_message_id, int)
+                    and not isinstance(telegram_message_id, bool) and telegram_message_id > 0):
+                cross_mix_receipts += 1
             _sent_legsets.append((_mine, pick))
             if logger:
                 logger(
@@ -2314,6 +2327,8 @@ def run_builder_engine(
         except Exception as exc:
             if logger:
                 logger(f"MASTER BUILDER send failed: {exc}")
+    if logger:
+        logger(f"MASTER CROSS-MIX generated={cross_mix_generated} · confirmed_receipts={cross_mix_receipts}")
     return sent, picks
 
 
