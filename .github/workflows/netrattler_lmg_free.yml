@@ -35,7 +35,8 @@ on:
       - .github/netrattler-last-minute-release.json
       - netrattler_lmg_owner_release.py
   schedule:
-    - cron: "*/5 * * * *"
+    # Stay off minute 00, when scheduled GitHub Actions are most congested.
+    - cron: "2-57/5 * * * *"
 
 permissions:
   contents: read
