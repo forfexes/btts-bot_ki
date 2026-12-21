@@ -6,6 +6,8 @@ on:
     branches: [main]
     paths:
       - netrattler_lmg_free.py
+      - netrattler_lmg_direct_scan.py
+      - test_netrattler_lmg_direct_scan.py
       - netrattler_lmg_fotmob.py
       - netrattler_lmg_two_stage.py
       - test_netrattler_lmg_two_stage.py
@@ -67,8 +69,8 @@ jobs:
       - name: Full syntax and offline regression tests
         if: github.event_name != 'schedule'
         run: |
-          python -m py_compile netrattler_last_minute_goal.py netrattler_lmg_free.py netrattler_lmg_fotmob.py netrattler_lmg_card.py netrattler_lmg_settle.py netrattler_lmg_next_goal.py netrattler_lmg_shadow.py netrattler_lmg_store.py netrattler_lmg_api_fallback.py test_netrattler_lmg_api_fallback.py test_netrattler_lmg_store.py test_netrattler_lmg_free.py test_netrattler_lmg_fotmob.py test_netrattler_lmg_card.py test_netrattler_lmg_next_goal.py test_netrattler_lmg_shadow.py netrattler_lmg_source_compare.py test_netrattler_lmg_source_compare.py test_netrattler_lmg_two_stage.py
-          python -m unittest -v test_netrattler_lmg_sportscore.py test_netrattler_lmg_free.py test_netrattler_lmg_fotmob.py test_netrattler_lmg_card.py test_netrattler_lmg_next_goal.py test_netrattler_lmg_shadow.py test_netrattler_lmg_store.py test_netrattler_lmg_api_fallback.py test_netrattler_lmg_source_compare.py test_netrattler_lmg_two_stage.py
+          python -m py_compile netrattler_last_minute_goal.py netrattler_lmg_free.py netrattler_lmg_fotmob.py netrattler_lmg_card.py netrattler_lmg_settle.py netrattler_lmg_next_goal.py netrattler_lmg_shadow.py netrattler_lmg_store.py netrattler_lmg_api_fallback.py test_netrattler_lmg_api_fallback.py test_netrattler_lmg_store.py test_netrattler_lmg_free.py test_netrattler_lmg_fotmob.py test_netrattler_lmg_card.py test_netrattler_lmg_next_goal.py test_netrattler_lmg_shadow.py netrattler_lmg_source_compare.py test_netrattler_lmg_source_compare.py test_netrattler_lmg_two_stage.py netrattler_lmg_direct_scan.py test_netrattler_lmg_direct_scan.py
+          python -m unittest -v test_netrattler_lmg_sportscore.py test_netrattler_lmg_free.py test_netrattler_lmg_fotmob.py test_netrattler_lmg_card.py test_netrattler_lmg_next_goal.py test_netrattler_lmg_shadow.py test_netrattler_lmg_store.py test_netrattler_lmg_api_fallback.py test_netrattler_lmg_source_compare.py test_netrattler_lmg_two_stage.py test_netrattler_lmg_direct_scan.py
 
   visual-preview:
     needs: verify
@@ -152,7 +154,7 @@ jobs:
     # Collect verified Goal Hunter details without changing the disabled
     # production Telegram scan. Only scheduled runs write Git SQLite state.
     needs: verify
-    if: github.event_name == 'schedule' && vars.NETRATTLER_TG_PRODUCTION_APPROVED == 'false'
+    if: github.event_name == 'schedule' && vars.NETRATTLER_TG_PRODUCTION_APPROVED == 'false' && vars.NETRATTLER_LMG_EXTERNAL_RUNNER != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 6
     permissions:
@@ -194,7 +196,7 @@ jobs:
     needs: verify
     # Scope-specific owner approval is checked again against both pinned PNGs
     # at runtime. An explicit repository false still kills production delivery.
-    if: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && vars.NETRATTLER_TG_PRODUCTION_APPROVED != 'false' }}
+    if: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && vars.NETRATTLER_TG_PRODUCTION_APPROVED != 'false' && vars.NETRATTLER_LMG_EXTERNAL_RUNNER != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     permissions:
