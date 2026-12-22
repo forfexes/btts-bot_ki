@@ -91,7 +91,15 @@ def attach_receipt(row, *, day=None, now=None):
                         quotes.append((rank, name, book["id"], market["id"], price, seen))
     if not quotes:
         return row
-    _, name, book_id, market_id, price, seen = min(quotes, key=lambda q: (q[0], q[1]))
+    # The leg was ranked on its own bookmaker's price. Prove that same
+    # bookmaker's observed quote when API-Football carries it; the general
+    # preference order only applies otherwise. No price shopping.
+    origin = " ".join(str(row.get("bookmaker") or row.get("_source") or "").lower().split())
+
+    def same_book(name):
+        return bool(origin) and origin in " ".join(name.lower().split())
+    _, name, book_id, market_id, price, seen = min(
+        quotes, key=lambda q: (not same_book(q[1]), q[0], q[1]))
     return {**row, "odds": price, "oddsYes": price, "bookmaker": name, "bookmaker_odds": price,
             "_source": name, "selection": selection, "fixture_id": str(fid),
             "fixture_provider": "api-football", "home_id": str(hid), "away_id": str(aid),
