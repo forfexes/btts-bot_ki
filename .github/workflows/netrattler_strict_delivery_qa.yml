@@ -8,6 +8,8 @@ name: NETRATTLER Strict Card Delivery QA
       - test_builder_card_gate_prefilter.py
       - netrattler_builder_guard.py
       - test_netrattler_strict_combo_ranking.py
+      - test_netrattler_combo_receipt_same_book.py
+      - netrattler_apif_match_quotes.py
       - test_sgo_props.py
       - netrattler_*.py
       - test_netrattler_*.py
@@ -20,6 +22,8 @@ name: NETRATTLER Strict Card Delivery QA
       - test_builder_card_gate_prefilter.py
       - netrattler_builder_guard.py
       - test_netrattler_strict_combo_ranking.py
+      - test_netrattler_combo_receipt_same_book.py
+      - netrattler_apif_match_quotes.py
       - netrattler_strict_delivery.py
       - netrattler_clean_master_builder.py
       - test_netrattler_clean_master_builder.py
@@ -150,7 +154,7 @@ jobs:
       - name: Check Builder receipt-specific candidate cache
         run: python -m pytest -q test_builder_card_gate_prefilter.py -k 'anonymous_and_observed or same_leg_is_checked_once'
       - name: Run ordinary combo ranking and mock photo transport in isolation
-        run: python -m pytest -q test_netrattler_strict_combo_ranking.py
+        run: python -m pytest -q test_netrattler_strict_combo_ranking.py test_netrattler_combo_receipt_same_book.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
