@@ -25,7 +25,9 @@ class DirectScanTest(unittest.TestCase):
         self.assertNotIn("mock-secret", out)
 
     def test_live_cli_fails_closed_when_approval_missing(self):
-        with contextlib.redirect_stdout(io.StringIO()) as stdout, \
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(runner, "ROOT", Path(directory)), \
+                contextlib.redirect_stdout(io.StringIO()) as stdout, \
                 patch.object(runner, "check_release", return_value=False), \
                 patch.object(runner, "command") as command:
             self.assertEqual(runner.main(["--live"]), 1)

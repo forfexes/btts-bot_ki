@@ -8,6 +8,8 @@ on:
       - netrattler_lmg_free.py
       - netrattler_lmg_direct_scan.py
       - test_netrattler_lmg_direct_scan.py
+      - netrattler_lmg_heartbeat.py
+      - test_netrattler_lmg_heartbeat.py
       - netrattler_lmg_fotmob.py
       - netrattler_lmg_two_stage.py
       - test_netrattler_lmg_two_stage.py
@@ -69,8 +71,8 @@ jobs:
       - name: Full syntax and offline regression tests
         if: github.event_name != 'schedule'
         run: |
-          python -m py_compile netrattler_last_minute_goal.py netrattler_lmg_free.py netrattler_lmg_fotmob.py netrattler_lmg_card.py netrattler_lmg_settle.py netrattler_lmg_next_goal.py netrattler_lmg_shadow.py netrattler_lmg_store.py netrattler_lmg_api_fallback.py test_netrattler_lmg_api_fallback.py test_netrattler_lmg_store.py test_netrattler_lmg_free.py test_netrattler_lmg_fotmob.py test_netrattler_lmg_card.py test_netrattler_lmg_next_goal.py test_netrattler_lmg_shadow.py netrattler_lmg_source_compare.py test_netrattler_lmg_source_compare.py test_netrattler_lmg_two_stage.py netrattler_lmg_direct_scan.py test_netrattler_lmg_direct_scan.py
-          python -m unittest -v test_netrattler_lmg_sportscore.py test_netrattler_lmg_free.py test_netrattler_lmg_fotmob.py test_netrattler_lmg_card.py test_netrattler_lmg_next_goal.py test_netrattler_lmg_shadow.py test_netrattler_lmg_store.py test_netrattler_lmg_api_fallback.py test_netrattler_lmg_source_compare.py test_netrattler_lmg_two_stage.py test_netrattler_lmg_direct_scan.py
+          python -m py_compile netrattler_last_minute_goal.py netrattler_lmg_free.py netrattler_lmg_fotmob.py netrattler_lmg_card.py netrattler_lmg_settle.py netrattler_lmg_next_goal.py netrattler_lmg_shadow.py netrattler_lmg_store.py netrattler_lmg_api_fallback.py test_netrattler_lmg_api_fallback.py test_netrattler_lmg_store.py test_netrattler_lmg_free.py test_netrattler_lmg_fotmob.py test_netrattler_lmg_card.py test_netrattler_lmg_next_goal.py test_netrattler_lmg_shadow.py netrattler_lmg_source_compare.py test_netrattler_lmg_source_compare.py test_netrattler_lmg_two_stage.py netrattler_lmg_direct_scan.py test_netrattler_lmg_direct_scan.py netrattler_lmg_heartbeat.py test_netrattler_lmg_heartbeat.py
+          python -m unittest -v test_netrattler_lmg_sportscore.py test_netrattler_lmg_free.py test_netrattler_lmg_fotmob.py test_netrattler_lmg_card.py test_netrattler_lmg_next_goal.py test_netrattler_lmg_shadow.py test_netrattler_lmg_store.py test_netrattler_lmg_api_fallback.py test_netrattler_lmg_source_compare.py test_netrattler_lmg_two_stage.py test_netrattler_lmg_direct_scan.py test_netrattler_lmg_heartbeat.py
 
   visual-preview:
     needs: verify

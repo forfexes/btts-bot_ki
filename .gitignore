@@ -8,3 +8,6 @@ secrets.*
 
 # Test-/QA-Renderings (generiert)
 output/
+.netrattler-lmg-direct.lock
+.netrattler-lmg-direct.status.json
+.netrattler-lmg-direct.status.*.tmp
