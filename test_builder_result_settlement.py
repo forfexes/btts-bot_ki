@@ -74,3 +74,32 @@ def test_part_void_builder_keeps_outcome_but_not_original_payout(monkeypatch):
     assert evaluate(["loss", "void"])["profit"] == -1.0
     assert evaluate(["void", "void"])["profit"] == 0.0
     assert evaluate(["win", "pending"])["status"] == "pending"
+
+def test_part_void_priced_combos_keep_sporting_result_without_original_payout(monkeypatch):
+    def evaluate(group, states, calculated=False):
+        monkeypatch.setattr(st, "group_of", lambda _: group)
+        monkeypatch.setattr(st, "find_result", lambda *_: None)
+        monkeypatch.setattr(st, "legs_of", lambda _: [{"player": str(i), "category": "score"}
+                                                     for i in range(len(states))])
+        monkeypatch.setattr(st, "odds_of", lambda _: 5.0)
+        monkeypatch.setattr(st, "stake_of", lambda _: 1.0)
+        monkeypatch.setattr(st, "settle_player_market",
+                            lambda leg, *_: (states[int(leg["player"])], "belegt"))
+        payload = {"tip_id": "fixed-combo", "match": "A vs B"}
+        if calculated:
+            payload["source"] = "calculated_combo_leg_product"
+        return st.settle_tip(payload, [], [])
+
+    for group in ("combo", "combo_multi"):
+        partial = evaluate(group, ["win", "void"])
+        assert partial["status"] == "win"
+        assert partial["profit"] is None and partial["profit_units"] is None
+        assert "Neuberechnung nicht belegt" in partial["reason"]
+        assert [leg["status"] for leg in partial["legs_payload"]] == ["win", "void"]
+        assert evaluate(group, ["win", "win"])["profit"] == 4.0
+        assert evaluate(group, ["loss", "void"])["profit"] == -1.0
+        assert evaluate(group, ["void", "void"])["profit"] == 0.0
+        assert evaluate(group, ["win", "pending"])["status"] == "pending"
+        formula = evaluate(group, ["win", "void"], calculated=True)
+        assert formula["status"] == "win" and formula["profit"] is None
+        assert formula["stake"] == 0.0
