@@ -83,6 +83,24 @@ class KambiBuilderReceipt(unittest.TestCase):
                 self.assertEqual(len(rows), 1)
                 self.assertEqual(rows[0]["_kambi_observation"]["outcome_id"], "103")
 
+    def test_exact_ordered_fixture_beats_loose_first_and_ambiguity_is_blocked(self):
+        loose = {**EVENT, "id": 100, "awayName": "Hearts Town"}
+        duplicate = {**EVENT, "id": 109}
+        for parser in (sources.fetch_kambi_player_props, fetch_kambi_player_props_rich):
+            with self.subTest(parser=parser.__name__), \
+                    patch.object(sources, "_KAMBI_HOSTS", ["https://example.test"]), \
+                    patch.object(sources, "_KAMBI_LIST_CACHE", {}), \
+                    patch.object(sources, "_get_json", return_value={"events": [{"event": loose}, {"event": EVENT}]}), \
+                    patch.object(sources, "_kambi_prop_offer", return_value=({"events": [EVENT], "betOffers": [OFFER]}, SEEN)) as fetch:
+                self.assertEqual(len(parser("Pafos FC", "Hearts")), 1)
+                self.assertEqual(fetch.call_args.args[0][2], "101")
+            with patch.object(sources, "_KAMBI_HOSTS", ["https://example.test"]), \
+                    patch.object(sources, "_KAMBI_LIST_CACHE", {}), \
+                    patch.object(sources, "_get_json", return_value={"events": [{"event": EVENT}, {"event": duplicate}]}), \
+                    patch.object(sources, "_kambi_prop_offer") as fetch:
+                self.assertEqual(parser("Pafos FC", "Hearts"), [])
+                fetch.assert_not_called()
+
     def test_scope_and_explicit_outcome_required(self):
         for opts in (
             {"market": "Goalscorer"}, {"market": "First Goalscorer"}, {"market": "Anytime 2+ Goalscorer"},

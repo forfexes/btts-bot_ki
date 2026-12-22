@@ -88,17 +88,10 @@ def fetch_kambi_player_props_rich(home: str, away: str, brand: str = "ub") -> Li
         data = prop_sources._KAMBI_LIST_CACHE.get(list_key)
         if not data:
             continue
-        for raw_event in data.get("events") or []:
-            event = raw_event.get("event") or raw_event
-            name = event.get("name") or event.get("englishName") or ""
-            home_name = event.get("homeName") or ""
-            away_name = event.get("awayName") or ""
-            combo = f"{home_name} {away_name}".strip() or str(name).replace(" - ", " ")
-            if prop_sources._event_pair_match(event, home, away) and not prop_sources._kambi_event_live(event):
-                event_id = event.get("id")
-                selected_event = event
-                host_used = host
-                break
+        selected_event = prop_sources._select_kambi_prop_event(data, home, away)
+        if selected_event:
+            event_id = selected_event["id"]
+            host_used = host
         if event_id:
             break
 
