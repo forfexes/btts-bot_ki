@@ -572,12 +572,15 @@ def _install_multi_combo_guard(bot) -> None:
 
         # Deduplicate exact selections while retaining the strongest version.
         best: Dict[tuple, Dict[str, Any]] = {}
+        from collections import Counter as _Counter
+        drops = _Counter()  # diagnostics only; gates below are unchanged
         for row in pool:
             q = _as_float(row.get("odds") or row.get("oddsYes"), 0.0)
             p = _prob01(row.get("probability") or row.get("model_prob") or row.get("prob"))
             match = str(row.get("match") or "").strip()
             selection = str(row.get("selection") or row.get("tip") or "").strip()
             if not match or " vs " not in match or q <= 1 or p <= 0 or row.get("_no_real_odds") is True:
+                drops["missing_match_quote_or_probability"] += 1
                 continue
             grp = _combo_group(row)
             # The downstream generator has its own allow-list and quote/value gates.
@@ -586,21 +589,33 @@ def _install_multi_combo_guard(bot) -> None:
             if callable(allowed_fn):
                 allowed = allowed_fn()
                 market = str(row.get("market") or "btts").lower()
-                if market not in allowed or q < 1.40 or p <= 1.0 / q:
+                if market not in allowed:
+                    drops["market_not_allowed"] += 1
+                    continue
+                if q < 1.40:
+                    drops["odds_below_1_40"] += 1
+                    continue
+                if p <= 1.0 / q:
+                    drops["probability_not_above_implied"] += 1
                     continue
                 caps = {"btts":4.0,"over25":4.5,"combo":8.0,"btts_ht":8.0,
                         "over15_ht":6.0,"1x2":4.0,"corners":6.0,"scorer":30.0}
                 if q > caps.get(market, _as_float(os.getenv("NETRATTLER_MULTI_COMBO_MAX_LEG_ODDS", "12"),12)):
+                    drops["leg_odds_cap"] += 1
                     continue
                 if market != "scorer" and (p*q-1)*100 > 200:
+                    drops["implausible_edge"] += 1
                     continue
             # Abgerechnete Kombis: Halbzeit-Maerkte (ohne Modell) 6 % Treffer, 1x2-Legs mit Fantasiequoten 13 %.
             if grp in _combo_blocked_groups():
+                drops["blocked_group"] += 1
                 continue
             if grp == "1x2" and q > _as_float(os.getenv("NETRATTLER_COMBO_MAX_1X2_ODDS", "4.5"), 4.5):
+                drops["1x2_odds_cap"] += 1
                 continue
             if q > builder.max_sane_leg_odds({"btts": "btts", "over25": "over_goals", "corners": "corners",
                                               "scorer": "score", "player_prop": "shots"}.get(grp, grp)):
+                drops["max_sane_leg_odds"] += 1
                 continue
             key = (
                 match.lower(), _combo_group(row), selection.lower(),
@@ -610,6 +625,11 @@ def _install_multi_combo_guard(bot) -> None:
             if prev is None or _combo_quality(row, n) > _combo_quality(prev, n):
                 best[key] = row
         pool = list(best.values())
+        if strict_combo:
+            fixtures = {str(r.get("fixture_id") or "").strip() for r in pool} - {""}
+            reasons = ", ".join(f"{k}={v}" for k, v in sorted(drops.items()))
+            bot.log(f"COMBO_RANKING_GATES: eligible={len(pool)} independent_fixtures={len(fixtures)} "
+                    f"dropped=[{reasons}]")
         if len(pool) < n:
             if strict_combo:
                 bot.log(f"COMBO_RANKING: {len(pool)} eligible selections for {n} legs")
