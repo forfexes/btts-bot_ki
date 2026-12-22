@@ -335,6 +335,25 @@ def kambi_player_from_criterion(crit: str) -> str:
     return flip_comma_name(head)
 
 
+def _select_kambi_prop_event(data, home, away):
+    """Prefer one exact ordered match over any loose candidates; ambiguity fails closed."""
+    from netrattler_identity_hub import normalize_team_name
+    h, a = map(normalize_team_name, (home, away))
+    exact, loose = [], []
+    for raw in data.get("events") or []:
+        if not isinstance(raw, dict):
+            continue
+        e = raw.get("event") or raw
+        if not isinstance(e, dict) or not e.get("id") or _kambi_event_live(e):
+            continue
+        if not _event_pair_match(e, home, away):
+            continue
+        ch, ca = map(normalize_team_name, (e.get("homeName"), e.get("awayName")))
+        (exact if (ch, ca) == (h, a) else loose).append(e)
+    candidates = exact or loose
+    return candidates[0] if len(candidates) == 1 else None
+
+
 def fetch_kambi_player_props(home: str, away: str, brand: str = "ub") -> List[Dict[str, Any]]:
     """Holt Player-Props fuer ein Spiel ueber die Kambi offering-API."""
     props: List[Dict[str, Any]] = []
@@ -352,18 +371,10 @@ def fetch_kambi_player_props(home: str, away: str, brand: str = "ub") -> List[Di
         data = _KAMBI_LIST_CACHE.get(_lk)
         if not data:
             continue
-        events = data.get("events") or []
-        for ev in events:
-            e = ev.get("event") or ev
-            name = e.get("name") or e.get("englishName") or ""
-            home_n = e.get("homeName") or ""
-            away_n = e.get("awayName") or ""
-            combo = f"{home_n} {away_n}".strip() or name.replace(" - ", " ")
-            if _event_pair_match(e, home, away):
-                event_id = e.get("id")
-                selected_event = e
-                host_used = host
-                break
+        selected_event = _select_kambi_prop_event(data, home, away)
+        if selected_event:
+            event_id = selected_event["id"]
+            host_used = host
         if event_id:
             break
     if not event_id or not host_used:
