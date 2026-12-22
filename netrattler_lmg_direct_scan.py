@@ -119,7 +119,9 @@ def live_preflight(root, state, env, deadline, fd):
         values[columns[0]] = columns[1]
     if values.get(OWNER_SWITCH) != "true":
         raise GateError("external_ownership_not_approved")
-    if values.get(PROD_SWITCH, "true") != "true":
+    # Fail closed: only an explicit repository "true" authorizes external sends;
+    # an absent production variable is not an approval.
+    if values.get(PROD_SWITCH) != "true":
         raise GateError("production_send_disabled")
 
     if not state.is_dir() or not (state / ".git").is_file():
