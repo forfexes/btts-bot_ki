@@ -65,39 +65,63 @@ class GateError(RuntimeError):
     state = ""  # read-only state diagnosis code from heartbeat.STATE_CODES
 
 
+BUDGET_CODE = "cycle_budget_expired"
+DIAGNOSIS_MIN_SECONDS = 2.0
+
+
 def classify_state(git, head, remote_sha):
     """Read-only comparison of local HEAD and the remote state head.
 
     Never fetches, resets or pushes. Unknown remote objects stay unknown.
+    An exhausted cycle budget skips the remaining diagnosis.
     """
     if not remote_sha:
         return "unavailable"
     if head == remote_sha:
         return "in_sync"
-    try:
-        git("cat-file", "-e", remote_sha + "^{commit}")
-    except GateError:
-        return "remote_unknown_locally"
-    for older, newer, code in ((remote_sha, head, "local_ahead_unpushed"),
-                               (head, remote_sha, "remote_ahead")):
+
+    def probe(*args):
         try:
-            git("merge-base", "--is-ancestor", older, newer)
-            return code
-        except GateError:
-            pass
+            git(*args)
+            return True
+        except GateError as err:
+            if str(err) == BUDGET_CODE:
+                raise
+            return False
+    try:
+        if not probe("cat-file", "-e", remote_sha + "^{commit}"):
+            return "remote_unknown_locally"
+        if probe("merge-base", "--is-ancestor", remote_sha, head):
+            return "local_ahead_unpushed"
+        if probe("merge-base", "--is-ancestor", head, remote_sha):
+            return "remote_ahead"
+    except GateError:
+        return "diagnosis_skipped"
     return "diverged"
 
 
-def diagnose_state(root, state, env, fd):
-    """Best-effort, bounded, read-only diagnosis after a failed live step."""
+def diagnose_state(state, env, fd, deadline):
+    """Bounded, read-only diagnosis after a failed live step.
+
+    Every command is budgeted from the remaining cycle time; with too little
+    time left the diagnosis is skipped. No retry, no reset.
+    """
     def git(*args):
-        return command(["git", *args], root=state, env=env, timeout=12,
+        remaining = deadline - time.monotonic()
+        if remaining < DIAGNOSIS_MIN_SECONDS:
+            raise GateError(BUDGET_CODE)
+        return command(["git", *args], root=state, env=env, timeout=min(12, remaining),
                        code="state_diagnosis_failed", capture=True, lock_fd=fd).strip()
     try:
         head = git("rev-parse", "HEAD")
         remote = git("ls-remote", "--exit-code", "origin", "refs/heads/" + STATE_BRANCH)
+    except GateError as err:
+        return "diagnosis_skipped" if str(err) == BUDGET_CODE else "unavailable"
+    except OSError:
+        return "unavailable"
+    try:
         return classify_state(git, head, remote.split("\t", 1)[0])
-    except (GateError, OSError):
+    except OSError:
         return "unavailable"
 
 
@@ -186,54 +210,73 @@ def live_preflight(root, state, env, deadline, fd):
         err = GateError("state_not_at_remote_head")
         try:
             err.state = classify_state(git, head, upstream.split("\t", 1)[0])
-        except (GateError, OSError):
+        except OSError:
             err.state = "unavailable"
         raise err
 
 
-def run_cycle(root, env):
+def run_cycle(root, env, clock=time.time):
     started = time.monotonic()
-    sportscore_slot = int(time.time()) // 180 % 4 == 0
+    sportscore_slot = int(clock()) // 180 % 4 == 0
     deadline = started + CYCLE_SECONDS
+    state = root / ".lmg-state"
+    lock = root / ".netrattler-lmg-direct.lock"
+    status = root / heartbeat.STATUS_NAME
+    # A refused parallel run raises before entering: it never touches the
+    # heartbeat of the active cycle.
+    with local_lock(lock) as fd:
+        _heartbeat(heartbeat.record_start, status, clock())
+        try:
+            _cycle(root, env, state, deadline, fd, sportscore_slot)
+        except GateError as err:
+            _heartbeat(heartbeat.record_end, status, clock(), result="failed",
+                       reason=str(err), state=getattr(err, "state", ""))
+            raise
+        except OSError:
+            _heartbeat(heartbeat.record_end, status, clock(), result="failed",
+                       reason="required_executable_or_path_unavailable")
+            raise
+        elapsed = round(time.monotonic() - started, 3)
+        _heartbeat(heartbeat.record_end, status, clock(), result="ok", elapsed=elapsed)
+    return elapsed
+
+
+def _cycle(root, env, state, deadline, fd, sportscore_slot):
     if not check_release():
         raise GateError("owner_release_unverified")
     if not env.get("TELEGRAM_TOKEN") or not env.get("TELEGRAM_GROUP_LATE_GOALS"):
         raise GateError("telegram_credentials_missing")
-    state = root / ".lmg-state"
     env = dict(env, LMG_SEND="false", LMG_SQLITE_SYNC="true",
                LMG_SQLITE_PATH=str(state / "data" / "goal_hunter.sqlite3"),
                LMG_STATE_WORKTREE=str(state), LMG_SHADOW_ENABLED="true",
                LMG_OWNER_CLEAN_RELEASED="1", GH_PROMPT_DISABLED="1",
                GIT_TERMINAL_PROMPT="0")
-    lock = root / ".netrattler-lmg-direct.lock"
-    with local_lock(lock) as fd:
-        live_preflight(root, state, env, deadline, fd)
-        for name, argv, limit in STEPS:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise GateError("cycle_budget_expired")
-            step_env = dict(env, LMG_SEND="true" if name in {"scan", "settle"} else "false")
-            try:
-                command([sys.executable, *argv], root=root, env=step_env,
-                        timeout=min(limit, remaining), code=name + "_failed", lock_fd=fd)
-            except GateError as err:
-                # Distinguish a local commit that never reached the remote
-                # (push failure) from other step failures. No retry, no reset.
-                err.state = diagnose_state(root, state, env, fd)
-                raise
-        # Re-home the approved non-sending GitHub source-health collector.
-        # Run at most once per 12-minute slot and only with room after the
-        # important live scan/settlement. A health failure never repeats a send.
-        if sportscore_slot and deadline - time.monotonic() >= SPORTSCORE_SECONDS:
-            health_env = {k: v for k, v in env.items() if not k.startswith(
-                ("TELEGRAM_", "API_FOOTBALL_", "SUPABASE_")
-            )}
-            health_env.update(LMG_SEND="false", LMG_SPORTSCORE_SHADOW="true",
-                              SPORTSOURCE_CREDIT="Powered by SportScore — https://sportscore.com/")
-            command([sys.executable, "netrattler_lmg_sportscore_shadow.py"],
-                    root=root, env=health_env, timeout=SPORTSCORE_SECONDS,
-                    code="sportscore_health_failed", lock_fd=fd)
-    return round(time.monotonic() - started, 3)
+    live_preflight(root, state, env, deadline, fd)
+    for name, argv, limit in STEPS:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise GateError(BUDGET_CODE)
+        step_env = dict(env, LMG_SEND="true" if name in {"scan", "settle"} else "false")
+        try:
+            command([sys.executable, *argv], root=root, env=step_env,
+                    timeout=min(limit, remaining), code=name + "_failed", lock_fd=fd)
+        except GateError as err:
+            # Distinguish a local commit that never reached the remote
+            # (push failure) from other step failures. No retry, no reset.
+            err.state = diagnose_state(state, env, fd, deadline)
+            raise
+    # Re-home the approved non-sending GitHub source-health collector.
+    # Run at most once per 12-minute slot and only with room after the
+    # important live scan/settlement. A health failure never repeats a send.
+    if sportscore_slot and deadline - time.monotonic() >= SPORTSCORE_SECONDS:
+        health_env = {k: v for k, v in env.items() if not k.startswith(
+            ("TELEGRAM_", "API_FOOTBALL_", "SUPABASE_")
+        )}
+        health_env.update(LMG_SEND="false", LMG_SPORTSCORE_SHADOW="true",
+                          SPORTSOURCE_CREDIT="Powered by SportScore — https://sportscore.com/")
+        command([sys.executable, "netrattler_lmg_sportscore_shadow.py"],
+                root=root, env=health_env, timeout=SPORTSCORE_SECONDS,
+                code="sportscore_health_failed", lock_fd=fd)
 
 
 def _status_path(root=None):
@@ -263,25 +306,18 @@ def main(argv=None, now=None):
         print(json.dumps({"mode": "offline", "steps": [step[0] for step in STEPS],
                           "goal_interval_seconds": 180, "sportscore_max_cadence_seconds": 720, "send": False}))
         return 0
-    status = _status_path()
-    _heartbeat(heartbeat.record_start, status, clock())
     try:
-        elapsed = run_cycle(ROOT, os.environ.copy())
+        elapsed = run_cycle(ROOT, os.environ.copy(), clock)
     except GateError as err:
-        _heartbeat(heartbeat.record_end, status, clock(), result="failed",
-                   reason=str(err), state=getattr(err, "state", ""))
         out = {"mode": "live", "status": "stopped", "reason": str(err)}
         if getattr(err, "state", ""):
             out["state"] = heartbeat.safe_code(err.state, heartbeat.STATE_CODES)
         print(json.dumps(out), flush=True)
         return 1
     except OSError:
-        _heartbeat(heartbeat.record_end, status, clock(), result="failed",
-                   reason="required_executable_or_path_unavailable")
         print(json.dumps({"mode": "live", "status": "stopped",
                           "reason": "required_executable_or_path_unavailable"}), flush=True)
         return 1
-    _heartbeat(heartbeat.record_end, status, clock(), result="ok", elapsed=elapsed)
     print(json.dumps({"mode": "live", "status": "cycle_completed", "elapsed_seconds": elapsed}),
           flush=True)
     return 0

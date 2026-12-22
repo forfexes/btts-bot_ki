@@ -10,4 +10,4 @@ secrets.*
 output/
 .netrattler-lmg-direct.lock
 .netrattler-lmg-direct.status.json
-.netrattler-lmg-direct.status.json.tmp
+.netrattler-lmg-direct.status.*.tmp
