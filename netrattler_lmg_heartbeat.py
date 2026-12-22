@@ -20,6 +20,7 @@ MISSED_GRACE = 60            # tolerated timer/clock jitter
 SCHEMA = 1
 MAX_FAILURES = 1_000_000
 MAX_STATUS_BYTES = 4096
+CLOCK_SLACK = 120            # tolerated forward skew of stored timestamps
 
 _STEP_CODES = ("init_failed", "scan_failed", "settle_failed", "shadow_settle_failed",
                "status_failed", "sportscore_health_failed", "ownership_unverified",
@@ -47,17 +48,32 @@ def safe_code(value, allowed) -> str:
 def _number(value, *, optional=True):
     if value is None and optional:
         return None
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if type(value) not in (int, float):  # excludes bool and subclasses
         raise ValueError("bad_number")
-    value = float(value)
+    try:
+        value = float(value)
+    except OverflowError:
+        raise ValueError("bad_number") from None
     if not math.isfinite(value) or value < 0:
         raise ValueError("bad_number")
     return value
 
 
+def _code(value, allowed, *, empty_ok=True, none_ok=False):
+    if value is None and none_ok:
+        return None
+    if type(value) is not str:
+        raise ValueError("bad_code_type")
+    if value == "" and empty_ok:
+        return ""
+    if value not in allowed:
+        raise ValueError("bad_code")
+    return value
+
+
 def validate(raw) -> dict:
-    """Strict schema; anything unexpected raises ValueError (fail closed)."""
-    if not isinstance(raw, dict) or raw.get("schema") != SCHEMA or isinstance(raw.get("schema"), bool):
+    """Strict schema and chronology; anything unexpected raises ValueError."""
+    if type(raw) is not dict or type(raw.get("schema")) is not int or raw["schema"] != SCHEMA:
         raise ValueError("bad_schema")
     allowed = {"schema", "running", "last_started_at", "last_finished_at", "last_success_at",
                "last_result", "last_reason", "last_state", "last_elapsed_seconds",
@@ -65,25 +81,40 @@ def validate(raw) -> dict:
     if set(raw) - allowed:
         raise ValueError("unknown_field")
     running = raw.get("running", False)
-    if not isinstance(running, bool):
+    if type(running) is not bool:
         raise ValueError("bad_running")
     failures = raw.get("consecutive_failures", 0)
-    if isinstance(failures, bool) or not isinstance(failures, int) or not 0 <= failures <= MAX_FAILURES:
+    if type(failures) is not int or not 0 <= failures <= MAX_FAILURES:
         raise ValueError("bad_failures")
-    result = raw.get("last_result")
-    if result is not None and result not in RESULT_CODES:
-        raise ValueError("bad_result")
-    reason = raw.get("last_reason", "")
-    if reason != "" and reason not in REASON_CODES:
-        raise ValueError("bad_reason")
-    state = raw.get("last_state", "")
-    if state != "" and state not in STATE_CODES:
-        raise ValueError("bad_state")
+    result = _code(raw.get("last_result"), RESULT_CODES, empty_ok=False, none_ok=True)
+    reason = _code(raw.get("last_reason", ""), REASON_CODES)
+    state = _code(raw.get("last_state", ""), STATE_CODES)
+    started = _number(raw.get("last_started_at"))
+    finished = _number(raw.get("last_finished_at"))
+    success = _number(raw.get("last_success_at"))
+    elapsed = _number(raw.get("last_elapsed_seconds"))
+    # Chronology, fail closed.
+    if success is not None and (finished is None or success > finished):
+        raise ValueError("bad_chronology")
+    if running:
+        if started is None:
+            raise ValueError("running_without_start")
+        if finished is not None and finished > started:
+            raise ValueError("bad_chronology")  # previous finish must precede current start
+    else:
+        if finished is None:
+            if started is not None or result is not None:
+                raise ValueError("bad_chronology")
+        else:
+            if result is None or (started is not None and finished < started):
+                raise ValueError("bad_chronology")
+    if result == "ok" and (reason or success != finished):
+        raise ValueError("bad_result_fields")
+    if result == "failed" and not reason:
+        raise ValueError("bad_result_fields")
     return {"schema": SCHEMA, "running": running,
-            "last_started_at": _number(raw.get("last_started_at")),
-            "last_finished_at": _number(raw.get("last_finished_at")),
-            "last_success_at": _number(raw.get("last_success_at")),
-            "last_elapsed_seconds": _number(raw.get("last_elapsed_seconds")),
+            "last_started_at": started, "last_finished_at": finished,
+            "last_success_at": success, "last_elapsed_seconds": elapsed,
             "last_result": result, "last_reason": reason, "last_state": state,
             "consecutive_failures": failures}
 
@@ -106,7 +137,7 @@ def read_status(path: Path):
         return {"corrupt": True}
     try:
         return validate(json.loads(data.decode("utf-8")))
-    except (ValueError, UnicodeDecodeError, RecursionError):
+    except (ValueError, TypeError, OverflowError, UnicodeDecodeError, RecursionError):
         return {"corrupt": True}
 
 
@@ -182,11 +213,16 @@ def health(status, now) -> dict:
     if status is None:
         return {"healthy": False, "condition": "never_ran"}
     try:
-        s = validate(status) if not status.get("corrupt") else None
-    except (ValueError, AttributeError):
+        s = None if type(status) is dict and status.get("corrupt") is True else validate(status)
+    except (ValueError, TypeError, OverflowError, AttributeError):
         s = None
     if s is None:
         return {"healthy": False, "condition": "status_unreadable"}
+    stamps = [x for x in (s["last_started_at"], s["last_finished_at"], s["last_success_at"])
+              if x is not None]
+    if any(x > now + CLOCK_SLACK for x in stamps):
+        # Future timestamps or a clock rollback: nothing here can be trusted.
+        return {"healthy": False, "condition": "clock_inconsistent"}
     out = {"last_started_at": s["last_started_at"], "last_finished_at": s["last_finished_at"],
            "last_success_at": s["last_success_at"],
            "consecutive_failures": s["consecutive_failures"]}

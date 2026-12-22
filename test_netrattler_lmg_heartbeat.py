@@ -399,3 +399,93 @@ class OverlappingProcessesQA(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StrictTypesAndChronologyCliQA(unittest.TestCase):
+    """Real JSON file on disk, evaluated through the CLI --health entry point."""
+    GOOD = MalformedStatusQA.GOOD
+
+    def cli(self, raw: str, now=T0 + 60):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / hb.STATUS_NAME).write_text(raw)
+            with patch.object(runner, "ROOT", root), contextlib.redirect_stdout(io.StringIO()) as out:
+                code = runner.main(["--health"], now=lambda: now)
+            report = json.loads(out.getvalue())
+            return code, report
+
+    def assert_closed(self, raw, condition="status_unreadable", now=T0 + 60):
+        code, report = self.cli(raw, now)
+        self.assertEqual((code, report["healthy"], report["condition"]), (1, False, condition), raw)
+        return report
+
+    def test_container_types_for_codes_do_not_raise(self):
+        for field, value in (("last_result", []), ("last_reason", {}), ("last_state", []),
+                             ("last_result", {}), ("last_reason", ["scan_failed"]),
+                             ("last_state", {"in_sync": 1}), ("running", []), ("schema", [1]),
+                             ("schema", 1.0), ("consecutive_failures", [0])):
+            with self.subTest(field=field, value=value):
+                self.assert_closed(json.dumps(dict(self.GOOD, **{field: value})))
+
+    def test_huge_numbers_do_not_overflow(self):
+        for field in ("last_started_at", "last_finished_at", "last_success_at",
+                      "last_elapsed_seconds", "consecutive_failures"):
+            with self.subTest(field=field):
+                raw = json.dumps(self.GOOD).replace(
+                    json.dumps(field) + ": " + json.dumps(self.GOOD[field]),
+                    json.dumps(field) + ": " + "9" * 400)
+                self.assertIn("9" * 400, raw)
+                self.assert_closed(raw)
+        self.assertRaises(ValueError, hb._number, 10 ** 400)
+
+    def test_future_timestamp_and_clock_rollback(self):
+        future = dict(self.GOOD, last_started_at=1e12 - 40, last_finished_at=1e12,
+                      last_success_at=1e12)
+        self.assert_closed(json.dumps(future), "clock_inconsistent")
+        # Same valid file, but the clock went back by an hour.
+        self.assert_closed(json.dumps(self.GOOD), "clock_inconsistent", now=T0 - 3600)
+        # Small forward skew within the slack is tolerated.
+        code, report = self.cli(json.dumps(self.GOOD), now=T0 + 40 - hb.CLOCK_SLACK + 1)
+        self.assertEqual((code, report["condition"]), (0, "ok"))
+
+    def test_running_requires_start_and_previous_finish_may_precede_it(self):
+        no_start = {"schema": 1, "running": True, "consecutive_failures": 0}
+        self.assert_closed(json.dumps(no_start))
+        self.assert_closed(json.dumps(dict(self.GOOD, running=True, last_started_at=None)))
+        later = dict(self.GOOD, running=True, last_started_at=T0 + 180)
+        code, report = self.cli(json.dumps(later), now=T0 + 200)
+        self.assertEqual((code, report["condition"]), (0, "running"))
+        # Previous finish after the current start is impossible.
+        self.assert_closed(json.dumps(dict(self.GOOD, running=True, last_started_at=T0 + 10)))
+
+    def test_completed_chronology(self):
+        bad = [
+            dict(self.GOOD, last_finished_at=T0 - 1),                     # finish < start
+            dict(self.GOOD, last_success_at=T0 + 41),                     # success > finish
+            dict(self.GOOD, last_finished_at=None),                       # stopped, no finish
+            dict(self.GOOD, last_result=None),                            # finish without result
+            dict(self.GOOD, last_result="failed", last_reason=""),       # failure without reason
+            dict(self.GOOD, last_reason="scan_failed"),                   # ok with reason
+            dict(self.GOOD, last_success_at=T0 + 20),                     # ok but success != finish
+            dict(self.GOOD, last_success_at=T0 + 40, last_finished_at=None, running=True,
+                 last_started_at=T0 + 50),                                # success without finish
+        ]
+        for status in bad:
+            with self.subTest(status=status):
+                self.assert_closed(json.dumps(status))
+        failed_after_success = dict(self.GOOD, last_started_at=T0 + 180, last_finished_at=T0 + 200,
+                                    last_success_at=T0 + 40, last_result="failed",
+                                    last_reason="scan_failed", last_state="in_sync",
+                                    consecutive_failures=1)
+        code, report = self.cli(json.dumps(failed_after_success), now=T0 + 230)
+        self.assertEqual((code, report["condition"]), (1, "cycle_failed"))
+
+    def test_rollback_during_start_never_writes_inconsistent_status(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / hb.STATUS_NAME
+            hb.record_end(path, T0 + 3600, result="ok", elapsed=1)
+            before = path.read_bytes()
+            with self.assertRaises(ValueError):
+                hb.record_start(path, T0)  # clock rolled back an hour
+            self.assertEqual(path.read_bytes(), before)
+            self.assertEqual([p.name for p in Path(directory).iterdir()], [hb.STATUS_NAME])
