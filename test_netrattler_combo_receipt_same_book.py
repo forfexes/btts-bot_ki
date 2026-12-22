@@ -197,3 +197,76 @@ def test_rebinding_conflict_blocks_the_leg_from_combos(market, combos):
     rows = [leg(1), leg(2), dict(leg(3), fixture_id="999", fixture_provider="api-football")]
     assert select(rows, 3, target_date=DAY) is None
     assert any("COMBO_SOURCE_PROOF: 1 excluded" in line for line in logs), logs
+
+
+# --- Review of 36e69af0: kickoff without ids, strict provider ids ---
+
+@pytest.mark.parametrize("stated", [
+    (KO + timedelta(hours=1)).isoformat(), "invalid", "2026-13-40T99:00:00+00:00",
+    KO.replace(tzinfo=None).isoformat(),  # naive: not an absolute time
+])
+def test_any_stated_conflicting_or_malformed_kickoff_gets_no_receipt(market, stated):
+    market(101, pinnacle=1.80)
+    row = dict(leg(1), kickoff=stated)  # no provider, no ids
+    assert attach_receipt(row, now=CLOCK) == row
+
+
+def test_same_instant_with_other_offset_is_accepted(market):
+    market(101, pinnacle=1.80)
+    plus_two = KO.astimezone(timezone(timedelta(hours=2))).isoformat()
+    out = attach_receipt(dict(leg(1), kickoff=plus_two), now=CLOCK)
+    assert out["quote_id"] and out["kickoff"] == KO.isoformat()
+    out = attach_receipt(dict(leg(1), kickoff=KO), now=CLOCK)  # aware datetime object
+    assert out["quote_id"]
+
+
+@pytest.mark.parametrize("value,expected", [
+    (4, 4), ("4", 4), (4.0, None), (4.5, None), (True, None), (0, None), (-4, None),
+    ("-4", None), ("+4", None), ("4.0", None), ("", None), (None, None),
+    (float("inf"), None), (float("nan"), None), ("４", None), ([4], None)])
+def test_provider_id_is_strict(value, expected):
+    from netrattler_apif_match_quotes import provider_id, _is_canonical
+    assert provider_id(value) == expected
+    assert _is_canonical(value, "Pinnacle", "pinnacle") is (expected == 4)
+
+
+@pytest.mark.parametrize("bad", [4.5, float("inf"), True, 0, "x", None])
+def test_malformed_book_id_never_becomes_a_receipt_even_in_fallback(market, bad):
+    market(101)
+    apif._ODDS_CACHE[101][0]["bookmakers"] = [_book(bad, "Pinnacle", 1.80), _book(bad, "Bet365", 1.60)]
+    row = leg(1)
+    assert attach_receipt(row, now=CLOCK) == row
+
+
+@pytest.mark.parametrize("bad", [4.5, float("inf"), True, 0, "x"])
+def test_malformed_market_id_never_becomes_a_receipt(market, bad):
+    market(101, pinnacle=1.80)
+    for bet in apif._ODDS_CACHE[101][0]["bookmakers"][0]["bets"]:
+        bet["id"] = bad
+    row = leg(1)
+    assert attach_receipt(row, now=CLOCK) == row
+
+
+@pytest.mark.parametrize("field,bad", [("fixture", 101.5), ("fixture", True), ("home", 10.0),
+                                       ("away", float("inf")), ("away", 0)])
+def test_malformed_fixture_or_team_id_finds_no_match(market, monkeypatch, field, bad):
+    fixture = {"fixture": {"id": 101, "date": KO.isoformat(), "status": {"short": "NS"}},
+               "teams": {"home": {"id": 10, "name": "Alpha1 FC"}, "away": {"id": 11, "name": "Beta1 FC"}}}
+    if field == "fixture":
+        fixture["fixture"]["id"] = bad
+    else:
+        fixture["teams"][field]["id"] = bad
+    monkeypatch.setattr(apif, "_fixtures", lambda day: [fixture])
+    market(101, pinnacle=1.80)
+    row = leg(1)
+    assert attach_receipt(row, now=CLOCK) == row
+
+
+def test_valid_three_independent_fixtures_still_form_a_ticket(market, combos):
+    select, logs = combos
+    for i in (1, 2, 3):
+        market(100 + i, bet365=1.60, pinnacle=1.80)
+    rows = [dict(leg(i), kickoff=KO.isoformat()) for i in (1, 2, 3)]
+    result = select(rows, 3, target_date=DAY)
+    assert result and len({t["fixture_id"] for t in result["tips"]}) == 3
+    assert all(t["quote_id"].split(":")[1] == "4" for t in result["tips"])

@@ -41,13 +41,20 @@ def canonical_origin(row):
     return hits[0] if len(hits) == 1 else None
 
 
+def provider_id(value):
+    """Strictly positive integer provider id, else None (no bool/float/inf/sign)."""
+    if type(value) is int:
+        return value if value > 0 else None
+    if type(value) is str and value.isascii() and value.isdigit():
+        number = int(value)
+        return number if number > 0 else None
+    return None
+
+
 def _is_canonical(book_id, name, canon):
     spec = _CANONICAL_BOOKS.get(canon)
-    try:
-        bid = int(book_id)
-    except (TypeError, ValueError):
-        return False
-    return bool(spec) and bid in spec["apif_ids"] and _norm_label(name) in spec["apif_names"]
+    bid = provider_id(book_id)
+    return bool(spec) and bid is not None and bid in spec["apif_ids"] and _norm_label(name) in spec["apif_names"]
 
 
 def _prob01(value):
@@ -62,27 +69,27 @@ def _prob01(value):
 
 
 def _existing_identity_conflict(row, fid, hid, aid, ko):
-    """True if the row already carries a different API-Football identity.
+    """True if the row's stated identity disagrees with the API-Football match.
 
-    Only the same namespace is compared. An id from another or an unstated
-    provider cannot be verified against API-Football and is never rebound.
+    An explicitly stated kickoff is an absolute time and is always compared
+    (malformed counts as conflict; same instant with another offset is fine).
+    Ids are only compared within the API-Football namespace; an id from another
+    or an unstated provider cannot be verified and is never rebound.
     """
+    if "kickoff" in row and row.get("kickoff") not in (None, ""):
+        stated = row["kickoff"]
+        seen = _stamp(stated.isoformat() if hasattr(stated, "isoformat") else stated)
+        if seen is None or seen != ko:
+            return True
     keys = ("fixture_id", "home_id", "away_id")
-    apif_stated = _norm_label(row.get("fixture_provider")) == APIF_PROVIDER
-    ids = any(str(row.get(k) or "").strip() for k in keys)
-    if not ids and not (apif_stated and row.get("kickoff")):
+    if not any(str(row.get(k) or "").strip() for k in keys):
         return False
-    if not apif_stated:
+    if _norm_label(row.get("fixture_provider")) != APIF_PROVIDER:
         return True
     want = {"fixture_id": str(fid), "home_id": str(hid), "away_id": str(aid)}
     for key in keys:
         have = str(row.get(key) or "").strip()
         if have and have != want[key]:
-            return True
-    stated = row.get("kickoff")
-    if stated:
-        seen = _stamp(stated.isoformat() if hasattr(stated, "isoformat") else stated)
-        if seen is None or seen != ko:
             return True
     return False
 
@@ -126,10 +133,11 @@ def attach_receipt(row, *, day=None, now=None):
         ht, at = teams.get("home") or {}, teams.get("away") or {}
         ko = _stamp(f.get("date"))
         if (ko and ko > clock and ko.astimezone(ZoneInfo("Europe/Zurich")).date().isoformat() == day
-                and f.get("id") and ht.get("id") and at.get("id") and ht["id"] != at["id"]
+                and provider_id(f.get("id")) and provider_id(ht.get("id")) and provider_id(at.get("id"))
+                and provider_id(ht.get("id")) != provider_id(at.get("id"))
                 and same_club(home, ht.get("name")) and same_club(away, at.get("name"))
                 and (f.get("status") or {}).get("short") in ("NS", "TBD")):
-            found.add((f["id"], ht["id"], at["id"], ko))
+            found.add((provider_id(f["id"]), provider_id(ht["id"]), provider_id(at["id"]), ko))
     if len(found) != 1:
         return row
     fid, hid, aid, ko = found.pop()
@@ -147,10 +155,11 @@ def attach_receipt(row, *, day=None, now=None):
             continue
         for book in item.get("bookmakers") or []:
             name = str(book.get("name") or "").strip()
-            if not book.get("id") or not is_bookmaker_source(name):
+            if provider_id(book.get("id")) is None or not is_bookmaker_source(name):
                 continue
             for market in book.get("bets") or []:
-                if str(market.get("name") or "").strip().lower() != bet_name or not market.get("id"):
+                if (str(market.get("name") or "").strip().lower() != bet_name
+                        or provider_id(market.get("id")) is None):
                     continue
                 for value in market.get("values") or []:
                     if str(value.get("value") or "").strip().lower() != value_name:
@@ -161,7 +170,8 @@ def attach_receipt(row, *, day=None, now=None):
                         continue
                     if isfinite(price) and 1.01 < price <= 30:
                         rank = next((i for i, p in enumerate(_PREF) if p in name.lower()), len(_PREF))
-                        quotes.append((rank, name, book["id"], market["id"], price, seen))
+                        quotes.append((rank, name, provider_id(book["id"]), provider_id(market["id"]),
+                                       price, seen))
     if not quotes:
         return row
     # The leg was ranked on its own bookmaker's price. Prove that same
