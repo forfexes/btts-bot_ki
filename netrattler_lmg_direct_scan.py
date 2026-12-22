@@ -20,7 +20,12 @@ Cutover, in this order:
    Use a wall-clock systemd timer with OnCalendar=*-*-* *:0/3:00,
    AccuracySec=1s, Persistent=false; set TimeoutStartSec=175s on the service.
    Verify three consecutive timers, tracked separately from signals sent.
-4. To roll back, stop the timer and wait for the service to exit before
+4. Healthcheck (offline, reads only the local status file):
+   <venv>/bin/python <checkout>/netrattler_lmg_direct_scan.py --health
+   exit 0 = healthy; otherwise condition never_ran, cycles_missing,
+   cycle_hung_or_killed, state_drift, state_push_failed or cycle_failed.
+   State conditions need manual reconciliation; nothing is reset or retried.
+5. To roll back, stop the timer and wait for the service to exit before
    clearing the repository variable. Preserve and check the SQLite worktree.
 """
 from __future__ import annotations
@@ -37,6 +42,7 @@ import sys
 import time
 
 from netrattler_lmg_owner_release import check_release
+import netrattler_lmg_heartbeat as heartbeat
 
 ROOT = Path(__file__).resolve().parent
 STATE_BRANCH = "state/goal-hunter"
@@ -56,6 +62,43 @@ STEPS = (
 
 class GateError(RuntimeError):
     """Safe, fixed reason code (never a subprocess command or secret)."""
+    state = ""  # read-only state diagnosis code from heartbeat.STATE_CODES
+
+
+def classify_state(git, head, remote_sha):
+    """Read-only comparison of local HEAD and the remote state head.
+
+    Never fetches, resets or pushes. Unknown remote objects stay unknown.
+    """
+    if not remote_sha:
+        return "unavailable"
+    if head == remote_sha:
+        return "in_sync"
+    try:
+        git("cat-file", "-e", remote_sha + "^{commit}")
+    except GateError:
+        return "remote_unknown_locally"
+    for older, newer, code in ((remote_sha, head, "local_ahead_unpushed"),
+                               (head, remote_sha, "remote_ahead")):
+        try:
+            git("merge-base", "--is-ancestor", older, newer)
+            return code
+        except GateError:
+            pass
+    return "diverged"
+
+
+def diagnose_state(root, state, env, fd):
+    """Best-effort, bounded, read-only diagnosis after a failed live step."""
+    def git(*args):
+        return command(["git", *args], root=state, env=env, timeout=12,
+                       code="state_diagnosis_failed", capture=True, lock_fd=fd).strip()
+    try:
+        head = git("rev-parse", "HEAD")
+        remote = git("ls-remote", "--exit-code", "origin", "refs/heads/" + STATE_BRANCH)
+        return classify_state(git, head, remote.split("\t", 1)[0])
+    except (GateError, OSError):
+        return "unavailable"
 
 
 @contextmanager
@@ -140,7 +183,12 @@ def live_preflight(root, state, env, deadline, fd):
     upstream = git("ls-remote", "--exit-code", "origin", "refs/heads/" + STATE_BRANCH)
     head = git("rev-parse", "HEAD")
     if upstream != head + "\trefs/heads/" + STATE_BRANCH:
-        raise GateError("state_not_at_remote_head")
+        err = GateError("state_not_at_remote_head")
+        try:
+            err.state = classify_state(git, head, upstream.split("\t", 1)[0])
+        except (GateError, OSError):
+            err.state = "unavailable"
+        raise err
 
 
 def run_cycle(root, env):
@@ -165,8 +213,14 @@ def run_cycle(root, env):
             if remaining <= 0:
                 raise GateError("cycle_budget_expired")
             step_env = dict(env, LMG_SEND="true" if name in {"scan", "settle"} else "false")
-            command([sys.executable, *argv], root=root, env=step_env,
-                    timeout=min(limit, remaining), code=name + "_failed", lock_fd=fd)
+            try:
+                command([sys.executable, *argv], root=root, env=step_env,
+                        timeout=min(limit, remaining), code=name + "_failed", lock_fd=fd)
+            except GateError as err:
+                # Distinguish a local commit that never reached the remote
+                # (push failure) from other step failures. No retry, no reset.
+                err.state = diagnose_state(root, state, env, fd)
+                raise
         # Re-home the approved non-sending GitHub source-health collector.
         # Run at most once per 12-minute slot and only with room after the
         # important live scan/settlement. A health failure never repeats a send.
@@ -182,23 +236,52 @@ def run_cycle(root, env):
     return round(time.monotonic() - started, 3)
 
 
-def main(argv=None):
+def _status_path(root=None):
+    return Path(root or ROOT) / heartbeat.STATUS_NAME
+
+
+def _heartbeat(fn, *args, **kwargs):
+    # Diagnostics must never change send behaviour or expose details.
+    try:
+        fn(*args, **kwargs)
+    except (OSError, ValueError, TypeError):
+        print(json.dumps({"heartbeat": "unwritable"}), flush=True)
+
+
+def main(argv=None, now=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live", action="store_true", help="run one approved production cycle")
+    parser.add_argument("--health", action="store_true",
+                        help="offline healthcheck of the local status file (exit 0 healthy, 1 not)")
     args = parser.parse_args(argv)
+    clock = now or time.time
+    if args.health:
+        report = heartbeat.health(heartbeat.read_status(_status_path()), clock())
+        print(json.dumps(report, sort_keys=True), flush=True)
+        return 0 if report["healthy"] else 1
     if not args.live:
         print(json.dumps({"mode": "offline", "steps": [step[0] for step in STEPS],
                           "goal_interval_seconds": 180, "sportscore_max_cadence_seconds": 720, "send": False}))
         return 0
+    status = _status_path()
+    _heartbeat(heartbeat.record_start, status, clock())
     try:
         elapsed = run_cycle(ROOT, os.environ.copy())
     except GateError as err:
-        print(json.dumps({"mode": "live", "status": "stopped", "reason": str(err)}), flush=True)
+        _heartbeat(heartbeat.record_end, status, clock(), result="failed",
+                   reason=str(err), state=getattr(err, "state", ""))
+        out = {"mode": "live", "status": "stopped", "reason": str(err)}
+        if getattr(err, "state", ""):
+            out["state"] = heartbeat.safe_code(err.state, heartbeat.STATE_CODES)
+        print(json.dumps(out), flush=True)
         return 1
     except OSError:
+        _heartbeat(heartbeat.record_end, status, clock(), result="failed",
+                   reason="required_executable_or_path_unavailable")
         print(json.dumps({"mode": "live", "status": "stopped",
                           "reason": "required_executable_or_path_unavailable"}), flush=True)
         return 1
+    _heartbeat(heartbeat.record_end, status, clock(), result="ok", elapsed=elapsed)
     print(json.dumps({"mode": "live", "status": "cycle_completed", "elapsed_seconds": elapsed}),
           flush=True)
     return 0
