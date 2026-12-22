@@ -2879,17 +2879,17 @@ def settle_tip(tip: Dict[str, Any], results: Sequence[Dict[str, Any]], player_st
     # Missing result feeds/player statistics are DATA GAPS, not bookmaker
     # cancellations. Keep them PENDING indefinitely for later source backfill.
     # Only evidenced sporting/official voids may close a published ticket.
-    # Removing a void leg can change a bookmaker builder's combined price.
+    # Removing a void leg can change a bookmaker's combined ticket price.
     # Keep the sporting result, but never report payout at the original odds
     # without a bookmaker-confirmed recalculation for the surviving legs.
-    builder_reprice_unverified = (
-        group == "builder" and status == "win" and any(
+    ticket_reprice_unverified = (
+        group in {"builder", "combo", "combo_multi"} and status == "win" and any(
             item["status"] == "void" for item in leg_payload
         )
     )
-    if builder_reprice_unverified:
+    if ticket_reprice_unverified:
         reason += " · Buchmacher-Neuberechnung nicht belegt"
-    if unpriced_ticket or builder_reprice_unverified:
+    if unpriced_ticket or ticket_reprice_unverified:
         profit = None
     elif status == "win":
         profit = (odds - 1.0) * stake if odds else 0.0
