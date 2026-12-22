@@ -45,7 +45,10 @@ class DirectScanTest(unittest.TestCase):
             def command(argv, **options):
                 if argv[0] == "gh":
                     self.assertEqual(options["env"]["LMG_SEND"], "false")
-                    return f"{runner.OWNER_SWITCH}\t{owner}\n{runner.PROD_SWITCH}\t{global_switch}\n"
+                    rows = f"{runner.OWNER_SWITCH}\t{owner}\n"
+                    if global_switch is not None:
+                        rows += f"{runner.PROD_SWITCH}\t{global_switch}\n"
+                    return rows
                 if argv[0] == "git":
                     tail = argv[1:]
                     if tail[0] == "ls-remote":
@@ -106,6 +109,8 @@ class DirectScanTest(unittest.TestCase):
         for overrides, reason in (
             ({"owner": "false"}, "external_ownership_not_approved"),
             ({"global_switch": "false"}, "production_send_disabled"),
+            ({"global_switch": None}, "production_send_disabled"),
+            ({"global_switch": "TRUE"}, "production_send_disabled"),
             ({"remote": "diff"}, "state_not_at_remote_head"),
         ):
             with self.subTest(overrides=overrides):
@@ -142,3 +147,13 @@ class DirectScanTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BackupWorkflowGuardQA(unittest.TestCase):
+    def test_backup_stays_disabled_and_respects_external_runner(self):
+        text = (Path(__file__).resolve().parent / ".github" / "workflows" / "netrattler_lmg_backup.yml").read_text()
+        guard = [line.strip() for line in text.splitlines() if line.strip().startswith("if:")]
+        self.assertEqual(len(guard), 1)
+        self.assertIn("false &&", guard[0])
+        self.assertIn("vars.NETRATTLER_LMG_EXTERNAL_RUNNER != 'true'", guard[0])
+        self.assertNotIn("schedule", text)

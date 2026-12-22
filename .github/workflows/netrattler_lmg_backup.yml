@@ -10,7 +10,8 @@ permissions:
 jobs:
   scan:
     # TEMPORARILY DISABLED: no backup Telegram scans until original cards pass visual acceptance.
-    if: ${{ false }}
+    # Also blocked while the external Last Minute runner owns state/goal-hunter.
+    if: ${{ false && vars.NETRATTLER_LMG_EXTERNAL_RUNNER != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     permissions:
