@@ -117,3 +117,83 @@ def test_unproven_leg_never_fills_the_third_slot(market, combos):
     rows = [leg(1), leg(2), leg(3)]
     assert select(rows, 3, target_date=DAY) is None
     assert any("COMBO_SOURCE_PROOF: 1 excluded" in line for line in logs), logs
+
+
+# --- Review of a5ad8fe5: book identity, identity rebinding, stale metrics ---
+
+def test_book_labels_are_exact_canonical_not_substrings(market):
+    market(101, bet365=1.60, pinnacle=1.80, unibet=1.95)
+    for label in ("pin", "un", "pinnacle_direct", "pinnacle sports", "", "bookmaker"):
+        row = attach_receipt(leg(1, source=label), now=CLOCK)
+        assert (row["bookmaker"], row["odds"], row["receipt_same_book"]) == ("Bet365", 1.6, False), label
+    for label in ("pinnacle", " Pinnacle ", "PINNACLE"):
+        row = attach_receipt(leg(1, source=label), now=CLOCK)
+        assert (row["bookmaker"], row["odds"], row["receipt_same_book"]) == ("Pinnacle", 1.8, True), label
+
+
+def test_conflicting_bookmaker_and_source_labels_are_not_the_same_book(market):
+    market(101, bet365=1.60, pinnacle=1.80)
+    row = attach_receipt(dict(leg(1), bookmaker="Unibet"), now=CLOCK)
+    assert row["receipt_same_book"] is False and row["bookmaker"] == "Bet365"
+
+
+def test_pinnacle_name_with_foreign_book_id_is_not_canonical(market, monkeypatch):
+    market(101, bet365=1.60)
+    apif._ODDS_CACHE[101][0]["bookmakers"].append(_book(99, "Pinnacle", 1.80))
+    row = attach_receipt(leg(1), now=CLOCK)
+    assert (row["bookmaker"], row["receipt_same_book"]) == ("Bet365", False)
+
+
+def test_existing_apif_identity_is_never_rebound(market):
+    market(101, pinnacle=1.80)
+    stated = dict(leg(1), fixture_id="999", home_id="9", away_id="8", fixture_provider="api-football",
+                  kickoff=(KO + timedelta(hours=1)).isoformat())
+    assert attach_receipt(stated, now=CLOCK) == stated
+    for key, value in (("fixture_id", "999"), ("home_id", "9"), ("away_id", "8"),
+                       ("kickoff", (KO + timedelta(hours=1)).isoformat())):
+        conflict = dict(leg(1), fixture_provider="api-football", **{key: value})
+        assert attach_receipt(conflict, now=CLOCK) == conflict, key
+
+
+def test_foreign_or_unstated_namespace_is_not_compared_or_rebound(market):
+    market(101, pinnacle=1.80)
+    for provider in ("espn", "fotmob", None):
+        row = dict(leg(1), fixture_id="101", home_id="10", away_id="11")
+        if provider:
+            row["fixture_provider"] = provider
+        assert attach_receipt(row, now=CLOCK) == row, provider
+
+
+def test_matching_apif_identity_receives_receipt(market):
+    market(101, pinnacle=1.80)
+    row = dict(leg(1), fixture_id="101", home_id="10", away_id="11",
+               fixture_provider="api-football", kickoff=KO.isoformat())
+    out = attach_receipt(row, now=CLOCK)
+    assert out["quote_id"] and (out["fixture_id"], out["home_id"], out["away_id"]) == ("101", "10", "11")
+
+
+@pytest.mark.parametrize("new_price", [1.6, 1.9])
+def test_price_dependent_metrics_follow_the_receipted_quote(market, new_price):
+    market(101, bet365=new_price)
+    stale = dict(leg(1, p=60, q=1.80), edge=0.04444, edge_pct=4.444, ev=0.08, ev_pct=8.0)
+    out = attach_receipt(stale, now=CLOCK)
+    assert out["odds"] == new_price and out["probability"] == 60
+    assert out["edge_pct"] == round((0.60 - 1 / new_price) * 100, 2)
+    assert out["edge"] == round(0.60 - 1 / new_price, 6)
+    assert "ev" not in out and "ev_pct" not in out
+
+
+def test_unparseable_probability_drops_stale_metrics(market):
+    market(101, bet365=1.6)
+    stale = dict(leg(1), probability="n/a", edge_pct=4.444, edge=0.04444)
+    out = attach_receipt(stale, now=CLOCK)
+    assert "edge_pct" not in out and "edge" not in out
+
+
+def test_rebinding_conflict_blocks_the_leg_from_combos(market, combos):
+    select, logs = combos
+    for i in (1, 2, 3):
+        market(100 + i, pinnacle=1.80)
+    rows = [leg(1), leg(2), dict(leg(3), fixture_id="999", fixture_provider="api-football")]
+    assert select(rows, 3, target_date=DAY) is None
+    assert any("COMBO_SOURCE_PROOF: 1 excluded" in line for line in logs), logs

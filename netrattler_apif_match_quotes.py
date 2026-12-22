@@ -14,6 +14,77 @@ import netrattler_apif_corner_quotes as apif
 from netrattler_clean_card_renderer import PREMATCH_MAX_AGE
 
 _PREF = ("bet365", "pinnacle", "betano", "1xbet", "marathonbet", "unibet")
+APIF_PROVIDER = "api-football"
+
+# Explicit, documented origin labels only (exact match after normalisation).
+# "pinnacle" is the _source label of the Pinnacle loop in btts_bot.py; API-Football
+# lists Pinnacle as bookmaker id 4. Unknown or ambiguous labels never count as
+# the same bookmaker (no substring matching).
+_CANONICAL_BOOKS = {
+    "pinnacle": {"labels": frozenset({"pinnacle"}), "apif_ids": frozenset({4}),
+                 "apif_names": frozenset({"pinnacle"})},
+}
+
+
+def _norm_label(value):
+    return " ".join(str(value or "").strip().lower().split())
+
+
+def canonical_origin(row):
+    """Canonical book of the price the leg was ranked on, or None if unknown."""
+    labels = {_norm_label(row.get(k)) for k in ("bookmaker", "_source")} - {""}
+    if not labels:
+        return None
+    # Every stated label must name the same documented book; any unknown or
+    # conflicting label makes the origin ambiguous.
+    hits = [key for key, spec in _CANONICAL_BOOKS.items() if labels <= spec["labels"]]
+    return hits[0] if len(hits) == 1 else None
+
+
+def _is_canonical(book_id, name, canon):
+    spec = _CANONICAL_BOOKS.get(canon)
+    try:
+        bid = int(book_id)
+    except (TypeError, ValueError):
+        return False
+    return bool(spec) and bid in spec["apif_ids"] and _norm_label(name) in spec["apif_names"]
+
+
+def _prob01(value):
+    try:
+        p = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not isfinite(p):
+        return None
+    p = p / 100.0 if p > 1.0 else p
+    return p if 0.0 < p < 1.0 else None
+
+
+def _existing_identity_conflict(row, fid, hid, aid, ko):
+    """True if the row already carries a different API-Football identity.
+
+    Only the same namespace is compared. An id from another or an unstated
+    provider cannot be verified against API-Football and is never rebound.
+    """
+    keys = ("fixture_id", "home_id", "away_id")
+    apif_stated = _norm_label(row.get("fixture_provider")) == APIF_PROVIDER
+    ids = any(str(row.get(k) or "").strip() for k in keys)
+    if not ids and not (apif_stated and row.get("kickoff")):
+        return False
+    if not apif_stated:
+        return True
+    want = {"fixture_id": str(fid), "home_id": str(hid), "away_id": str(aid)}
+    for key in keys:
+        have = str(row.get(key) or "").strip()
+        if have and have != want[key]:
+            return True
+    stated = row.get("kickoff")
+    if stated:
+        seen = _stamp(stated.isoformat() if hasattr(stated, "isoformat") else stated)
+        if seen is None or seen != ko:
+            return True
+    return False
 
 
 def _wanted(row):
@@ -62,6 +133,8 @@ def attach_receipt(row, *, day=None, now=None):
     if len(found) != 1:
         return row
     fid, hid, aid, ko = found.pop()
+    if _existing_identity_conflict(row, fid, hid, aid, ko):
+        return row  # fail closed: never rebind an existing identity
     if fid not in apif._ODDS_CACHE:
         apif._ODDS_CACHE[fid] = apif._get("/odds", {"fixture": fid})
     bet_name, value_name, selection = wanted
@@ -92,18 +165,26 @@ def attach_receipt(row, *, day=None, now=None):
     if not quotes:
         return row
     # The leg was ranked on its own bookmaker's price. Prove that same
-    # bookmaker's observed quote when API-Football carries it; the general
-    # preference order only applies otherwise. No price shopping.
-    origin = " ".join(str(row.get("bookmaker") or row.get("_source") or "").lower().split())
-
-    def same_book(name):
-        return bool(origin) and origin in " ".join(name.lower().split())
+    # bookmaker's observed quote when API-Football carries it (explicit
+    # canonical ids only); otherwise the general preference order applies.
+    canon = canonical_origin(row)
     _, name, book_id, market_id, price, seen = min(
-        quotes, key=lambda q: (not same_book(q[1]), q[0], q[1]))
-    return {**row, "odds": price, "oddsYes": price, "bookmaker": name, "bookmaker_odds": price,
-            "_source": name, "selection": selection, "fixture_id": str(fid),
-            "fixture_provider": "api-football", "home_id": str(hid), "away_id": str(aid),
-            "kickoff": ko.isoformat(), "quote_observed_at": seen.isoformat(),
-            "quote_id": ":".join(map(str, (fid, book_id, market_id, value_name))),
-            "quote_observed": True, "odds_observed": True, "price_estimated": False,
-            "_no_real_odds": False}
+        quotes, key=lambda q: (not _is_canonical(q[2], q[1], canon), q[0], q[1]))
+    out = {**row, "odds": price, "oddsYes": price, "bookmaker": name, "bookmaker_odds": price,
+           "_source": name, "selection": selection, "fixture_id": str(fid),
+           "fixture_provider": APIF_PROVIDER, "home_id": str(hid), "away_id": str(aid),
+           "kickoff": ko.isoformat(), "quote_observed_at": seen.isoformat(),
+           "quote_id": ":".join(map(str, (fid, book_id, market_id, value_name))),
+           "quote_observed": True, "odds_observed": True, "price_estimated": False,
+           "_no_real_odds": False,
+           "receipt_same_book": bool(canon) and _is_canonical(book_id, name, canon)}
+    # Price-dependent ranking metrics must describe the receipted quote.
+    p = _prob01(row.get("probability") if row.get("probability") is not None
+                else row.get("model_prob", row.get("prob")))
+    for stale in ("edge", "edge_pct", "ev", "ev_pct"):
+        out.pop(stale, None)
+    if p is not None:
+        edge = p - 1.0 / price
+        out["edge"] = round(edge, 6)
+        out["edge_pct"] = round(edge * 100.0, 2)
+    return out
