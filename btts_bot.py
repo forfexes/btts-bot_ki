@@ -28428,7 +28428,7 @@ def main():
         log("   🏗️ Player-Prop Quotenbelege (Feldprüfung, keine Freigabe): "
             + ", ".join(f"{k}={v}" for k, v in _pool_quote_counts.items()))
         log(
-            "   🏗️ Player-Prop Kategorien: 
+            "   🏗️ Player-Prop Kategorien: "
             + ", ".join(
                 f"{k}={v}" for k, v in sorted(
                     _pool_categories.items(), key=lambda item: item[1], reverse=True
