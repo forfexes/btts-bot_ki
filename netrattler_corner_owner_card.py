@@ -9,6 +9,8 @@ from netrattler_corner_template import first, fmt, pct
 from netrattler_candidate_settlement import grades, LABELS, COLORS
 import netrattler_master_cards as master
 
+from netrattler_corner_premium_v4 import LAYOUT_V4
+
 LAYOUT_V1 = "owner-original-single-quote-v1"
 LAYOUT_V2 = "owner-original-single-quote-v2"
 LAYOUT = "owner-original-single-quote-v3"
@@ -142,6 +144,9 @@ def _original_grid(row):
 
 def render_owner_corner(row, now, settlement=None):
     """Clean clone of the owner's Barcelona–Chelsea geometry, not its demo data."""
+    if row.get("corner_layout") == LAYOUT_V4:
+        from netrattler_corner_premium_v4 import render_corner_v4
+        return render_corner_v4(row, now, settlement)
     if row.get("corner_layout") == LAYOUT_V1:
         return _render_owner_corner_v1(row, now, settlement)
     from netrattler_five_owner_dynamic_qa import _fixture, _observed, _price, _required
@@ -234,3 +239,4 @@ def render_owner_corner(row, now, settlement=None):
     text("AUSWERTUNG", (395, 1140), 340, 32)
     text(status, (805, 1140), 365, 33, COLORS[states[0]] if states else GOLD)
     return master._png(canvas)
+

@@ -50,12 +50,12 @@ class GoalHunterSQLiteTests(unittest.TestCase):
             self.assertEqual(store.reserve_alert(original),"123456")
         store.mark_sent("123456",918)
         before=store.pending()[0]
-        self.assertEqual(before["message_kind"],"owner_clean_png")
+        self.assertEqual(before["message_kind"],"owner_bright_png_v2")
         self.assertEqual(before["home_logo_source"],"4201")
         self.assertEqual(before["away_logo_source"],original["away_logo_url"])
         store.init()  # never discard existing team identity or card version
         after=store.pending()[0]
-        self.assertEqual(after["message_kind"],"owner_clean_png")
+        self.assertEqual(after["message_kind"],"owner_bright_png_v2")
         self.assertEqual(after["home_logo_source"],"4201")
         self.assertEqual(after["away_logo_source"],original["away_logo_url"])
 

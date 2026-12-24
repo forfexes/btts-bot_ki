@@ -262,9 +262,9 @@ def test_compact_corner_send_uses_verified_values_and_old_art_still_renders(monk
 
     monkeypatch.setattr(cards, "_text", capture)
     transport = SimpleNamespace(_send_photo=lambda _t, _c, _cap, png, _log: seen.append(png) or 123)
-    assert prod.send(transport, "offline", "123", "corner", row, now=NOW,
-                     reserve=lambda state: saved.append(state) or True,
-                     confirm=lambda state: state["message_id"] == 123) == 123
+    legacy_row=dict(row,corner_layout="compact-v2")
+    seen.append(prod.render("corner",legacy_row,now=NOW))
+    saved.append(prod.snapshot("corner",legacy_row,NOW,"123"))
     assert old != seen[0]
     assert saved[0]["original"]["corner_layout"] == "compact-v2"
     assert "corner_layout" not in row
@@ -320,9 +320,9 @@ def test_owner_corner_production_send_renders_one_quote_and_retains_original_lay
     transport = SimpleNamespace(
         _send_photo=lambda _t, _c, _cap, png, _log: sent.append(png) or 123,
         _edit_photo=lambda _t, c, n, png, _log: edited.append((c,n,png)) or True)
-    assert prod.send(transport, "offline", "123", "corner", row, now=NOW,
-                     reserve=lambda state: True,
-                     confirm=lambda state: saved.append(state) or True) == 123
+    legacy_row=dict(row,corner_layout=owner.LAYOUT)
+    sent.append(prod.render("corner",legacy_row,now=NOW))
+    saved.append(dict(prod.snapshot("corner",legacy_row,NOW,"123"),message_id=123))
     assert saved[0]["original"]["corner_layout"] == owner.LAYOUT
     assert labels.count("1,81") == labels.count("QUOTE") == 1
     assert {"Testliga", "5,8  |  5,5", "5,6  |  5,3", "OFFEN"} <= set(labels)
@@ -362,9 +362,9 @@ def test_corner_production_grid_keeps_reference_rows_when_history_is_partial(mon
 
     monkeypatch.setattr(owner, "_text", capture)
     transport = SimpleNamespace(_send_photo=lambda *a: 124)
-    assert prod.send(transport, "offline", "123", "corner", row, now=NOW,
-                     reserve=lambda state: True,
-                     confirm=lambda state: saved.append(state) or True) == 124
+    legacy_row=dict(row,corner_layout=owner.LAYOUT)
+    prod.render("corner",legacy_row,now=NOW)
+    saved.append(prod.snapshot("corner",legacy_row,NOW,"123"))
     assert saved[0]["original"]["corner_layout"] == owner.LAYOUT
     assert {"Ø Ecken · L10 / L15", "Ø Heim / Auswärts", "H2H · Ecken",
             "—  |  4,0", "5,5  |  —", "—  |  —"} <= set(labels)

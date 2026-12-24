@@ -256,7 +256,9 @@ def send_alert(fixture, metrics):
         # Recomputed from the same provider-observed stats, not accepted as a
         # caller-supplied directional claim or calibrated probability.
         vetted_metrics["next_goal_verified"]=True
-    photo=_master_live_png(fixture,vetted_metrics,verified_crest_png)
+    from netrattler_bright_background import background, VERSION
+    with background(VERSION):
+        photo=_master_live_png(fixture,vetted_metrics,verified_crest_png)
     resp=requests.post(
         f"https://api.telegram.org/bot{token}/sendPhoto",
         data={"chat_id":chat},

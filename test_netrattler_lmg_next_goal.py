@@ -123,7 +123,7 @@ class NextGoalTests(unittest.TestCase):
         self.assertEqual(
             store._connect().execute("SELECT message_kind FROM alerts WHERE alert_key=?",
                                      (key,)).fetchone()["message_kind"],
-            "owner_clean_png")
+            "owner_bright_png_v2")
 
         reply=Mock()
         reply.json.return_value={"ok":True,"result":{"message_id":912}}

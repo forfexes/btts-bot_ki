@@ -149,13 +149,17 @@ def _h2h_rows(tip, kickoff, home, away):
     return rows[:3]
 
 
-def regular_card_version(market):
+def _base_regular_version(market):
     return {"1x2": ONE_X_TWO_VERSION, **COMPACT_EXTRA, **TIGHT_CARD_VERSIONS}.get(market, VERSION)
 
 
+def regular_card_version(market):
+    base=_base_regular_version(market)
+    return base + "-bright-20261224" if market in REGULAR else base
+
 def can_edit_regular_layout(market, version):
     return market in REGULAR and (
-        version == regular_card_version(market) or
+        version in (regular_card_version(market), _base_regular_version(market)) or
         version == VERSION or
         (market in PREVIOUS_TALL and version == PREVIOUS_TALL[market]) or
         (market == "1x2" and version == STAMPED_1X2) or
@@ -181,7 +185,11 @@ def render_regular(market, selection, tip, home, away, first, second, price, res
     marks = (result or {}).get("marks") or {}
     state = {"win": "GEWONNEN", "won": "GEWONNEN", "loss": "VERLOREN", "lost": "VERLOREN",
              "void": "VOID", "push": "PUSH"}.get(str(marks.get("0") or "").lower(), "OFFEN")
-    historical_version = tip.get("card_template_version") if result is not None else None
+    stored_version=tip.get("card_template_version")
+    if stored_version is not None and not can_edit_regular_layout(market,stored_version):
+        raise ValueError("Unknown regular card layout")
+    bright = stored_version == regular_card_version(market) or (stored_version is None and result is None)
+    historical_version=(_base_regular_version(market) if bright else stored_version) if result is not None else None
     previous_compact = market in PREVIOUS_COMPACT and historical_version == PREVIOUS_COMPACT[market]
     historical = historical_version == VERSION
     compact_body = (market in TIGHT_CARD_VERSIONS and
@@ -192,6 +200,8 @@ def render_regular(market, selection, tip, home, away, first, second, price, res
                 league=str(tip.get("league") or "").strip() or None,
                 kickoff=kick or None, result=state, stats=[], compact_body=compact_body,
                 regular_presentation=(market in {"btts", "over25", "btts_ht", "over15_ht"}))
+    if bright:
+        spec["bright_stadium"]=True
     if market == "btts" and not (result is not None and tip.get("card_template_version") == VERSION):
         from netrattler_one_x_two_card import render_btts
         spec["bookmaker"] = _observed_bookmaker(tip, price)

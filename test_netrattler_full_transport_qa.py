@@ -10,8 +10,9 @@ import json
 import os
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageChops
 import netrattler_stats_match_cards as cards
+import netrattler_stadium_portrait as stadium
 import netrattler_premium_telegram_adapter as adapter
 from netrattler_premium_verified_cards import CATEGORIES
 from netrattler_strict_delivery import verified_regular_payload
@@ -39,7 +40,8 @@ def render_family(family):
     if family in REGULAR:
         market=REGULAR[family]
         row={**_sample(),"selection":"1" if market=="1x2" else "YES",
-             "tip_eligible":True,"settlement_rule_verified":True}
+             "tip_eligible":True,"settlement_rule_verified":True,
+             "card_template_version":stadium.regular_card_version(market)}
         args=([(market,row)],"2026-11-25")
         raw=adapter.render(*args,crest_provider=_crest_bytes)
         done=adapter.render(*args,crest_provider=_crest_bytes,
@@ -243,6 +245,7 @@ def test_last_minute_master_scope_and_pinned_pixels(monkeypatch,tmp_path):
 def test_nine_authorized_production_adapters_send_and_edit_exact_receipt(monkeypatch):
     from datetime import timedelta
     from netrattler_candidate_production import FAMILIES,send,edit
+    import netrattler_bright_background as B
     from netrattler_candidate_dispatch import restore_record
     from test_netrattler_five_owner_dynamic_qa import crest
     from unittest.mock import Mock
@@ -287,6 +290,12 @@ def test_nine_authorized_production_adapters_send_and_edit_exact_receipt(monkeyp
             return True
         assert send(fake,"OFFLINE","OFFLINE",family,row,reserve=reserve,confirm=confirm,now=now)==12345
         assert states[0]["message_id"]==12345
+        raw=fake._send_photo.call_args.args[3]
+        source=B.load_bright_master().convert("RGB")
+        im=Image.open(BytesIO(raw)).convert("RGB")
+        assert im.width==1122
+        assert not ImageChops.difference(im.crop(B.HEADER),source.crop(B.HEADER)).getbbox()
+        assert states[0]["original"].get("card_background_version")==(None if family in ("combo","corner") else B.VERSION)
         # Restore via the actual receipt path rather than copying selected fields.
         def png_bytes(image):
             out = BytesIO()
@@ -301,12 +310,23 @@ def test_nine_authorized_production_adapters_send_and_edit_exact_receipt(monkeyp
         fake._player_photo.side_effect = lambda name, team: photos[(name, team)]
         restored = restore_record(fake, states[0])
         if family == "combo":
-            from netrattler_combo_scalable_card import LAYOUT
-            assert restored["combo_layout"] == LAYOUT
+            from netrattler_combo_scalable_card import LAYOUT_V2
+            assert restored["combo_layout"] == LAYOUT_V2
             with pytest.raises(ValueError, match="Original source/asset snapshot differs"):
                 edit(fake,"OFFLINE",states[0],row,evidence)
             fake._edit_photo.assert_not_called()
+        if family=="corner":
+            from netrattler_corner_owner_card import LAYOUT_V4
+            assert restored["corner_layout"]==LAYOUT_V4
         assert edit(fake,"OFFLINE",states[0],restored,evidence)
+        graded=fake._edit_photo.call_args.args[3]
+        im=Image.open(BytesIO(graded)).convert("RGB")
+        assert not ImageChops.difference(im.crop(B.HEADER),source.crop(B.HEADER)).getbbox()
+        if os.environ.get("NETRATTLER_BRIGHT_QA"):
+            directory=Path(os.environ["NETRATTLER_BRIGHT_QA"])
+            directory.mkdir(parents=True,exist_ok=True)
+            (directory/f"{family}-TEST.png").write_bytes(raw)
+            (directory/f"{family}-SETTLED-TEST.png").write_bytes(graded)
         assert fake._edit_photo.call_args.args[2]==12345
         assert fake._send_photo.call_count==1
         assert send(fake,"OFFLINE","OFFLINE",family,row,reserve=reserve,confirm=confirm,now=now) is None
