@@ -107,7 +107,7 @@ def edit_original(row,final,won):
     # Photo cards can be identified via a versioned prefix in the alert row, if persisted.
     version=row.get("message_kind")
     is_photo=version=="photo"
-    is_clean_owner=version=="owner_clean_png"
+    is_clean_owner=version in ("owner_clean_png", "owner_bright_png_v2")
     if is_clean_owner:
         # Prefer the exact original provider IDs/crest URLs that were stored
         # with this Telegram message. ESPN final feeds may omit team logos;
@@ -133,8 +133,10 @@ def edit_original(row,final,won):
                   minute="FT",tip="OVER 0.5 RESTSPIELZEIT",odds=None,
                   result="GEWONNEN" if won else "VERLOREN",
                   settled=[("TIPP BEI",f"{row['minute']}' · {row['score']}"),("ENDSTAND",final_text)])
-        photo=M.render_live(spec,home,away,verified_crest_png(fixture["home_logo_id"]),
-                            verified_crest_png(fixture["away_logo_id"]))
+        from netrattler_bright_background import background, VERSION
+        with background(VERSION if version == "owner_bright_png_v2" else None):
+            photo=M.render_live(spec,home,away,verified_crest_png(fixture["home_logo_id"]),
+                                verified_crest_png(fixture["away_logo_id"]))
         media=json.dumps({"type":"photo","media":"attach://result_photo"})
         resp=requests.post(
             f"https://api.telegram.org/bot{token}/editMessageMedia",

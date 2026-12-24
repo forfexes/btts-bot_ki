@@ -37,6 +37,9 @@ def _font(size: int):
 
 # ---------------------------------------------------------------- primitives
 def _master() -> Image.Image:
+    from netrattler_bright_background import active, load_bright_master
+    if active():
+        return load_bright_master()
     if not MASTER.is_file():
         raise ValueError("NETRATTLER master background missing")
     with Image.open(MASTER) as src:
@@ -285,6 +288,10 @@ def _foot(im, y, conf=None, result="OFFEN", footer="NETRATTLER AI"):
 
 
 def _png(im):
+    from netrattler_bright_background import active, load_bright_master, HEADER
+    if active():
+        im=im.copy()
+        im.paste(load_bright_master().crop(HEADER),(0,0))
     out = io.BytesIO()
     im.convert("RGB").save(out, "PNG", optimize=True)
     return out.getvalue()
@@ -338,7 +345,9 @@ def render_player(spec, player, club_img, photo):
     _text(d, (561, 748), _need(player, "player").upper(), 620, 40, (14, 10, 0))
     if spec.get("match"):
         _text(d, (561, 812), spec["match"], 700, 26)
-    _cells(im, 836, spec["stats"], 112)
+    from netrattler_bright_background import active
+    if spec["stats"] or not active():
+        _cells(im, 836, spec["stats"], 112)
     _tip(im, 966, spec["tip"], 92)
     _trio(im, 1072, spec["odds"], spec.get("prob"), 104, optional_prob=bool(spec.get("optional_prob")))
     _foot(im, 1196, spec.get("conf"), spec.get("result", "OFFEN"))

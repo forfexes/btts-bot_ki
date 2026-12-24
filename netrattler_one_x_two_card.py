@@ -40,16 +40,21 @@ def _box(im, b, edge=CYAN, radius=18):
 def _line(im, xy, color=LINE):
     ImageDraw.Draw(im).line(xy, fill=color, width=2)
 
-def _start(title, subtitle=""):
+def _start(title, subtitle="", *, bright=False):
     from netrattler_stadium_portrait import load_master
-    original = load_master().convert("RGBA")
-    im = original.copy()
-    # Less opacity at the stadium horizon, no modification to crown/header.
-    alpha = Image.new("L", (1,H))
-    alpha.putdata([0 if y < 255 else min(176, (y-255)//5) for y in range(H)])
-    layer = Image.new("RGBA", (W,H), (4,13,28,0))
-    layer.putalpha(alpha.resize((W,H)))
-    im.alpha_composite(layer)
+    if bright:
+        from netrattler_bright_background import load_bright_master
+        original=load_bright_master()
+    else:
+        original=load_master().convert("RGBA")
+    im=original.copy()
+    if not bright:
+        # Less opacity at the stadium horizon, no modification to crown/header.
+        alpha = Image.new("L", (1,H))
+        alpha.putdata([0 if y < 255 else min(176, (y-255)//5) for y in range(H)])
+        layer = Image.new("RGBA", (W,H), (4,13,28,0))
+        layer.putalpha(alpha.resize((W,H)))
+        im.alpha_composite(layer)
     _line(im, (54,294,210,294), CYAN)
     _line(im, (912,294,1068,294), CYAN)
     _text(im,(561,294),title,37,CYAN,width=685,slant=True)
@@ -195,7 +200,7 @@ def _team_form(im, home, away, forms):
 
 def render(spec, home, away, first, second):
     """The production 1X2 layout. The master header remains pixel-exact."""
-    im, original = _start("1X2 · SPIELAUSGANG", spec.get("league") or "")
+    im, original = _start("1X2 · SPIELAUSGANG", spec.get("league") or "", bright=spec.get("bright_stadium",False))
     _pair(im, home, away, first, second, clock=spec.get("kickoff") or "", contrast=True)
     book = spec.get("bookmaker")
     _pick(im, 552, spec["tip"], spec["odds"], quote_label=f"QUOTE · {book}" if book else "QUOTE")
@@ -218,7 +223,7 @@ def render(spec, home, away, first, second):
 
 def render_btts(spec, home, away, first, second):
     """Compact BTTS shares the same unchanged owner masthead and floating crests."""
-    im, original = _start("BTTS · BEIDE TEAMS TREFFEN", spec.get("league") or "")
+    im, original = _start("BTTS · BEIDE TEAMS TREFFEN", spec.get("league") or "", bright=spec.get("bright_stadium",False))
     _pair(im, home, away, first, second, clock=spec.get("kickoff") or "", contrast=True)
     _pick(im, 552, spec["tip"], spec["odds"])
     evidence = []
@@ -243,7 +248,7 @@ def render_regular_market(market, spec, home, away, first, second):
         "over15_ht": ("OVER 1.5 · 1. HALBZEIT", "ÜBER 1.5 TORE IN HZ 1"),
         "var": ("VAR · EINGRIFF", "JA · VAR-EINGRIFF"),
     }[market]
-    im, original = _start(title, spec.get("league") or "")
+    im, original = _start(title, spec.get("league") or "", bright=spec.get("bright_stadium",False))
     _pair(im, home, away, first, second, clock=spec.get("kickoff") or "", contrast=True)
     _pick(im, 552, pick, spec["odds"])
     evidence = []

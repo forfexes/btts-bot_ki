@@ -282,7 +282,7 @@ def reserve_alert(fixture: dict, metrics: dict | None = None) -> str | None:
         """, (key, int(fixture["fixture_id"]), fixture["home"], fixture["away"],
               int(fixture["minute"]), f'{fixture["hg"]}:{fixture["ag"]}',
               "Over 0.5 rest of match", utcnow(),
-              "owner_clean_png" if os.getenv("LMG_OWNER_CLEAN_RELEASED", "0") == "1"
+              "owner_bright_png_v2" if os.getenv("LMG_OWNER_CLEAN_RELEASED", "0") == "1"
               else "photo",
               (metrics or {}).get("next_goal_side"), (metrics or {}).get("tier"),
               fixture.get("source") or "espn",

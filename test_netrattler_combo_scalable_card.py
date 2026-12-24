@@ -32,7 +32,7 @@ def test_exact_size_render_send_and_layout_snapshot(count):
     with patch.object(card, "_write", wraps=card._write) as write:
         assert send(cards, "offline", "qa-chat", "combo", row, now=NOW,
                     reserve=lambda _: True, confirm=lambda state: receipts.append(state) is None) == 31
-    assert receipts[0]["original"]["combo_layout"] == (four.LAYOUT if count == 4 else card.LAYOUT)
+    assert receipts[0]["original"]["combo_layout"] == (four.LAYOUT_V2 if count == 4 else card.LAYOUT_V2)
     assert "combo_layout" not in row
     assert len(photos) == 1
     with Image.open(BytesIO(photos[0][2])) as img:
@@ -50,7 +50,7 @@ def test_exact_size_render_send_and_layout_snapshot(count):
         assert all(x + w <= 1122 and y+h < 1160 for x,y,w,h in slots)
     else:
         write.assert_not_called()
-        assert photos[0][2] == render("combo", dict(row, combo_layout=four.LAYOUT), now=NOW)
+        assert photos[0][2] == render("combo", dict(row, combo_layout=four.LAYOUT_V2), now=NOW)
 
 
 def test_settlement_stays_on_exact_original_and_requires_all_ten_leg_receipts():
@@ -61,7 +61,7 @@ def test_settlement_stays_on_exact_original_and_requires_all_ten_leg_receipts():
                             (updates.append((chat, mid, png)), True)[1])
     assert send(cards, "offline", "qa-chat", "combo", row, now=NOW, reserve=lambda _: True,
                 confirm=lambda state: snapshots.append(state) is None) == 51
-    saved = dict(row, combo_layout=card.LAYOUT)
+    saved = dict(row, combo_layout=card.LAYOUT_V2)
     settled = {"verified": True, "legs": [
         {"fixture_id": leg["fixture_id"], "quote_id": leg["quote_id"],
          "status": "lost" if i % 2 else "won", "source": "offline-fixture"}

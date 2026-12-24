@@ -65,7 +65,8 @@ def test_strict_actual_master_adapter_and_settlement(market,monkeypatch):
     assert stadium.master_ready(), "Exact source image required"
     monkeypatch.setenv("NETRATTLER_BLOCK_OVERPAINTED_MASTERS","1")
     item={**_sample(),"selection":"1" if market=="1x2" else "YES",
-          "tip_eligible":True,"settlement_rule_verified":True}
+          "tip_eligible":True,"settlement_rule_verified":True,
+          "card_template_version":stadium.regular_card_version(market)}
     with patch.object(adapter,"render_verified_png",side_effect=AssertionError("legacy artwork")):
         raw=adapter.render([(market,item)],"2026-11-25",crest_provider=_crest_bytes)
         closed=adapter.render([(market,item)],"2026-11-25",crest_provider=_crest_bytes,result={"marks":{"0":"won"},"ft":"2-1"})
@@ -156,7 +157,7 @@ def test_btts_compact_receipt_and_legacy_settlement(monkeypatch):
                                 "2026-12-07",crest_provider=_crest_bytes,result=result)
     assert "GEWONNEN · 2:1" in {str(call.args[2]) for call in labels.call_args_list}
     assert legacy_body != new_body
-    assert stadium.regular_card_version("btts")==stadium.BTTS_VERSION
+    assert stadium.regular_card_version("btts")==stadium.BTTS_VERSION+"-bright-20261224"
     assert stadium.can_edit_regular_layout("btts",stadium.VERSION)
     assert stadium.can_edit_regular_layout("btts",stadium.BTTS_VERSION)
     assert not stadium.can_edit_regular_layout("btts","unknown")
@@ -270,7 +271,7 @@ def test_tight_single_send_and_settlement_preserve_previous_receipts(market, mon
     assert Image.open(io.BytesIO(raw)).size == stadium.TIGHT_DIMENSIONS
     entries = sink.save_card.call_args.args[2]
     version = entries[0][1]["card_template_version"]
-    assert version == stadium.TIGHT_CARD_VERSIONS[market]
+    assert version == stadium.regular_card_version(market)
     assert stadium.can_edit_regular_layout(market, version)
     words = {str(call.args[2]): call.args[1] for call in labels.call_args_list}
     assert {"1.80", "QA_TEST_SOURCE", "64 %   /   +15.7 %", "AUSWERTUNG", "OFFEN", "@prophunter"} <= set(words)

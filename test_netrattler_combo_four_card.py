@@ -34,7 +34,7 @@ def test_receipt_selects_four_only_and_refreshes_same_photo():
         assert send(cards, "offline", "qa-room", "combo", row, now=NOW,
                     reserve=lambda s: pending.append(s) is None,
                     confirm=lambda s: confirmed.append(s) is None) == 29
-    assert pending[0]["original"]["combo_layout"] == card.LAYOUT
+    assert pending[0]["original"]["combo_layout"] == card.LAYOUT_V2
     assert "combo_layout" not in row
     labels = [call.args[1] for call in paint.call_args_list]
     assert labels.count("FORMELQUOTE") == 1
@@ -52,7 +52,7 @@ def test_receipt_selects_four_only_and_refreshes_same_photo():
              status=("won", "lost", "void", "push")[i], source="offline-check")
         for i, leg in enumerate(row["legs"])
     ])
-    exact = dict(row, combo_layout=card.LAYOUT)
+    exact = dict(row, combo_layout=card.LAYOUT_V2)
     assert edit(cards, "offline", confirmed[0], exact, evidence) is True
     assert (edits[0][0], edits[0][1]) == ("qa-room", 29)
     assert edits[0][2] != photos[0][2]

@@ -239,11 +239,38 @@ def _multi_canvas(base, count):
     return expanded, extra
 
 
+def _bright_plate(category,count=0):
+    from netrattler_bright_background import load_bright_master
+    from netrattler_clean_master_builder import _font,_fitted
+    _,title,labels=SPECS[category]
+    extra=max(0,count*ROW_H+36-(BODY_END-BODY_TOP)) if count else 0
+    bg=load_bright_master()
+    if extra:
+        im=Image.new('RGBA',(W,H+extra));im.paste(bg.crop((0,0,W,290)),(0,0));im.paste(bg.crop((0,290,W,H)).resize((W,H+extra-290),Image.Resampling.LANCZOS),(0,290))
+    else:
+        im=bg
+    layer=Image.new('RGBA',im.size);d=ImageDraw.Draw(layer)
+    d.rounded_rectangle((145,261,977,324),radius=23,fill=(6,20,33,160),outline='#FDD348',width=4)
+    d.text((561,292),title,font=_fitted(d,title,794,43),anchor='mm',fill='#FFE56C',stroke_width=2,stroke_fill='#1A1010')
+    d.rounded_rectangle((131,330,991,596),radius=22,fill=(7,25,38,100),outline='#25DFFF',width=4)
+    if not count:
+        for i,label in enumerate(labels):
+            y=638+i*142;d.rounded_rectangle((131,y,991,y+114),radius=18,fill=(8,26,41,180),outline='#25CFF4',width=3)
+            d.text((157,y+28),label,font=_fitted(d,label,480,27),fill='#F4D05D',stroke_width=1,stroke_fill='#071525')
+    d.rounded_rectangle((135,1102+extra,986,1233+extra),radius=24,fill=(37,27,10,180),outline='#EAC441',width=5)
+    d.text((190,1146+extra),'TIPP / QUOTE',font=_font(32),fill='#F9E49A',stroke_width=1,stroke_fill='#1A1010')
+    d.rounded_rectangle((350,1241+extra,772,1299+extra),radius=18,fill=(3,18,31,180),outline='#20DFFF',width=3)
+    d.rounded_rectangle((100,1310+extra,1022,1383+extra),radius=16,fill=(6,19,31,180),outline='#1DCFF2',width=3)
+    d.text((561,1347+extra),'NETRATTLER AI',anchor='mm',font=_font(39),fill='#FCFCFF')
+    im.alpha_composite(layer);return im,extra
+
+
 def _multi(category, base, record, now, *, settlement=None):
     legs, total = _ticket(category, record, now)
     from netrattler_candidate_settlement import grades, LABELS, COLORS
     states = grades(record, settlement)
-    canvas, extra = _multi_canvas(base, len(legs))
+    from netrattler_bright_background import active
+    canvas, extra = _bright_plate(category,len(legs)) if active() else _multi_canvas(base,len(legs))
     draw = ImageDraw.Draw(canvas)
     fixture_count = len({str(leg["fixture_id"]) for leg in legs})
     match_caption = "MEHRERE SPIELE" if fixture_count > 1 else "EIN SPIEL"
@@ -403,6 +430,9 @@ def render_owner_reference_qa(category, record, *, now=None, settlement=None, pr
     if category in ("builder", "combo"):
         image, extra = _multi(category, image, record, now, settlement=settlement)
     else:
+        from netrattler_bright_background import active
+        if active():
+            image = _bright_plate(category)[0]
         image, extra = _single(category, image, meta, record, now, production=production)
     d = ImageDraw.Draw(image)
     from netrattler_candidate_settlement import footer

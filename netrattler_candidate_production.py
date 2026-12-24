@@ -118,6 +118,13 @@ def validate_release_and_data(family,record,*,now=None,settlement=None):
     grades(record,settlement)
 
 def render(family,record,*,now=None,settlement=None):
+    from netrattler_bright_background import background
+    if not isinstance(record, Mapping):
+        raise ValueError("Invalid card record")
+    with background(record.get("card_background_version")):
+        return _render_with_background(family,record,now=now,settlement=settlement)
+
+def _render_with_background(family,record,*,now=None,settlement=None):
     now=_stamp(now or datetime.now(timezone.utc))
     from netrattler_five_owner_dynamic_qa import render_owner_reference_qa
     from netrattler_clean_card_renderer import render_qa_card,render_cross_mix_qa
@@ -132,16 +139,17 @@ def render(family,record,*,now=None,settlement=None):
         validate_release_and_data(family,record,now=now,settlement=settlement)
         return render_goal_hunter(record, now, settlement, booking=True)
     if family == "combo" and record.get("combo_layout"):
-        from netrattler_combo_four_card import LAYOUT, render_four_combo
-        from netrattler_combo_scalable_card import LAYOUT as SCALABLE, render_scalable_combo
-        renderer = {LAYOUT: render_four_combo, SCALABLE: render_scalable_combo}.get(record["combo_layout"])
+        from netrattler_combo_four_card import LAYOUT, LAYOUT_V2, render_four_combo
+        from netrattler_combo_scalable_card import LAYOUT as SCALABLE, LAYOUT_V2 as SCALABLE_V2, render_scalable_combo
+        renderer = {LAYOUT: render_four_combo, LAYOUT_V2: render_four_combo,
+                    SCALABLE: render_scalable_combo, SCALABLE_V2: render_scalable_combo}.get(record["combo_layout"])
         if renderer is None:
             raise ValueError("Unknown versioned combo card layout")
         validate_release_and_data(family,record,now=now,settlement=settlement)
         return renderer(record,now,settlement)
     if family == "corner" and record.get("corner_layout"):
-        from netrattler_corner_owner_card import LAYOUT, LAYOUT_V1, LAYOUT_V2, render_owner_corner
-        if record["corner_layout"] in (LAYOUT, LAYOUT_V1, LAYOUT_V2):
+        from netrattler_corner_owner_card import LAYOUT, LAYOUT_V1, LAYOUT_V2, LAYOUT_V4, render_owner_corner
+        if record["corner_layout"] in (LAYOUT, LAYOUT_V1, LAYOUT_V2, LAYOUT_V4):
             validate_release_and_data(family,record,now=now,settlement=settlement)
             return render_owner_corner(record,now,settlement)
     if family in FIVE:
@@ -204,14 +212,14 @@ def send(cards,token,chat,family,record,*,reserve,confirm,log=print,now=None):
     clock=_stamp(now or datetime.now(timezone.utc))
     if family == "corner":
         # Save the layout in new receipts, without rebranding old originals.
-        from netrattler_corner_owner_card import LAYOUT
-        record = dict(record, corner_layout=LAYOUT)
+        from netrattler_corner_owner_card import LAYOUT_V4
+        record = dict(record, corner_layout=LAYOUT_V4)
     elif family == "combo" and isinstance(record.get("legs"), list) and 2 <= len(record["legs"]) <= 10:
         if len(record["legs"]) == 4:
-            from netrattler_combo_four_card import LAYOUT
+            from netrattler_combo_four_card import LAYOUT_V2
         else:
-            from netrattler_combo_scalable_card import LAYOUT
-        record = dict(record, combo_layout=LAYOUT)
+            from netrattler_combo_scalable_card import LAYOUT_V2
+        record = dict(record, combo_layout=LAYOUT_V2)
     elif family == "goal" and record.get("player_name"):
         from netrattler_goal_hunter_card import GOAL_LAYOUT
         record = dict(record, goal_layout=GOAL_LAYOUT)
@@ -219,6 +227,9 @@ def send(cards,token,chat,family,record,*,reserve,confirm,log=print,now=None):
         from netrattler_goal_hunter_card import yellow_card_selection
         if yellow_card_selection(record):
             record = dict(record, booking_layout="floating-l15-v1")
+    from netrattler_bright_background import VERSION as BACKGROUND_VERSION
+    if family not in ("combo", "corner"):
+        record = dict(record, card_background_version=BACKGROUND_VERSION)
     payload=render(family,record,now=clock)
     _verify_outgoing_png(payload)
     state=snapshot(family,record,clock,chat)

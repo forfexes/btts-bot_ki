@@ -186,7 +186,9 @@ def _master_production(category, record, now, settlement):
                 subtitle=(f'{record["match_minute"]}′ · {record["current_score"]}' if live else None))
     home, away = str(record["home"]), str(record["away"])
     if category == "player_props" or (category == "fouls_cards" and record.get("player_name")):
-        spec.update(match=f"{home} vs {away} · {when}", stats=cells or [("QUOTE", f"{price:.2f}")])
+        from netrattler_bright_background import active
+        # The main quote panel is sufficient; keep old receipts byte-identical.
+        spec.update(match=f"{home} vs {away} · {when}", stats=cells if active() else cells or [("QUOTE", f"{price:.2f}")])
         club = record["home_crest"] if str(record.get("player_team_id")) == str(record.get("home_id")) else record["away_crest"]
         return M.render_player(spec, str(record["player_name"]), club, record["player_photo"])
     return M.render_match(spec, home, away, record["home_crest"], record["away_crest"])
