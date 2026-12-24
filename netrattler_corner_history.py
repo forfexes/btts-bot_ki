@@ -1,6 +1,6 @@
 """Measured, dated team corner history; no league-average fallback or invented zeros."""
 from datetime import date, datetime
-from netrattler_identity_hub import normalize_team_name, teams_match
+from netrattler_identity_hub import normalize_team_name
 
 
 
@@ -17,78 +17,26 @@ def observed_corner_lines(quotes):
             lines.add(line)
     return sorted(lines)
 
-def team_corner_profile(rows, team, target_date=None, window=15, min_games=5):
-    cutoff = min(date.fromisoformat(str(target_date or date.today())[:10]), date.today())
-    games = {}
-    for row in rows or []:
-        home, away = row.get('HomeTeam') or row.get('home_team'), row.get('AwayTeam') or row.get('away_team')
-        if not home or not away:
-            continue
-        is_home, is_away = teams_match(team, home), teams_match(team, away)
-        if is_home == is_away:
-            continue
-        day = None
-        for fmt in ('%d/%m/%Y', '%d/%m/%y', '%Y-%m-%d'):
-            try:
-                day = datetime.strptime(str(row.get('Date') or row.get('match_date') or ''), fmt).date()
-                break
-            except ValueError:
-                pass
-        if day is None or day >= cutoff:
-            continue
-        # FTHG/FTAG prove the row has been played. Missing corners are not zero.
-        try:
-            hc_raw = row.get('HC') if row.get('HC') is not None else row.get('home_corners')
-            ac_raw = row.get('AC') if row.get('AC') is not None else row.get('away_corners')
-            hg_raw = row.get('FTHG') if row.get('FTHG') is not None else row.get('home_goals')
-            ag_raw = row.get('FTAG') if row.get('FTAG') is not None else row.get('away_goals')
-            if hc_raw in (None, '') or ac_raw in (None, ''):
-                continue
-            int(hg_raw); int(ag_raw)
-            hc, ac = int(hc_raw), int(ac_raw)
-            if min(hc, ac) < 0 or max(hc, ac) > 30:
-                continue
-        except (ValueError, TypeError, KeyError):
-            continue
-        key = (day, str(home), str(away))
-        duplicate = next((k for k in games if k[0] == day
-                          and teams_match(k[1], home) and teams_match(k[2], away)), None)
-        if duplicate is not None:
-            key = duplicate
-        pair = (hc, ac) if is_home else (ac, hc)
-        games[key] = (*pair, row.get('_source') or row.get('source') or 'football-data.co.uk')
-    selected = [v for _, v in sorted(games.items(), reverse=True)[:window]]
-    if len(selected) < min_games:
+def _unsigned(raw):
+    """Explicit integer measurement; booleans/floats/empty are never zero."""
+    if type(raw) not in (str, int):
         return None
-    return {'avg_corners_for': sum(v[0] for v in selected)/len(selected),
-            'avg_corners_against': sum(v[1] for v in selected)/len(selected),
-            'games': len(selected), 'source': '+'.join(sorted({v[2] for v in selected})), 'window': window}
+    txt = str(raw).strip()
+    return int(txt) if len(txt) <= 3 and txt.isascii() and txt.isdecimal() else None
 
 
-def corner_card_history(rows, home_team, away_team, target_date=None):
-    """Card-only measured windows; do not change prediction eligibility/model inputs."""
-    cutoff = min(date.fromisoformat(str(target_date or date.today())[:10]), date.today())
-    home, away = map(normalize_team_name, (home_team, away_team))
-    if not home or not away or home == away:
-        return {}
+def _measured(row, first_key, second_key):
+    raw = row.get(first_key)
+    return _unsigned(row.get(second_key) if raw is None else raw)
 
-    def unsigned(raw):
-        if type(raw) not in (str, int):
-            return None
-        txt = str(raw).strip()
-        return int(txt) if len(txt) <= 3 and txt.isascii() and txt.isdecimal() else None
 
-    def measured(row, first_key, second_key):
-        raw = row.get(first_key)
-        return unsigned(row.get(second_key) if raw is None else raw)
-
-    # League-local rows from the existing measured-history input. Exact
-    # canonical team equality only; never join fuzzy name similarities.
+def _measured_games(rows, teams, cutoff):
+    """One unambiguous exact canonical fixture, with paired full-time evidence."""
     fixtures, conflicts = {}, set()
     for row in rows or ():
         h = normalize_team_name(row.get("HomeTeam") or row.get("home_team"))
         a = normalize_team_name(row.get("AwayTeam") or row.get("away_team"))
-        if not h or not a or h == a or not {home, away}.intersection((h, a)):
+        if not h or not a or h == a or not teams.intersection((h, a)):
             continue
         if row.get("status") not in (None, "", "FT"):
             continue
@@ -103,27 +51,113 @@ def corner_card_history(rows, home_team, away_team, target_date=None):
             continue
         if day >= cutoff:
             continue
-        hc = measured(row, "HC", "home_corners")
-        ac = measured(row, "AC", "away_corners")
-        hg = measured(row, "FTHG", "home_goals")
-        ag = measured(row, "FTAG", "away_goals")
+        hc = _measured(row, "HC", "home_corners")
+        ac = _measured(row, "AC", "away_corners")
+        hg = _measured(row, "FTHG", "home_goals")
+        ag = _measured(row, "FTAG", "away_goals")
         if None in (hc, ac, hg, ag) or max(hc, ac) > 30:
             continue
         key = (day, h, a)
         result = hc, ac, hg, ag
-        if key in fixtures and fixtures[key] != result:
+        if key in fixtures and fixtures[key][0] != result:
             conflicts.add(key)
-        fixtures[key] = result
+        source = row.get("_source") or row.get("source") or "football-data.co.uk"
+        fixtures[key] = (result, source)
 
-    # No exact kickoff ordering is available from the source input. If
-    # different rows imply more than one fixture for a team on one date,
-    # do not silently pick from that ambiguous day's observations.
     ambiguous = {}
     for day, h, a in fixtures:
         for team in (h, a):
             ambiguous[(day, team)] = ambiguous.get((day, team), 0) + 1
-    games = [(key, result) for key, result in sorted(fixtures.items(), reverse=True)
-             if key not in conflicts and all(ambiguous[(key[0], team)] == 1 for team in key[1:])]
+    return [(key, result, source) for key, (result, source) in sorted(fixtures.items(), reverse=True)
+            if key not in conflicts and all(ambiguous[(key[0], team)] == 1 for team in key[1:])]
+
+
+def team_corner_profile(rows, team, target_date=None, window=15, min_games=5, context_teams=()):
+    cutoff = min(date.fromisoformat(str(target_date or date.today())[:10]), date.today())
+    name = normalize_team_name(team)
+    if not name:
+        return None
+    selected = []
+    names = {name} | {normalize_team_name(x) for x in context_teams}
+    names.discard("")
+    for key, values, source in _measured_games(rows, names, cutoff):
+        if name not in key[1:]:
+            continue
+        index = 0 if key[1] == name else 1
+        selected.append((values[index], values[1-index], source))
+    selected = selected[:window]
+    if len(selected) < min_games:
+        return None
+    return {'avg_corners_for': sum(v[0] for v in selected)/len(selected),
+            'avg_corners_against': sum(v[1] for v in selected)/len(selected),
+            'games': len(selected), 'source': '+'.join(sorted({v[2] for v in selected})), 'window': window}
+
+
+def api_corner_row(payload, fx):
+    """Parse only a complete, paired, exact finished API-Football fixture."""
+    if not isinstance(fx, dict):
+        return None
+    fixture, league = fx.get("fixture") or {}, fx.get("league") or {}
+    if not isinstance(fixture, dict) or not isinstance(league, dict) or not isinstance(fx.get("teams"), dict):
+        return None
+    h, a = (fx.get("teams") or {}).get("home") or {}, (fx.get("teams") or {}).get("away") or {}
+    if not isinstance(h, dict) or not isinstance(a, dict) or not isinstance(fixture.get("status"), dict):
+        return None
+    if fixture["status"].get("short") != "FT":
+        return None
+    fid, lid, hid, aid = [obj.get("id") for obj in (fixture, league, h, a)]
+    if any(type(x) is not int or x <= 0 for x in (fid, lid, hid, aid)) or hid == aid:
+        return None
+    if not all(isinstance(team.get("name"), str) and team["name"].strip() for team in (h, a)):
+        return None
+    raw_date = fixture.get("date")
+    try:
+        day = date.fromisoformat(str(raw_date)[:10])
+    except (ValueError, TypeError):
+        return None
+    if day >= date.today() or not isinstance(payload, list):
+        return None
+    # A duplicated Corner Kicks entry is ambiguous, even if one value parses.
+    values = {hid: [], aid: []}
+    for item in payload:
+        if not isinstance(item, dict):
+            return None
+        team = item.get("team")
+        if not isinstance(team, dict):
+            return None
+        tid = team.get("id")
+        if type(tid) is not int or tid not in values:
+            continue
+        stats = item.get("statistics")
+        if not isinstance(stats, list):
+            return None
+        for stat in stats:
+            if not isinstance(stat, dict):
+                return None
+            if stat.get("type") == "Corner Kicks":
+                values[tid].append(_unsigned(stat.get("value")))
+    if any(len(values[k]) != 1 or values[k][0] is None for k in values):
+        return None
+    hc, ac = values[hid][0], values[aid][0]
+    goals = fx.get("goals") or {}
+    if not isinstance(goals, dict):
+        return None
+    gh, ga = _unsigned(goals.get("home")), _unsigned(goals.get("away"))
+    if None in (gh, ga) or max(hc, ac) > 30:
+        return None
+    return dict(fixture_id=fid, league_id=lid, match_date=day.isoformat(),
+                home_team=h["name"], away_team=a["name"], home_corners=hc, away_corners=ac,
+                home_goals=gh, away_goals=ga)
+
+
+def corner_card_history(rows, home_team, away_team, target_date=None):
+    """Card-only measured windows; do not change prediction eligibility/model inputs."""
+    cutoff = min(date.fromisoformat(str(target_date or date.today())[:10]), date.today())
+    home, away = map(normalize_team_name, (home_team, away_team))
+    if not home or not away or home == away:
+        return {}
+
+    games = [(key, result) for key, result, _ in _measured_games(rows, {home, away}, cutoff)]
 
     stats = {}
     for side, team, venue in (("home", home, 1), ("away", away, 2)):

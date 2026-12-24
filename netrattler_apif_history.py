@@ -18,8 +18,15 @@ BASE = 'https://v3.football.api-sports.io'
 
 
 def completed(fx, today):
-    f = fx.get('fixture') or {}
-    return (f.get('status') or {}).get('short') == 'FT' and bool(f.get('date')) and f['date'][:10] < today
+    if not isinstance(fx, dict) or not isinstance(fx.get('fixture'), dict):
+        return False
+    f = fx['fixture']
+    if not isinstance(f.get('status'), dict) or f['status'].get('short') != 'FT':
+        return False
+    try:
+        return datetime.fromisoformat(f['date'].replace('Z', '+00:00')).date().isoformat() < today
+    except (KeyError, AttributeError, ValueError, TypeError):
+        return False
 
 
 def player_rows(payload, fx):
@@ -54,20 +61,35 @@ def player_rows(payload, fx):
 
 
 def corner_row(payload, fx):
-    vals = {}
-    for item in payload:
-        tid = (item.get('team') or {}).get('id')
-        for stat in item.get('statistics') or []:
-            if stat.get('type') == 'Corner Kicks':
-                vals[tid] = number(stat.get('value'))
-    h, a = fx['teams']['home'], fx['teams']['away']
-    hc, ac = vals.get(h['id']), vals.get(a['id'])
-    gh, ga = number((fx.get('goals') or {}).get('home')), number((fx.get('goals') or {}).get('away'))
-    if None in (hc, ac, gh, ga) or max(hc, ac) > 30:
-        return None
-    return dict(fixture_id=fx['fixture']['id'], league_id=fx['league']['id'],
-                match_date=fx['fixture']['date'][:10], home_team=h['name'], away_team=a['name'],
-                home_corners=hc, away_corners=ac, home_goals=gh, away_goals=ga)
+    # Shared exact, full-time measurement parser used by live history too.
+    from netrattler_corner_history import api_corner_row
+    return api_corner_row(payload, fx)
+
+
+def team_finished_history(payload, tid, lid, cutoff):
+    """Keep at most 40 exact completed fixtures, ordered newest first."""
+    history, conflicts = {}, set()
+    for fx in payload or ():
+        if not isinstance(fx, dict) or not completed(fx, cutoff):
+            continue
+        f = fx.get("fixture") or {}
+        teams = fx.get("teams")
+        league = fx.get("league")
+        if not isinstance(teams, dict) or not isinstance(league, dict):
+            continue
+        h, a = teams.get("home"), teams.get("away")
+        if not isinstance(h, dict) or not isinstance(a, dict):
+            continue
+        if league.get("id") != lid or tid not in (h.get("id"), a.get("id")):
+            continue
+        fid = f.get("id")
+        if type(fid) is not int or fid <= 0:
+            continue
+        if fid in history and history[fid] != fx:
+            conflicts.add(fid)
+        history[fid] = fx
+    return sorted((fx for fid, fx in history.items() if fid not in conflicts),
+                  key=lambda fx: (fx["fixture"]["date"], fx["fixture"]["id"]), reverse=True)[:40]
 
 
 class Importer:
@@ -149,11 +171,29 @@ class Importer:
                     targets.append((tid, fx['league']['id'], fx['league']['season']))
                     teams.add(tid)
         targets = targets[:min(200, int(os.getenv('APIF_HISTORY_MAX_TEAMS', '16')))]
-        history = {}
+        player_history, corner_history, conflicts = {}, {}, set()
         for tid, lid, season in targets:
-            for fx in self.api('/fixtures', {'team': tid, 'league': lid, 'last': 15, 'status': 'FT'}):
-                if completed(fx, today.isoformat()):
-                    history[fx['fixture']['id']] = fx
+            if self.calls >= self.max_calls:
+                break
+            # 15 overall games cannot reliably establish 10/15 games at a venue.
+            # Expand corners only: keep the original 15-fixture player window.
+            recent = team_finished_history(
+                self.api('/fixtures', {'team': tid, 'league': lid, 'last': 40, 'status': 'FT'}),
+                tid, lid, today.isoformat())
+            for fx in recent[:15]:
+                player_history[fx['fixture']['id']] = fx
+            for fx in recent:
+                fid = fx['fixture']['id']
+                if fid in corner_history and corner_history[fid] != fx:
+                    conflicts.add(fid)
+                corner_history[fid] = fx
+        for fid in conflicts:
+            player_history.pop(fid, None)
+            corner_history.pop(fid, None)
+        # Complete all recent team windows before older corner-only fixtures.
+        history = dict(player_history)
+        for fid, fx in corner_history.items():
+            history.setdefault(fid, fx)
         # Prioritise complete team windows in target order, not random leagues.
         saved_players = saved_corners = player_calls = corner_calls = 0
         player_budget_full = False
@@ -161,7 +201,7 @@ class Importer:
         for fid, fx in history.items():
             if self.calls + 2 > self.max_calls:
                 break
-            if not player_budget_full and saved_players < max_rows:
+            if fid in player_history and not player_budget_full and saved_players < max_rows:
                 existing = self.rest('fplci_player_match', {'select':'player_id', 'match_id':'eq.apif:' + str(fid), 'limit':'1'})
                 if not existing:
                     rows = player_rows(self.api('/fixtures/players', {'fixture':fid}), fx)
@@ -181,6 +221,7 @@ class Importer:
                 if row:
                     saved_corners += self.save('netrattler_api_corner_history', [row], 'fixture_id')
         report = dict(probe='apif_history', teams=len(targets), available_history_fixtures=len(history),
+                      available_player_fixtures=len(player_history), available_corner_fixtures=len(corner_history),
                       api_calls=self.calls, player_calls=player_calls, corner_calls=corner_calls,
                       inserted_players=saved_players, inserted_corners=saved_corners,
                       before_mb=self.initial_mb, after_mb=self.capacity(), player_row_cap=max_rows)
