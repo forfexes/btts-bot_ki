@@ -382,8 +382,17 @@ def _badge_bytes(team):
     key = _norm(team)
     if not key:
         return b""
-    if _BADGE_CACHE.get(key):
-        return _BADGE_CACHE[key]
+    from PIL import Image
+    from netrattler_crest_identity import looks_like_crest_placeholder
+    cached = _BADGE_CACHE.get(key)
+    if cached:
+        try:
+            with Image.open(io.BytesIO(cached)) as image:
+                if not looks_like_crest_placeholder(image):
+                    return cached
+        except (OSError, ValueError):
+            pass
+        _BADGE_CACHE.pop(key, None)
     payload = b""
     try:
         from netrattler_crest_identity import owner_supplied_crest_bytes
@@ -391,8 +400,15 @@ def _badge_bytes(team):
     except Exception:
         payload = b""
     if payload:
-        _BADGE_CACHE[key] = payload
-        return payload
+        try:
+            with Image.open(io.BytesIO(payload)) as image:
+                if looks_like_crest_placeholder(image):
+                    payload = b""
+        except (OSError, ValueError):
+            payload = b""
+        if payload:
+            _BADGE_CACHE[key] = payload
+            return payload
 
     def accept(url):
         nonlocal payload
@@ -416,6 +432,9 @@ def _badge_bytes(team):
                 return False
             with Image.open(io.BytesIO(r.content)) as image:
                 image.load()
+                if looks_like_crest_placeholder(image):
+                    _stat("crest_placeholder_rejected")
+                    return False
                 alpha = image.convert("RGBA").getchannel("A")
                 if alpha.getextrema()[0] == 255:
                     return False
@@ -456,6 +475,9 @@ def _paste_badge(im, draw, team, box, font):
         with Image.open(io.BytesIO(payload)) as raw:
             raw.load()
             badge=raw.convert("RGBA")
+        from netrattler_crest_identity import looks_like_crest_placeholder
+        if looks_like_crest_placeholder(badge):
+            raise ValueError("Provider placeholder is not a club crest")
         # A full opaque source rectangle (often a JPEG containing a
         # white logo tile) cannot float on an authentic dark stadium. Do
         # not paste it like a sticker or fabricate alpha from its colours.

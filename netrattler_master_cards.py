@@ -135,6 +135,9 @@ def _image(value, name):
 
 def _crest(im, img, center, size):
     crest = _image(img, "team crest")
+    from netrattler_crest_identity import looks_like_crest_placeholder
+    if looks_like_crest_placeholder(crest):
+        raise ValueError("Provider placeholder is not a club crest")
     if crest.getchannel("A").getextrema()[0] >= 250:
         w, h = crest.size
         c = [crest.getpixel(p)[:3] for p in ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1))]

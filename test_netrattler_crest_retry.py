@@ -187,3 +187,85 @@ def test_exact_cache_retries_transient_error_then_marks_confirmed_read(monkeypat
     assert cards._LOGO_CACHE == {"burgos": home}
     # Repeated cards with the same clubs do not reread successful cache results.
     cards._prime_exact_crest_cache(("Burgos", "Cádiz"))
+
+
+def _logo_soon_fixture(size=320):
+    """Synthetic, narrow provider-placeholder likeness. Never sent."""
+    from PIL import ImageFont
+    im = Image.new("RGBA", (320, 320))
+    d = ImageDraw.Draw(im)
+    d.ellipse((1, 1, 318, 318), fill=(188,188,191,255))
+    d.ellipse((9, 9, 310, 310), fill=(250,250,250,255))
+    font = ImageFont.truetype("DejaVuSansCondensed-Bold.ttf", 51)
+    for label, y in (("OFFICIAL", .289), ("LOGO", .50), ("SOON", .717)):
+        d.text((160, round(320*y)), label, font=font, fill=(188,188,188,255), anchor="mm")
+    return im.resize((size,size), Image.Resampling.LANCZOS)
+
+
+def _monochrome_fixture():
+    im = Image.new("RGBA", (150,150))
+    d = ImageDraw.Draw(im)
+    d.ellipse((2,2,147,147), fill="#aaaaaa", outline="#f3f3f3", width=5)
+    d.polygon([(75,20),(121,46),(108,105),(75,130),(42,105),(29,46)], fill="#323232")
+    d.ellipse((55,50,95,90), fill="#dddddd")
+    return im
+
+
+def _image_bytes(image):
+    out = BytesIO()
+    image.save(out, format="PNG")
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("size",[54,80,150,320,640])
+def test_detects_narrow_circle_placeholder_across_scales(size):
+    from netrattler_crest_identity import looks_like_crest_placeholder
+    sample = _logo_soon_fixture(size)
+    padded = Image.new("RGBA",(size+40,size+60))
+    padded.alpha_composite(sample,(20,30))
+    assert looks_like_crest_placeholder(padded)
+    assert not looks_like_crest_placeholder(_monochrome_fixture())
+    assert not looks_like_crest_placeholder(Image.new("RGBA",(150,150),"white"))
+
+
+def test_provider_placeholder_falls_through_and_preserves_real_monochrome(monkeypatch):
+    setup(monkeypatch)
+    fake = _image_bytes(_logo_soon_fixture())
+    good = _image_bytes(_monochrome_fixture())
+    calls = []
+    cards._LOGO_CACHE["qaclub"] = "https://qa.invalid/logo-soon"
+    monkeypatch.setattr(cards,"_espn_logo",lambda *_:"https://qa.invalid/real")
+    def get(url, **kwargs):
+        calls.append(url)
+        return SimpleNamespace(ok=True, content=fake if url.endswith("logo-soon") else good)
+    monkeypatch.setattr(cards.requests,"get",get)
+    assert cards._badge_bytes("QA Club") == good
+    assert calls == ["https://qa.invalid/logo-soon","https://qa.invalid/real"]
+    assert cards._LOGO_CACHE["qaclub"] == "https://qa.invalid/real"
+    assert cards._BADGE_CACHE["qaclub"] == good
+
+
+def test_old_cached_placeholder_bytes_evicted_and_retried(monkeypatch):
+    setup(monkeypatch)
+    cards._BADGE_CACHE["qaclub"] = _image_bytes(_logo_soon_fixture())
+    good = _image_bytes(_monochrome_fixture())
+    monkeypatch.setattr(cards,"_espn_logo",lambda *_:"https://qa.invalid/real")
+    monkeypatch.setattr(cards.requests,"get",lambda *_a,**_k:SimpleNamespace(ok=True,content=good))
+    assert cards._badge_bytes("QA Club") == good
+    assert cards._BADGE_CACHE["qaclub"] == good
+
+
+def test_direct_corner_send_rejects_placeholder_before_reservation(monkeypatch):
+    import netrattler_candidate_production as prod
+    from test_netrattler_five_owner_dynamic_qa import NOW, one
+    row = one()
+    row.update(market="CORNERS OVER 9.5", selection="OVER 9.5",
+               bookmaker="Pinnacle", ticket_id="qa-crest-placeholder",
+               home_crest=_logo_soon_fixture(),
+               away_crest=_monochrome_fixture())
+    def no_action(*_a, **_k):
+        pytest.fail("must not reserve, upload or confirm a placeholder")
+    fake = SimpleNamespace(_send_photo=no_action)
+    with pytest.raises(ValueError, match="Provider placeholder"):
+        prod.send(fake, "not-a-token", "offline-chat", "corner", row,
+                  reserve=no_action, confirm=no_action, now=NOW)
