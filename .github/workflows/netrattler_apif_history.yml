@@ -35,6 +35,7 @@ jobs:
       - name: History parsers and capacity regression
         run: python -m pytest -q test_netrattler_apif_history.py test_apifootball_players.py test_game_log_sync.py test_corner_history.py
       - name: Import only measured histories for upcoming teams
+        if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
         env:
           API_FOOTBALL_KEYS: ${{ secrets.API_FOOTBALL_KEYS }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}

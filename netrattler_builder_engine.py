@@ -330,6 +330,26 @@ def is_bookmaker_source(source: str) -> bool:
     return any(token.replace(" ", "") in s for token in tokens)
 
 
+def builder_pool_quote_counts(rows: Iterable[Dict[str, Any]]) -> Dict[str, int]:
+    """Aggregates only; receipt fields present does not mean a card is eligible."""
+    counts = {"model_only": 0, "missing_or_unverified_receipt": 0, "receipt_fields_present": 0}
+    for row in rows:
+        source = str(row.get("source") or row.get("_source") or row.get("bookmaker") or row.get("odds_source") or "")
+        odds = as_float(row.get("odds") or row.get("pinnacle_odds") or row.get("bookmaker_odds") or row.get("decimal_odds") or row.get("oddsYes") or row.get("odd") or row.get("price"))
+        if source == "model_line_fouls" and odds <= 1:
+            counts["model_only"] += 1
+            continue
+        ids = [str(row.get(k) or "").strip() for k in (
+            "fixture_id", "home_id", "away_id", "player_id", "player_team_id", "quote_id", "quote_observed_at")]
+        estimated = any(row.get(k) for k in ("estimated", "estimated_odds", "synthetic", "_synthetic", "model_odds", "price_estimated", "price_calculated")) or str(row.get("price_type") or "").lower() in {"synthetic", "estimated", "model", "model_odds", "calculated_from_leg_odds", "derived_builder"}
+        has_fields = (math.isfinite(odds) and odds > 1 and is_bookmaker_source(source)
+                      and not estimated and row.get("price_estimated") is False
+                      and row.get("quote_observed") is True and row.get("odds_observed") is not False
+                      and all(ids) and ids[1] != ids[2])
+        counts["receipt_fields_present" if has_fields else "missing_or_unverified_receipt"] += 1
+    return counts
+
+
 def max_sane_leg_odds(category: str) -> float:
     """Sanity ceiling for one observed decimal quote.
 

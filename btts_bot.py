@@ -20606,6 +20606,14 @@ def analyze_corners_tip(fixture, league, target_date=None):
         diag = getattr(analyze_corners_tip, "diagnostics", {})
         diag["missing_team_history"] = diag.get("missing_team_history", 0) + 1
         analyze_corners_tip.diagnostics = diag
+        if diag["missing_team_history"] <= 12:
+            missing = ",".join(side for side, stats in (("home", home_stats), ("away", away_stats)) if not stats)
+            sample = {"league": league, "home": names[0], "away": names[1],
+                      "fixture_id": fixture.get("match_id") or fixture.get("fixture_id") or fixture.get("id") or fixture.get("event_id"),
+                      "source": fixture.get("source"),
+                      "home_id": home_id, "away_id": away_id, "missing": missing}
+            log("   🩺 Corners missing measured history: " + json.dumps(
+                {k: str(v or "")[:120] for k, v in sample.items()}, ensure_ascii=True))
         return None
     home_avg = (home_stats["avg_corners_for"] + home_stats["avg_corners_against"]) / 2
     away_avg = (away_stats["avg_corners_for"] + away_stats["avg_corners_against"]) / 2
@@ -28399,6 +28407,10 @@ def main():
                         "away_odds": _fx.get("away_odds", 0),
                     })
 
+        # Count structural source proof separately from player-shaped model legs.
+        # Diagnostics only: existing normalization and card gates decide eligibility.
+        from netrattler_builder_engine import builder_pool_quote_counts
+        _pool_quote_counts = builder_pool_quote_counts(_real_player_pool)
         _pool_categories = {}
         _pool_matches = {}
         for _row in _real_player_pool:
@@ -28411,10 +28423,12 @@ def main():
 
         log(
             f"   🏗️ Builder-Pool: {len(_builder_prop_pool)} Legs "
-            f"({len(_real_player_pool)} echte Player-Props)"
+            f"({len(_real_player_pool)} Spieler-Prop-Kandidaten)"
         )
+        log("   🏗️ Player-Prop Quotenbelege (Feldprüfung, keine Freigabe): "
+            + ", ".join(f"{k}={v}" for k, v in _pool_quote_counts.items()))
         log(
-            "   🏗️ Player-Prop Kategorien: "
+            "   🏗️ Player-Prop Kategorien: 
             + ", ".join(
                 f"{k}={v}" for k, v in sorted(
                     _pool_categories.items(), key=lambda item: item[1], reverse=True
@@ -28422,7 +28436,7 @@ def main():
             )
         )
         log(
-            f"   🏗️ Matches mit echten Props: {len(_pool_matches)} · "
+            f"   🏗️ Matches mit Spieler-Prop-Kandidaten: {len(_pool_matches)} · "
             f"≥2 Legs: {sum(1 for v in _pool_matches.values() if v >= 2)} · "
             f"≥3 Legs: {sum(1 for v in _pool_matches.values() if v >= 3)}"
         )
@@ -28432,6 +28446,7 @@ def main():
                           headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}", "Content-Type": "application/json"},
                           json={"info": {"probe": "builder_pool", "pool": len(_builder_prop_pool),
                                          "real_player": len(_real_player_pool), "categories": _pool_categories,
+                                         "quote_receipt_field_counts": _pool_quote_counts,
                                          "matches": len(_pool_matches),
                                          "quoted": {"n": sum(1 for _x in _builder_prop_pool if float((_x or {}).get("odds") or 0) > 1),
                                                     "by_src": {_k: sum(1 for _x in _builder_prop_pool if float((_x or {}).get("odds") or 0) > 1 and str((_x or {}).get("source")) == _k) for _k in sorted({str((_x or {}).get("source")) for _x in _builder_prop_pool})[:14]},
