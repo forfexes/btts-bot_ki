@@ -155,6 +155,8 @@ jobs:
         run: python -m pytest -q test_netrattler_full_transport_qa.py
       - name: Check Builder receipt-specific candidate cache
         run: python -m pytest -q test_builder_card_gate_prefilter.py -k 'anonymous_and_observed or same_leg_is_checked_once'
+      - name: Separate model-only and receipt-field Builder diagnostics offline
+        run: python -m pytest -q test_netrattler_builder_pool_quote_diagnostics.py
       - name: Run ordinary combo ranking and mock photo transport in isolation
         run: python -m pytest -q test_netrattler_strict_combo_ranking.py test_netrattler_combo_receipt_same_book.py
       - uses: actions/upload-artifact@v4

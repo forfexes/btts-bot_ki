@@ -1,5 +1,6 @@
 """Offline corner-entrypoint regression: exact fixture evidence, no invented values."""
 import ast
+import json
 from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -15,7 +16,7 @@ def bot_functions():
     names = {"analyze_corners_tip", "get_team_corner_history", "get_team_corner_stats"}
     tree = ast.parse(BOT_SOURCE)
     subset = ast.Module(body=[n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names], type_ignores=[])
-    scope = dict(date=date, datetime=datetime, timezone=timezone, CORNERS_CACHE={},
+    scope = dict(date=date, datetime=datetime, timezone=timezone, CORNERS_CACHE={}, log=Mock(), json=json,
                  API_FOOTBALL_LEAGUES={"L": 39}, CORNER_MIN_PROB=0, CORNER_MIN_ODDS=1,
                  CORNER_MIN_EDGE=0, env=lambda k,d: d,
                  _is_market_value_bet=lambda quote, prob, *args: quote > 1,
@@ -129,6 +130,30 @@ class CornerMeasured(unittest.TestCase):
         # Old env override cannot re-enable made-up 4.8/4.5 values.
         scope["env"]=lambda k,d: "false" if "REQUIRE_TEAM_STATS" in k else d
         self.assertIsNone(scope["analyze_corners_tip"](MATCH,"L"))
+
+    def test_missing_history_log_is_bounded_and_exact(self):
+        scope=bot_functions()
+        scope["_fd_co_uk_load_csv"]=lambda league: rows(12)
+        scope["_ntr_observed_corner_quotes"]=Mock()
+        examples=[]
+        for i in range(13):
+            match=dict(MATCH, match_id=9000+i, source="api-football")
+            missing="home" if i%2==0 else "away"
+            match[missing]=f"Unknown {i}"
+            match[f"{missing}_id"]=1000+i
+            examples.append(dict(league="L", home=match["home"], away=match["away"],
+                                 fixture_id=str(match["match_id"]), source="api-football",
+                                 home_id=str(match["home_id"]), away_id=str(match["away_id"]),
+                                 missing=missing))
+            self.assertIsNone(scope["analyze_corners_tip"](match,"L"))
+        self.assertEqual(scope["analyze_corners_tip"].diagnostics, {"missing_team_history":13})
+        self.assertEqual(scope["log"].call_count,12)
+        self.assertEqual([json.loads(call.args[0].split(": ",1)[1])
+                          for call in scope["log"].call_args_list], examples[:12])
+        self.assertEqual(scope["_af_request"].call_count,13)
+        self.assertEqual([call.args[1]["team"] for call in scope["_af_request"].call_args_list],
+                         list(range(1000,1013)))
+        scope["_ntr_observed_corner_quotes"].assert_not_called()
 
     def test_actual_bounded_importer_expands_only_corners(self):
         imp=Importer.__new__(Importer)
