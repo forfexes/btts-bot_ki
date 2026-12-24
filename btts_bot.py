@@ -20326,66 +20326,49 @@ def run_live_bots():
 
 CORNERS_CACHE = {}
 
-def get_team_corner_stats(team_id, league_id, season):
-    """
-    Holt Ecken-Statistiken eines Teams von API-Football.
-    Returns: {'avg_corners_for': 5.2, 'avg_corners_against': 4.1}
+def get_team_corner_history(team_id, league_id, season):
+    """Bounded verified API-Football inline history, never invented corner counts.
+
+    The scheduled historical importer owns the per-fixture statistics calls.
+    A live run may reuse an inline complete pair when actually supplied.
     """
     cache_key = f"corners_{team_id}_{league_id}_{season}"
     if cache_key in CORNERS_CACHE:
         return CORNERS_CACHE[cache_key]
-
+    from netrattler_corner_history import api_corner_row
     response = _af_request("/fixtures", {
-        "team": team_id,
-        "league": league_id,
-        "season": season,
-        "last": 10,
+        "team": team_id, "league": league_id, "last": 40, "status": "FT",
     })
+    history = []
+    if isinstance(response, list):
+        for fix in response[:40]:
+            if not isinstance(fix, dict):
+                continue
+            row = api_corner_row(fix.get("statistics"), fix)
+            if row is None:
+                continue
+            teams = fix["teams"]
+            if (row["league_id"] != league_id
+                or team_id not in ((teams.get("home") or {}).get("id"), (teams.get("away") or {}).get("id"))):
+                continue
+            history.append(dict(row, source="api-football", _home_id=teams["home"]["id"], _away_id=teams["away"]["id"]))
+    CORNERS_CACHE[cache_key] = history
+    return history
 
-    if not response:
-        CORNERS_CACHE[cache_key] = None
-        return None
 
-    try:
-        corners_for = []
-        corners_against = []
-
-        for fix in response:
-            stats = fix.get("statistics", [])
-            teams = fix.get("teams", {})
-            home_id = teams.get("home", {}).get("id")
-            is_home = home_id == team_id
-
-            for team_stats in stats:
-                is_our_team = team_stats.get("team", {}).get("id") == team_id
-                for stat in team_stats.get("statistics", []):
-                    if stat.get("type") == "Corner Kicks":
-                        val = stat.get("value", 0) or 0
-                        try:
-                            val = int(val)
-                            if is_our_team:
-                                corners_for.append(val)
-                            else:
-                                corners_against.append(val)
-                        except:
-                            pass
-
-        if not corners_for:
-            CORNERS_CACHE[cache_key] = None
-            return None
-
-        result = {
-            "avg_corners_for": round(sum(corners_for) / len(corners_for), 1),
-            "avg_corners_against": round(sum(corners_against) / len(corners_against), 1) if corners_against else 4.5,
-            "games": len(corners_for),
-        }
-
-        CORNERS_CACHE[cache_key] = result
-        return result
-
-    except Exception:
-        CORNERS_CACHE[cache_key] = None
-        return None
+def get_team_corner_stats(team_id, league_id, season):
+    """Compatibility profile based only on the actually supplied complete rows."""
+    from netrattler_corner_history import team_corner_profile
+    rows = get_team_corner_history(team_id, league_id, season)
+    names = set()
+    # Profile caller is normally analyze_corners_tip, which knows both team names.
+    # Preserve compatibility for exact team-ID history without matching by substring.
+    for row in rows:
+        if row.get("_home_id") == team_id:
+            names.add(row["home_team"])
+        if row.get("_away_id") == team_id:
+            names.add(row["away_team"])
+    return team_corner_profile(rows, next(iter(names))) if len(names) == 1 else None
 
 
 _NTR_OH_CORNERS = None
@@ -20595,26 +20578,37 @@ def analyze_corners_tip(fixture, league, target_date=None):
     home_id = fixture.get("home_id")
     away_id = fixture.get("away_id")
     league_id = API_FOOTBALL_LEAGUES.get(league)
-    _need_stats = env("NETRATTLER_CORNER_REQUIRE_TEAM_STATS", "true").lower() in {"1", "true", "yes", "on"}
-    # Reuse the already cached free CSV history, including measured HC/AC.
-    # API-Football fixture lists do not contain inline corner statistics and
-    # an account suspension must not disable independently measured history.
+    # Use the same exact measured cohort for the model and every displayed window.
     from netrattler_corner_history import team_corner_profile
-    history = _ntr_corner_history(league) if "_ntr_corner_history" in globals() else _fd_co_uk_load_csv(league)
-    home_stats = team_corner_profile(history, fixture.get("home", ""), target_date)
-    away_stats = team_corner_profile(history, fixture.get("away", ""), target_date)
+    history = list((_ntr_corner_history(league) if "_ntr_corner_history" in globals() else _fd_co_uk_load_csv(league)) or [])
+    names = (fixture.get("home", ""), fixture.get("away", ""))
+    def profiles():
+        return tuple(team_corner_profile(history, name, target_date, context_teams=names) for name in names)
+    home_stats, away_stats = profiles()
     now_utc = datetime.now(timezone.utc)
     season = now_utc.year if now_utc.month > 6 else now_utc.year - 1
-    if home_id and away_id and league_id:
-        home_stats = home_stats or get_team_corner_stats(home_id, league_id, season)
-        away_stats = away_stats or get_team_corner_stats(away_id, league_id, season)
-    if _need_stats and not (home_stats and away_stats):
+    if league_id:
+        fixture_names = {tid:name for tid, name in ((home_id, names[0]), (away_id, names[1])) if tid}
+        def add_verified(rows):
+            for row in rows:
+                # The explicit provider ID proves an alias; never infer by substring.
+                verified = dict(row)
+                for side in ("home", "away"):
+                    if row.get(f"_{side}_id") in fixture_names:
+                        verified[f"{side}_team"] = fixture_names[row[f"_{side}_id"]]
+                history.append(verified)
+        if home_id and not home_stats:
+            add_verified(get_team_corner_history(home_id, league_id, season))
+        if away_id and not away_stats:
+            add_verified(get_team_corner_history(away_id, league_id, season))
+        home_stats, away_stats = profiles()
+    if not (home_stats and away_stats):
         diag = getattr(analyze_corners_tip, "diagnostics", {})
         diag["missing_team_history"] = diag.get("missing_team_history", 0) + 1
         analyze_corners_tip.diagnostics = diag
         return None
-    home_avg = (home_stats["avg_corners_for"] + home_stats["avg_corners_against"]) / 2 if home_stats else 4.8
-    away_avg = (away_stats["avg_corners_for"] + away_stats["avg_corners_against"]) / 2 if away_stats else 4.5
+    home_avg = (home_stats["avg_corners_for"] + home_stats["avg_corners_against"]) / 2
+    away_avg = (away_stats["avg_corners_for"] + away_stats["avg_corners_against"]) / 2
     expected_total = max(0.5, home_avg + away_avg)
 
     diag = getattr(analyze_corners_tip, "diagnostics", {})
