@@ -153,3 +153,53 @@ def named_crest_url_matches_club(team, url):
     if not candidate:
         return None
     return same_club(team, candidate)
+
+
+def looks_like_crest_placeholder(image):
+    """Recognise light circular three-line 'official logo soon' placeholder.
+
+    This narrow visual pattern is not a generic grayscale rejection or
+    authentication of any other image.
+    """
+    from PIL import Image
+    rgba = image.convert("RGBA")
+    bbox = rgba.getchannel("A").point(lambda v: 255 if v >= 128 else 0).getbbox()
+    if bbox is None:
+        return False
+    patch = rgba.crop(bbox)
+    if min(patch.size) < 40 or not .90 <= patch.width / patch.height <= 1.10:
+        return False
+    patch = patch.resize((96, 96), Image.Resampling.LANCZOS)
+    alpha = patch.getchannel("A")
+    covered = sum(v >= 128 for v in alpha.getdata()) / (96 * 96)
+    if not .70 <= covered <= .86 or any(alpha.getpixel((x,y)) >= 24 for x in (6,89) for y in (6,89)):
+        return False
+    pixels = patch.load()
+    disk = [pixels[x,y] for y in range(96) for x in range(96) if (x-47.5)**2+(y-47.5)**2 <= 41**2]
+    if any(p[3] < 220 for p in disk):
+        return False
+    neutral = lambda p: max(p[:3])-min(p[:3]) <= 12
+    light = lambda p: min(p[:3]) >= 220
+    ink = lambda p: neutral(p) and 140 <= sum(p[:3])/3 <= 219
+    if (sum(neutral(p) for p in disk)/len(disk) < .98
+            or sum(light(p) for p in disk)/len(disk) < .65
+            or sum(max(p[:3]) < 115 for p in disk)/len(disk) > .005
+            or sum(ink(p) for p in disk)/len(disk) < .04):
+        return False
+    bands = []
+    for y in range(17,80):
+        span = [x for x in range(14,82) if (x-47.5)**2+(y-47.5)**2 <= 41**2 and ink(pixels[x,y])]
+        if len(span) < 7:
+            continue
+        if bands and y == bands[-1][-1][0]+1:
+            bands[-1].append((y,span[-1]-span[0]+1))
+        else:
+            bands.append([(y,span[-1]-span[0]+1)])
+    if len(bands) != 3:
+        return False
+    centers = [(b[0][0]+b[-1][0])/192 for b in bands]
+    widths = [max(w for _,w in b) for b in bands]
+    return (all(6 <= len(b) <= 17 for b in bands)
+            and all(bands[i+1][0][0]-bands[i][-1][0] >= 5 for i in (0,1))
+            and all(lo <= c <= hi for c,(lo,hi) in zip(centers,((.23,.35),(.44,.56),(.64,.78))))
+            and min(widths) >= 24 and widths[0] >= 1.12*max(widths[1:]))
