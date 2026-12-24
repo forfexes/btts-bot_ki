@@ -20,7 +20,7 @@ def test_missing_source_or_kickoff_never_sends():
 
 def test_photo_receipt_only():
     cards=Mock()
-    cards.render_card.return_value=_master_png(tight=True)
+    cards.render_card.return_value=_master_png(tight=True,bright=True)
     cards._send_photo.return_value=123
     tip={"match":"QA HOME vs QA AWAY","oddsYes":2.56,"bookmaker":"Pinnacle","commence_time":"2099-11-25T18:00:00Z"}
     assert send_regular(cards,"QA","QA","over25",tip,"2099-11-25")==123
@@ -39,8 +39,12 @@ def test_actual_bot_has_no_original_mode_text_fallback():
     assert 'an_drop_post_shrink_' in source
 
 
-def _master_png(alter_header=False, blank=False, incomplete=False, tight=False):
-    image=load_master()
+def _master_png(alter_header=False, blank=False, incomplete=False, tight=False, bright=False, alter_side=False):
+    if bright:
+        from netrattler_bright_background import load_bright_master
+        image=load_bright_master().convert("RGB")
+    else:
+        image=load_master()
     if tight:
         from netrattler_stadium_portrait import TIGHT_DIMENSIONS
         image=image.crop((0,0,*TIGHT_DIMENSIONS))
@@ -55,6 +59,8 @@ def _master_png(alter_header=False, blank=False, incomplete=False, tight=False):
                 draw.rectangle((250,850,350,950),fill=(255,0,255))
     if alter_header:
         ImageDraw.Draw(image).rectangle((0,0,50,50),fill=(255,0,255))
+    if alter_side:
+        ImageDraw.Draw(image).rectangle((0,320,4,330),fill=(255,0,255))
     out=BytesIO()
     image.save(out,format="PNG")
     return out.getvalue()
@@ -98,7 +104,7 @@ def test_conflicting_kickoff_evidence_blocks_before_render():
 
 def test_equivalent_timezone_offsets_do_not_conflict():
     cards=Mock()
-    cards.render_card.return_value=_master_png(tight=True)
+    cards.render_card.return_value=_master_png(tight=True,bright=True)
     cards._send_photo.return_value=123
     tip={"match":"QA HOME vs QA AWAY","oddsYes":2.56,"bookmaker":"Pinnacle",
          "commence_time":"2099-11-25T18:00:00Z",
@@ -113,7 +119,7 @@ def test_wrong_fixture_day_blocks_before_render():
     assert send_regular(cards,"QA","QA","over25",tip,"2099-11-25") is None
     cards.render_card.assert_not_called()
     cards._send_photo.assert_not_called()
-    cards.render_card.return_value=_master_png(tight=True)
+    cards.render_card.return_value=_master_png(tight=True,bright=True)
     cards._send_photo.return_value=123
     assert send_regular(cards,"QA","QA","over25",tip,"2099-11-26")==123
 
@@ -192,14 +198,87 @@ def test_corner_photo_failure_never_sends_legacy_text(monkeypatch):
 
 
 def test_new_1x2_send_stamps_compact_layout_version_before_and_after_send():
-    from netrattler_stadium_portrait import ONE_X_TWO_VERSION
+    from netrattler_stadium_portrait import ONE_X_TWO_VERSION, can_edit_regular_layout
     cards=Mock()
-    cards.render_card.return_value=_master_png()
+    cards.render_card.return_value=_master_png(bright=True)
     cards._send_photo.return_value=123
     tip={"match":"QA HOME vs QA AWAY","oddsYes":2.56,"bookmaker":"Pinnacle",
          "commence_time":"2099-11-25T18:00:00Z","selection":"1"}
     assert send_regular(cards,"QA","QA","1x2",tip,"2099-11-25")==123
     entries=cards.render_card.call_args.args[0]
-    assert entries[0][1]["card_template_version"]==ONE_X_TWO_VERSION
+    assert entries[0][1]["card_template_version"]==ONE_X_TWO_VERSION+"-bright-20261224"
+    assert can_edit_regular_layout("1x2", ONE_X_TWO_VERSION)
+    assert can_edit_regular_layout("1x2", entries[0][1]["card_template_version"])
     assert cards.save_card.call_args.args[2]==entries
     assert "card_template_version" not in tip
+
+def test_bright_regular_gate_rejects_blank_old_corrupt_or_incomplete_photo():
+    from netrattler_stadium_portrait import TIGHT_DIMENSIONS
+    cards=Mock()
+    tip={"match":"QA HOME vs QA AWAY","oddsYes":2.56,"bookmaker":"Pinnacle",
+         "commence_time":"2099-11-25T18:00:00Z"}
+    good=_master_png(tight=True,bright=True)
+    assert verified_regular_payload(good,expected_dimensions=TIGHT_DIMENSIONS,bright=True)
+    for bad in (_master_png(tight=True),_master_png(tight=True,bright=True,blank=True),
+                _master_png(tight=True,bright=True,incomplete=True),
+                _master_png(tight=True,bright=True,alter_header=True),
+                _master_png(tight=True,bright=True,alter_side=True),
+                _master_png(bright=True)):
+        assert not verified_regular_payload(bad,expected_dimensions=TIGHT_DIMENSIONS,bright=True)
+        cards.render_card.return_value=bad
+        assert send_regular(cards,"QA","QA","over25",tip,"2099-11-25") is None
+    cards._send_photo.assert_not_called()
+    cards.save_card.assert_not_called()
+    cards.render_card.return_value=good
+    cards._send_photo.return_value=123
+    assert send_regular(cards,"QA","QA","over25",tip,"2099-11-25")==123
+
+def test_stats_bright_send_and_edit_reject_wrong_or_blank_card():
+    from unittest.mock import patch
+    from netrattler_stadium_portrait import regular_card_version
+    import netrattler_stats_match_cards as cards
+    import os
+    day="2099-11-25"
+    tip={"match":"QA HOME vs QA AWAY","oddsYes":2.56,"bookmaker":"Pinnacle",
+         "commence_time":day+"T18:00:00Z","selection":"YES"}
+    good=_master_png(tight=True,bright=True)
+    bad=(_master_png(tight=True),_master_png(tight=True,bright=True,blank=True))
+    with patch.dict(os.environ,{"NETRATTLER_BLOCK_OVERPAINTED_MASTERS":"1",
+                               "NETRATTLER_ORIGINAL_ONLY":"0","ENABLE_STATS_MATCH_CARDS":"1",
+                               "STATS_MATCH_CARDS_SEND_DELAY_SEC":"0","CREST_PREFETCH_BUDGET_SEC":"0",
+                               "SUPABASE_URL":"","SUPABASE_KEY":"","SUPABASE_SERVICE_ROLE_KEY":""}), \
+         patch.object(cards,"select_cards",return_value=[[("over25",tip)]]), \
+         patch.object(cards,"_crest_cache_load"),patch.object(cards,"_crest_cache_save"), \
+         patch.object(cards,"_existing_card_signatures",return_value=set()), \
+         patch.object(cards,"render_card") as render,patch.object(cards,"_send_photo",return_value=123) as send, \
+         patch.object(cards,"save_card") as save:
+        for payload in bad:
+            render.return_value=payload
+            assert cards.send_cards({"over25":[tip]},day,"QA","QA")==0
+        send.assert_not_called();save.assert_not_called()
+        render.return_value=good
+        assert cards.send_cards({"over25":[tip]},day,"QA","QA")==1
+        entries=render.call_args.args[0]
+        assert entries[0][1]["card_template_version"]==regular_card_version("over25")
+        assert save.call_args.args[2]==entries
+        assert "card_template_version" not in tip
+    # Re-render the same saved original message; a failed image gate must
+    # not call Telegram or write settlement status.
+    record={"card_id":"offline-card", "chat_id":"QA","message_id":123,
+            "card_date":day,"match":tip["match"],"entries":entries,"result":{}}
+    resp=Mock(ok=True);resp.json.return_value=[record]
+    result={"match":tip["match"],"status":"win","tip_date":day,"ft":"2-1"}
+    with patch.dict(os.environ,{"NETRATTLER_BLOCK_OVERPAINTED_MASTERS":"1","ENABLE_RESULT_IN_CARD":"1"}), \
+         patch.object(cards,"_sb",return_value=("https://test.invalid/netrattler_match_cards",{})), \
+         patch.object(cards,"_crest_cache_load"),patch.object(cards,"_result_matches_card_entry",return_value=True), \
+         patch.object(cards.requests,"get",return_value=resp),patch.object(cards.requests,"post"), \
+         patch.object(cards.requests,"patch") as write,patch.object(cards.time,"sleep"), \
+         patch.object(cards,"render_card") as render,patch.object(cards,"_edit_photo",return_value=True) as edit:
+        for payload in bad:
+            render.return_value=payload
+            assert cards.update_cards_with_results("QA",[result])==0
+        edit.assert_not_called();write.assert_not_called()
+        render.return_value=good
+        assert cards.update_cards_with_results("QA",[result])==1
+        assert edit.call_args.args[1:3]==("QA",123)
+        write.assert_called_once()

@@ -1229,7 +1229,18 @@ def send_cards(tips_by_market, target_date, token, stats_chat, log=print):
                     from netrattler_reviewed_h2h import attach
                     from netrattler_card_team_form import attach as attach_form
                     entries = [("1x2", attach_form(attach(entries[0][1])))]
+                from netrattler_stadium_portrait import REGULAR, regular_card_version
+                strict_regular = (os.getenv("NETRATTLER_BLOCK_OVERPAINTED_MASTERS","1") != "0"
+                                  and len(entries) == 1 and entries[0][0] in REGULAR)
+                if strict_regular:
+                    market, tip = entries[0]
+                    entries = [(market, {**tip, "card_template_version": regular_card_version(market)})]
                 payload = render_card(entries, target_date)
+                if strict_regular:
+                    from netrattler_strict_delivery import verified_bright_regular_payload
+                    if not verified_bright_regular_payload(payload, market):
+                        log("Match-Card Qualitätsstopp: falscher oder leerer Stadionhintergrund")
+                        continue
             seen_sig.add(sig)
             if len(entries) == 1 and entries[0][0] == "1x2":
                 mid = _send_photo(token, stats_chat, "", payload, log,
@@ -1452,7 +1463,7 @@ def update_cards_with_results(token, results, log=print):
     # Do not overwrite historical Telegram media with an opaque re-render.
     strict = os.getenv("NETRATTLER_BLOCK_OVERPAINTED_MASTERS", "1") != "0"
     if strict:
-        from netrattler_stadium_portrait import can_edit_regular_layout, master_ready
+        from netrattler_stadium_portrait import can_edit_regular_layout, master_ready, regular_card_version
         if not master_ready():
             log("NETRATTLER original photo edit deferred: no exact stadium master")
             return 0
@@ -1567,6 +1578,11 @@ def update_cards_with_results(token, results, log=print):
                     diag["err"] = f"{type(exc).__name__}: {str(exc)[:80]} | {str(card.get('match'))[:60]}"
                     log(f"Card-Result nicht renderbar: {str(card.get('match'))[:60]}")
                     continue
+                if strict and entries[0][1].get("card_template_version") == regular_card_version(entries[0][0]):
+                    from netrattler_strict_delivery import verified_bright_regular_payload
+                    if not verified_bright_regular_payload(payload, entries[0][0]):
+                        log("Card-Result Qualitätsstopp: falscher oder leerer Stadionhintergrund")
+                        continue
                 if _edit_photo(token, card["chat_id"], card["message_id"], payload, log, caption=caption):
                     diag["edit_ok"] += 1
                     done += 1

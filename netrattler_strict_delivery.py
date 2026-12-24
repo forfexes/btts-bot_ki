@@ -24,12 +24,16 @@ def scorer_eligible(tip):
     except (ValueError,TypeError,AttributeError):
         return False,"invalid_scorer"
 
-def verified_regular_payload(payload, *, expected_dimensions=None):
+def verified_regular_payload(payload, *, expected_dimensions=None, bright=False):
     """Validate the actual outgoing PNG against the pinned owner master."""
     if not isinstance(payload, (bytes, bytearray)):
         return False
     try:
-        master = load_master()
+        if bright:
+            from netrattler_bright_background import load_bright_master
+            master = load_bright_master().convert("RGB")
+        else:
+            master = load_master()
         with Image.open(BytesIO(payload)) as source:
             valid_sizes = ((expected_dimensions,) if expected_dimensions is not None
                            else (DIMENSIONS, TIGHT_DIMENSIONS))
@@ -40,9 +44,15 @@ def verified_regular_payload(payload, *, expected_dimensions=None):
         with Image.open(BytesIO(payload)) as source:
             image = source.convert("RGB")
         # The masthead is reserved artwork, never a data overlay.
-        region = (0, 0, DIMENSIONS[0], 225)
+        region = (0, 0, DIMENSIONS[0], 248 if bright else 225)
         if ImageChops.difference(master.crop(region), image.crop(region)).getbbox() is not None:
             return False
+        if bright:
+            # New regular cards leave the stadium edges untouched. Reject an
+            # old or substituted background before checking rendered fields.
+            for strip in ((0,300,12,500),(1110,700,1122,900)):
+                if ImageChops.difference(master.crop(strip), image.crop(strip)).getbbox() is not None:
+                    return False
         # A blank owner master is not a rendered tip. Both the matchup area
         # and the selection/price area must contain actual data overlays.
         # The shortened formats still require the matchup, selection and
@@ -57,6 +67,12 @@ def verified_regular_payload(payload, *, expected_dimensions=None):
     except (OSError, ValueError, SyntaxError, TypeError):
         return False
 
+
+def verified_bright_regular_payload(payload, market):
+    if market not in REGULAR:
+        return False
+    expected = TIGHT_DIMENSIONS if market in TIGHT_CARD_VERSIONS else DIMENSIONS
+    return verified_regular_payload(payload, expected_dimensions=expected, bright=True)
 
 def _regular_kickoff(row):
     stamps=[row[k] for k in ("commence_time","kickoff_utc","_kickoff","kickoff","starts","time_utc","time")
@@ -111,8 +127,7 @@ def send_regular(cards,token,chat,market,tip,target_date,log=print):
             row = attach_form(attach(row))
         entries=[(market,row)]
         payload=cards.render_card(entries,target_date)
-        expected = TIGHT_DIMENSIONS if market in TIGHT_CARD_VERSIONS else DIMENSIONS
-        if not verified_regular_payload(payload, expected_dimensions=expected):
+        if not verified_bright_regular_payload(payload, market):
             log("ORIGINAL_CARD_DEFERRED: invalid or altered original PNG")
             return None
         if kickoff <= datetime.now(timezone.utc):

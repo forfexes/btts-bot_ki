@@ -9,7 +9,7 @@ import netrattler_bright_background as B
 import netrattler_stadium_portrait as S
 import netrattler_premium_telegram_adapter as A
 from test_netrattler_stadium_portrait import _sample,_crest_bytes
-from netrattler_strict_delivery import verified_regular_payload
+from netrattler_strict_delivery import verified_bright_regular_payload
 
 def header(png):
     im=Image.open(BytesIO(png)).convert('RGB')
@@ -49,7 +49,7 @@ def test_regular_actual_bright_adapter_and_legacy_version(market):
     settled=A.render([(market,item)],'2026-11-25',crest_provider=_crest_bytes,result=result)
     bright=B.load_bright_master().convert('RGB')
     for p in (raw,settled):
-        im=header(p);assert verified_regular_payload(p)
+        im=header(p);assert verified_bright_regular_payload(p,market)
         assert im.size==(S.TIGHT_DIMENSIONS if market in S.TIGHT_CARD_VERSIONS else S.DIMENSIONS)
         for box in ((0,350,23,900),(1099,350,1122,900)):
             assert not ImageChops.difference(im.crop(box),bright.crop(box)).getbbox()
