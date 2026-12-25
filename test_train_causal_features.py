@@ -217,6 +217,67 @@ class TrainingInputTransport(unittest.TestCase):
         for action in (post, guard, features, save):
             action.assert_not_called()
 
+    def test_odds_projection_preserves_paginated_training_input_and_fingerprint(self):
+        from netrattler_model_registry_v37 import training_fingerprint
+        old_select = "match_date,home_team,away_team,market,bookmaker,selection,odds,captured_date,source"
+        new_select = "match_date,home_team,away_team,market,bookmaker,selection,odds"
+        # Mock the actual ordered REST pages, including repeated offers and
+        # an exact duplicate at the boundary. Keep server sort keys unchanged.
+        odds = [{"match_date":"2026-12-01","home_team":"A","away_team":"B",
+                 "market":"1x2","selection":"home","bookmaker":"pinnacle",
+                 "odds":2.1,"captured_date":"2026-11-29","source":"pinnacle"}] * 999
+        odds += [dict(odds[0], odds=2.2, captured_date="2026-11-30")] * 2
+        odds += [dict(odds[0], market="total", selection="over_2_5", odds=1.9),
+                 dict(odds[0], home_team="C", away_team="D", odds=3.1)]
+        requests_by_path = []
+        original_fetch = mod._fetch_supabase_rows
+        def run(legacy):
+            calls = []
+            def fetch(url, **kwargs):
+                table = url.split("/")[-1]
+                if table == "results.csv":
+                    return self.response()
+                params = kwargs["params"]
+                if table == "ml_tips":
+                    return self.response(headers={"content-range":"*/0"})
+                if table == "football_historical_matches":
+                    return self.response(404, {"code":"PGRST205"})
+                if table == "match_results":
+                    rows = [dict.fromkeys(params["select"].split(",")) |
+                            {"match_date":"2026-12-01","home_team":h,"away_team":a,
+                             "home_score":2,"away_score":1,"league":"offline","source":src}
+                            for h,a,src in (("A","B","apif"),("A","B","espn"),("C","D","apif"))]
+                    return self.response(body=rows)
+                self.assertEqual(table,"odds_history")
+                calls.append(dict(params))
+                offset, limit = params["offset"], params["limit"]
+                batch = odds[offset:offset+limit]
+                return self.response(body=[{col:r[col] for col in params["select"].split(",")}
+                                           for r in batch],
+                                     headers={"content-range":f"{offset}-{offset+len(batch)-1}/{len(odds)}"})
+            def fetch_projection(table, **kwargs):
+                if legacy and table == "odds_history":
+                    kwargs["select"] = old_select
+                return original_fetch(table, **kwargs)
+            with patch.object(mod.requests,"get",side_effect=fetch), \
+                 patch.object(mod,"_fetch_supabase_rows",side_effect=fetch_projection):
+                frame = mod.load_all_matches()
+            requests_by_path.append(calls)
+            return frame, training_fingerprint(rows=len(frame),columns=list(frame.columns),
+                max_date=str(frame["date"].max()),extra={"stable":True})
+        old, old_fp = run(True)
+        new, new_fp = run(False)
+        pd.testing.assert_frame_equal(old,new,check_exact=True)
+        self.assertEqual(old_fp,new_fp)
+        self.assertEqual(len(new),2)
+        self.assertEqual(new.loc[new.home=="A","pinnacle_home"].iloc[0],2.2)
+        for calls, projection in zip(requests_by_path,(old_select,new_select)):
+            self.assertEqual([p["select"] for p in calls],[projection,projection])
+            self.assertEqual([p["offset"] for p in calls],[0,1000])
+            self.assertEqual([p["limit"] for p in calls],[1000,1000])
+            self.assertEqual([p["order"] for p in calls],[
+                "match_date.asc,captured_date.asc,source.asc,match_id.asc,market.asc,bookmaker.asc,selection.asc"]*2)
+
     def test_only_expressly_absent_optional_table_is_allowed(self):
         for table, body, success in (("football_historical_matches",{"code":"PGRST205"},True),
                                      ("football_historical_matches",{"code":"other"},False),

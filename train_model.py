@@ -418,13 +418,13 @@ def _load_supabase_match_table(table: str, limit_total: int = 100000):
 
 def _load_odds_history(limit_total: int = 200000):
     print("📥 Lade Supabase odds_history (alle Bookies)...")
-    # Only the columns the merge below reads: select="*" also pulled the raw
-    # jsonb blob for every row. Ordered oldest-first, so the row cap must
+    # Only the seven columns the merge below reads; captured_date/source
+    # still determine server ordering but are not needed in the payload. Ordered oldest-first, so the row cap must
     # stay above the table size or the NEWEST odds are silently dropped
     # (odds_history passed 250k rows in Oct 2026 once live sources landed).
     raw = _fetch_supabase_rows(
         "odds_history",
-        select="match_date,home_team,away_team,market,bookmaker,selection,odds,captured_date,source",
+        select="match_date,home_team,away_team,market,bookmaker,selection,odds",
         order="match_date.asc,captured_date.asc,source.asc,match_id.asc,market.asc,bookmaker.asc,selection.asc", limit_total=limit_total,
     )
     by_key = {}
