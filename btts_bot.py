@@ -7118,6 +7118,51 @@ def _fill_form_fields(r, match_name, league_name):
 
 
 
+def _ntr_tip_receipt_source(tip):
+    """Preserve explicit price provenance; never infer a fixture namespace."""
+    existing = tip.get("source")
+    if existing is not None and str(existing).strip():
+        return existing
+    # These two actual receipt-producing paths preserve both the source label
+    # and original bookmaker identity. Other legacy source labels can be
+    # generic (e.g. hardcoded Pinnacle after a fallback) and are not copied.
+    if (tip.get("market") not in {"corners", "scorer"}
+            or tip.get("quote_observed") is not True or tip.get("odds_observed") is not True
+            or tip.get("price_estimated") is not False
+            or not all(str(tip.get(k) or "").strip() for k in
+                       ("quote_id", "fixture_id", "fixture_provider", "home_id", "away_id",
+                        "quote_observed_at", "kickoff"))
+            or str(tip["home_id"]) == str(tip["away_id"])
+            or tip.get("_no_real_odds") is True or tip.get("synthetic") or tip.get("_synthetic")):
+        return None
+    from datetime import datetime
+    try:
+        seen = datetime.fromisoformat(str(tip["quote_observed_at"]).replace("Z", "+00:00"))
+        kickoff = datetime.fromisoformat(str(tip["kickoff"]).replace("Z", "+00:00"))
+        if not seen.tzinfo or not kickoff.tzinfo or seen >= kickoff:
+            return None
+    except (TypeError, ValueError, OverflowError):
+        return None
+    book = tip.get("bookmaker")
+    declared = tip.get("_source")
+    if not isinstance(book, str) or not isinstance(declared, str):
+        return None
+    if (not book.strip() or book.strip().casefold() != declared.strip().casefold()
+            or book.strip().casefold() in {"unknown", "observed", "estimated", "model", "n/a"}):
+        return None
+    return book
+
+
+def _ntr_tip_persistence_fields(tip, clean_tip):
+    # match_id stays absent: current validated candidates do not carry a
+    # native match_id in the same namespace as the price source. Their
+    # fixture_id must not be silently repurposed.
+    if not str(clean_tip.get("source") or "").strip():
+        verified_source = _ntr_tip_receipt_source(tip)
+        if verified_source is not None:
+            clean_tip["source"] = verified_source
+
+
 def save_to_supabase(tip):
     if not SUPABASE_URL or not SUPABASE_KEY:
         return False
@@ -7148,6 +7193,7 @@ def save_to_supabase(tip):
         
         clean_tip = {k: v for k, v in tip.items()
                      if k in SUPABASE_FIELDS and v is not None}
+        _ntr_tip_persistence_fields(tip, clean_tip)
 
         # Supabase tips schema uses INTEGER for these fields. New calibrated
         # probabilities can be floats (59.0 / 31.44); normalize before POST.
@@ -8443,6 +8489,12 @@ def send_top_tips(tips_by_market, target_date):
                 "avg_goals_home": avg_g_h,
                 "avg_goals_away": avg_g_a,
             }
+
+            # Preserve explicit source evidence if it survives the card gate.
+            # Do not copy a generated fixture_id/match_id into persistence here.
+            _persist_source = _ntr_tip_receipt_source(r)
+            if _persist_source is not None:
+                tip_data["source"] = _persist_source
 
             # FAST: Duplikate wurden vor dem Telegram-Senden bereits über den Tagescache geprüft.
             # Kein zusätzlicher Supabase-GET pro Tipp mehr.
@@ -17432,6 +17484,7 @@ def save_to_supabase(tip):
         
         clean_tip = {k: v for k, v in tip.items()
                      if k in SUPABASE_FIELDS and v is not None}
+        _ntr_tip_persistence_fields(tip, clean_tip)
 
         # Supabase tips schema uses INTEGER for these fields. New calibrated
         # probabilities can be floats (59.0 / 31.44); normalize before POST.
@@ -18326,6 +18379,12 @@ def send_top_tips(tips_by_market, target_date, *, regular_window=None):
                 "avg_goals_home": avg_g_h,
                 "avg_goals_away": avg_g_a,
             }
+
+            # Preserve explicit source evidence if it survives the card gate.
+            # Do not copy a generated fixture_id/match_id into persistence here.
+            _persist_source = _ntr_tip_receipt_source(r)
+            if _persist_source is not None:
+                tip_data["source"] = _persist_source
 
             # FAST: Duplikate wurden vor dem Telegram-Senden bereits über den Tagescache geprüft.
             # Kein zusätzlicher Supabase-GET pro Tipp mehr.
