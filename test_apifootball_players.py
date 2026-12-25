@@ -170,22 +170,121 @@ class DailyIdentityTests(unittest.TestCase):
             if url.endswith("/fixtures"):
                 self.assertEqual(kwargs["params"], {"date":self.day,"timezone":"UTC"})
                 return Mock(ok=True,json=lambda:{"response":fixtures})
+            if url.endswith("/rest/v1/apif_player_match"):
+                self.assertEqual(kwargs["params"]["fixture_id"], "in.(1,2,3)")
+                self.assertEqual(kwargs["params"]["select"], "fixture_id,player_id")
+                return Mock(status_code=200,headers={},json=lambda:[{"fixture_id":3,"player_id":333}])
             fid = kwargs["params"]["fixture"]
             seen.append(fid)
             blocks = self.blocks() if fid==1 else self.blocks()[:1]
             return Mock(ok=True,json=lambda:{"response":blocks,"parameters":{"fixture":str(fid)},"results":len(blocks)})
         with patch.multiple(a,KEYS=["fake"],SB="https://example.invalid",SK="fake",MAX_REQ=100), \
              patch.object(a,"db_paused",return_value=False), patch.object(a.requests,"get",side_effect=get) as transport, \
-             patch.object(a,"get_with_retry",return_value=Mock(json=lambda:[{"fixture_id":3}])) as existing, \
              patch.object(a,"post_with_retry",return_value=Mock(status_code=201)) as write, patch("builtins.print") as output:
             self.assertEqual(a.run(),22)
         self.assertEqual(seen,[1,2])
-        self.assertEqual(transport.call_count,3)
-        existing.assert_called_once()
-        self.assertIn("fixture_id=in.(1,2,3)",existing.call_args.args[0])
+        self.assertEqual(transport.call_count,4)
         write.assert_called_once()
+        self.assertEqual(write.call_args.args[2]["Prefer"], "resolution=ignore-duplicates,return=minimal")
         rows=write.call_args.args[1]
         self.assertEqual(len(rows),22)
         self.assertTrue(all(r["fixture_id"]==1 for r in rows))
         self.assertIn("historical completeness unverified",str(output.call_args_list))
         self.assertIn("incomplete or invalid player blocks",str(output.call_args_list))
+
+
+class ExistingMarkerInventoryTests(unittest.TestCase):
+    def page(self, rows, status=200, content_range=None):
+        headers = {} if content_range is None else {"Content-Range": content_range}
+        return Mock(status_code=status,headers=headers,json=lambda:rows)
+
+    def test_1000_row_cap_paginates_and_marks_all_fixtures(self):
+        # 50 real fixture IDs * 22 player IDs exceeds the old silent 1000-row cap.
+        rows=[{"fixture_id":fixture,"player_id":player} for fixture in range(1,51) for player in range(1,23)]
+        with patch.object(a.requests,"get",side_effect=[
+                self.page(rows[:1000],206,"0-999/*"),self.page(rows[1000:],200,"1000-1099/*")]) as get:
+            self.assertEqual(a.fetch_known_fixture_ids(list(range(1,51))),set(range(1,51)))
+        self.assertEqual(get.call_count,2)
+        for i,call in enumerate(get.call_args_list):
+            params=call.kwargs["params"]
+            self.assertEqual(params["offset"],1000*i)
+            self.assertEqual(params["order"],"fixture_id.asc,player_id.asc")
+            self.assertEqual(params["select"],"fixture_id,player_id")
+
+    def test_short_partial_unknown_total_is_not_exhaustion(self):
+        with patch.object(a.requests,"get",side_effect=[
+                self.page([{"fixture_id":1,"player_id":1}],206,"0-0/*"),
+                self.page([{"fixture_id":2,"player_id":1}],200,"1-1/*")]) as get:
+            self.assertEqual(a.fetch_known_fixture_ids([1,2]),{1,2})
+            self.assertEqual(get.call_args_list[1].kwargs["params"]["offset"],1)
+
+    def test_empty_and_chunked_ids_no_request_storm(self):
+        with patch.object(a.requests,"get",return_value=self.page([])) as get:
+            self.assertEqual(a.fetch_known_fixture_ids([]),set())
+            get.assert_not_called()
+            self.assertEqual(a.fetch_known_fixture_ids(list(range(1,102))),set())
+        self.assertEqual(get.call_count,2)
+        self.assertEqual(get.call_args_list[0].kwargs["params"]["fixture_id"].count(","),99)
+        self.assertEqual(get.call_args_list[1].kwargs["params"]["fixture_id"],"in.(101)")
+
+    def test_invalid_denied_or_truncated_marker_inventory_refuses_partial(self):
+        cases=[
+            [self.page([],402)],
+            [self.page({"error":"bad"})],
+            [self.page([{"fixture_id":10,"player_id":None}])],
+            [self.page([{"fixture_id":99,"player_id":1}])],
+            [self.page([{"fixture_id":10,"player_id":2},{"fixture_id":10,"player_id":1}])],
+            [self.page([{"fixture_id":10,"player_id":1}])] * 2,
+            [self.page([{"fixture_id":10,"player_id":1}],206,"5-5/*")],
+        ]
+        for pages in cases:
+            with self.subTest(pages=pages), patch.object(a.requests,"get",side_effect=pages), patch.object(a,"MARKER_PAGE",1):
+                with self.assertRaises(a.MarkerInventoryError):
+                    a.fetch_known_fixture_ids([10])
+        with patch.object(a.requests,"get",return_value=self.page([{"fixture_id":10,"player_id":1}])) as get, \
+             patch.object(a,"MARKER_PAGE",1),patch.object(a,"MARKER_MAX_PAGES",1):
+            with self.assertRaises(a.MarkerInventoryError):
+                a.fetch_known_fixture_ids([10])
+            get.assert_called_once()
+
+    def test_marker_denial_aborts_before_any_detail_or_write(self):
+        day=(datetime.now(timezone.utc).date()-timedelta(days=1)).isoformat()
+        fx={"fixture":{"id":10,"date":day+"T19:00:00+00:00","status":{"short":"FT"}},
+            "league":{"id":39},"teams":{"home":{"id":10,"name":"Home"},"away":{"id":20,"name":"Away"}}}
+        with patch.multiple(a,KEYS=["mock"],SB="https://example.invalid",SK="fake"), patch.object(a,"db_paused",return_value=False), \
+             patch.object(a.requests,"get",side_effect=[Mock(ok=True,json=lambda:{"response":[fx]}),self.page([],402)]) as get, \
+             patch.object(a,"fetch_players") as details,patch.object(a,"post_with_retry") as write:
+            with self.assertRaises(a.MarkerInventoryError):
+                a.run()
+        self.assertEqual(get.call_count,2)
+        details.assert_not_called()
+        write.assert_not_called()
+
+
+class CapacityPreflightTests(unittest.TestCase):
+    def test_hard_capacity_write_failure_is_not_retried(self):
+        with patch.object(a.requests,"post",return_value=Mock(status_code=503,json=lambda:{"code":"53100"})) as post, patch.object(a.time,"sleep") as sleep:
+            self.assertEqual(a.post_with_retry("https://example.invalid",[],{}).status_code,503)
+            post.assert_called_once()
+            sleep.assert_not_called()
+
+    def test_denial_or_unknown_capacity_never_calls_provider(self):
+        statuses=(401,402,403,429,500,404)
+        for code in statuses:
+            with self.subTest(code=code),patch.multiple(a,KEYS=["fake"],SB="https://example.invalid",SK="fake"), \
+                 patch.object(a.requests,"post",return_value=Mock(status_code=code,json=lambda:{"code":"OTHER"})) as post, \
+                 patch.object(a.requests,"get") as get, patch("builtins.print"):
+                self.assertEqual(a.run(),0)
+                post.assert_called_once()
+                get.assert_not_called()
+        for value in (None,True,float("nan"),-1):
+            with patch.object(a.requests,"post",return_value=Mock(status_code=200,json=lambda:{"mb":value})), patch("builtins.print"):
+                self.assertTrue(a.db_paused())
+
+    def test_only_explicit_legacy_rpc_missing_fallback_and_real_capacity(self):
+        for code in ("PGRST202","42883"):
+            with patch.object(a.requests,"post",return_value=Mock(status_code=404,json=lambda:{"code":code})),patch("builtins.print"):
+                self.assertFalse(a.db_paused())
+        for size,expected in ((100,False),(a.BULK_PAUSE_MB,True)):
+            with patch.object(a.requests,"post",return_value=Mock(status_code=200,json=lambda:{"mb":size})),patch("builtins.print"):
+                self.assertEqual(a.db_paused(),expected)
