@@ -462,3 +462,104 @@ class PassRepairQuotaScopeTests(unittest.TestCase):
                         raise ValueError("test")
                 self.assertEqual(g.requests.sessions.Session().send(request).status_code,200)
                 self.assertEqual(send.call_count,3); sleep.assert_called_once()
+
+class SurnameIndexParityTests(unittest.TestCase):
+    @staticmethod
+    def legacy_index(rows):
+        # Reference former full same-day scan, retaining even tokenless names.
+        from collections import defaultdict
+        day = defaultdict(list)
+        for row in rows:
+            if row.get("source") == "espn" and row.get("player_name"):
+                day[row["match_date"]].append(row)
+        class FullDay:
+            def get(self, key, default):
+                return [(row, g.norm_name(row["player_name"])) for row in day.get(key[0], [])]
+        return FullDay()
+
+    def sample(self, old_day, day):
+        return [
+            fpl(player_name="B. Fernandes", team="Man Utd", match_date=day, match_id="fp:1",
+                player_id=1, shots=None, opponent="Away", is_home=True),
+            espn(player_name="Bruno Fernandes", team="Manchester United", match_date=day, match_id="es:1", player_id=31),
+            fpl(player_name="Sørensen", team="Leeds", match_date=day, match_id="fp:2", player_id=2),
+            espn(player_name="Bo Sørensen", team="Leeds", match_date=day, match_id="es:2", player_id=32),
+            fpl(player_name="Silva", team="Chelsea", match_date=day, match_id="fp:3", player_id=3),
+            espn(player_name="Bernardo Silva", team="Man City", match_date=day, match_id="es:3", player_id=33),
+            espn(player_name="André Silva", team="Chelsea", match_date=day, match_id="es:4", player_id=34),
+            espn(player_name="André Silva", team="Chelsea", match_date=day, match_id="es:4", player_id=34),
+            fpl(player_name="Fernandes", team="Man Utd", match_date=old_day, match_id="fp:0", player_id=1),
+            fpl(player_name="Other", team="Man Utd", match_date=old_day, match_id="fp:9", player_id=9),
+            espn(player_name="Different Other", team="Man Utd", match_date=day, match_id="es:9", player_id=39),
+            fpl(player_name="Pelé", team="Santos", match_date=day, match_id="fp:11", player_id=11),
+            espn(player_name="Pelé", team="Santos", match_date=day, match_id="es:11", player_id=41),
+            espn(player_name="!!!", match_date=day, match_id="es:12", player_id=42),
+            espn(player_name="", match_date=day, match_id="es:13", player_id=43),
+            espn(player_name=None, match_date=day, match_id="es:14", player_id=44),
+            fpl(player_name=1234, match_date=day, match_id="fp:15", player_id=15),
+        ]
+
+    def test_exact_canonical_and_persisted_main_payload_parity(self):
+        import copy, random
+        from datetime import datetime, timezone, timedelta
+        from unittest.mock import Mock, patch
+        today = datetime.now(timezone.utc).date()
+        old_day, day = (today - timedelta(days=10)).isoformat(), today.isoformat()
+        raw = self.sample(old_day, day)
+        saved = copy.deepcopy(raw)
+        for seed in range(10):
+            rows = list(raw); random.Random(seed).shuffle(rows)
+            actual = g.build_canonical(rows)
+            with patch.object(g, "_espn_surname_index", self.legacy_index):
+                legacy = g.build_canonical(rows)
+            self.assertEqual(actual, legacy)
+        self.assertEqual(saved, raw)
+        by_key = {o["event_id"]: o for o in g.build_canonical(raw)}
+        self.assertIn(day+":silva", by_key)  # duplicate ESPN records cannot manufacture uniqueness
+        self.assertIn(day+":pele", by_key)
+        self.assertIn(day+":bruno fernandes", by_key)
+        # Tokenless names retain their old canonical behavior; main fails closed
+        # on their empty identity. Use the same valid subset for persisted parity.
+        raw = [r for r in raw if g.norm_name(r.get("player_name"))]
+        def entry(index):
+            # Actual main, canonicalization, trim, inventory, plan, sync_update;
+            # mock only network and raw inventory. Pass bridge receives untouched inputs.
+            with patch.multiple(g, SB="https://example.invalid", SK="mock", fetch_all=Mock(return_value=raw),
+                                _espn_surname_index=index), patch.dict(g.os.environ, {
+                "GAME_LOG_REFRESH_DAYS":"7","GAME_LOG_REPAIR_PASSES":"1",
+                "GAME_LOG_ACTIVE_DAYS":"60","GAME_LOG_MAX_GAMES":"25"}), \
+                 patch.object(g.requests, "get", side_effect=[Mock(ok=True, json=lambda: [
+                    {"player_key":"bruno fernandes","event_id":old_day+":bruno fernandes"}]),
+                    Mock(ok=True, json=lambda: [])]) as get, \
+                 patch.object(g.requests, "post", return_value=Mock(ok=True)) as post, \
+                 patch.object(g.requests, "delete") as delete, \
+                 patch.object(g, "repair_recent_passes") as repair:
+                self.assertEqual(g.main(), 0)
+                delete.assert_not_called()
+                self.assertEqual(repair.call_args.args[0], raw)
+                payload = [[{k:v for k,v in row.items() if k!="updated_at"} for row in call.kwargs["json"]]
+                           for call in post.call_args_list]
+                bridge_rows = [{k:v for k,v in row.items() if k!="updated_at"} for row in repair.call_args.args[1]]
+                return payload, [call.kwargs["params"] for call in get.call_args_list], bridge_rows
+        current = g._espn_surname_index
+        self.assertEqual(entry(current), entry(self.legacy_index))
+
+    def test_surname_index_reduces_predicate_calls_not_matches(self):
+        from unittest.mock import patch
+        import string
+        rows = []
+        for i, a in enumerate(string.ascii_lowercase):
+            for j, b in enumerate(string.ascii_lowercase[:10]):
+                surname = "Name"+a+b
+                n = i*10+j
+                rows.append(fpl(player_name=surname, player_id=n, match_id="fp:"+str(n)))
+                rows.append(espn(player_name="Given "+surname, player_id=n+1000, match_id="es:"+str(n)))
+        with patch.object(g, "name_covers", wraps=g.name_covers) as predicate:
+            actual = g.build_canonical(rows)
+            evaluated = predicate.call_count
+        with patch.object(g, "_espn_surname_index", self.legacy_index), \
+             patch.object(g, "name_covers", wraps=g.name_covers) as predicate:
+            expected = g.build_canonical(rows)
+            original_evaluated = predicate.call_count
+        self.assertEqual(actual, expected)
+        self.assertEqual((evaluated, original_evaluated), (260, 67600))
