@@ -11,6 +11,7 @@ permissions:
   contents: read
 concurrency:
   group: netrattler-game-log-sync
+  queue: max
   cancel-in-progress: false
 env:
   PYTHONPATH: ${{ github.workspace }}  # sitecustomize: Supabase-Retry (netrattler_quota_retry)
