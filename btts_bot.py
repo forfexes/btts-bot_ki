@@ -132,7 +132,6 @@ TELEGRAM_GROUPS = {
 CALENDAR_YEAR_LEAGUE_IDS = {
     # Amerika/MLS
     253,   # MLS
-    254,   # USL Championship
     # Südamerika
     71,    # Brasileirao Serie A
     72,    # Brasileirao Serie B
@@ -141,16 +140,16 @@ CALENDAR_YEAR_LEAGUE_IDS = {
     268,   # Uruguay Primera
     265,   # Chile Primera
     239,   # Colombia Primera
-    240,   # Ecuador Serie A
+    242,   # Ecuador Serie A
     281,   # Peru Primera
-    243,   # Venezuela Primera
-    242,   # Paraguay Division
-    321,   # Bolivia Division
-    266,   # Costa Rica Primera
-    267,   # Guatemala Liga
+    299,   # Venezuela Primera
+    252,   # Paraguay Division
+    344,   # Bolivia Division
+    162,   # Costa Rica Primera
+    339,   # Guatemala Liga
     # Copa Süd/CONCACAF
     13,    # Copa Libertadores
-    14,    # Copa Sudamericana
+    11,    # Copa Sudamericana
     26,    # CONCACAF Champions
     262,   # Liga MX
     263,   # Liga MX Expansion
@@ -159,26 +158,25 @@ CALENDAR_YEAR_LEAGUE_IDS = {
     99,    # J2 League Japan
     100,   # J3 League Japan
     292,   # K League 1
-    293,   # K League 2
     169,   # China Super League
     170,   # China League 1
     323,   # India Super League
     296,   # Thailand League 1
-    297,   # Malaysia Super League
-    299,   # Indonesia Liga 1
+    278,   # Malaysia Super League
+    274,   # Indonesia Liga 1
     340,   # Vietnam V-League
     188,   # A-League Australia
-    187,   # A-League Women
+    190,   # A-League Women
     189,   # New Zealand NZFC
     # Mittlerer Osten/Afrika
     307,   # Saudi Pro League
-    306,   # UAE Pro League
-    98,    # Qatar Stars League
+    301,   # UAE Pro League
+    305,   # Qatar Stars League
     200,   # Morocco Botola
     233,   # Egypt Premier
     288,   # South Africa PSL
-    300,   # Nigeria Premier
-    302,   # Kenya Premier
+    399,   # Nigeria Premier
+    276,   # Kenya Premier
     # Internationale Turniere 2026
     1,     # WM 2026
     5,     # UEFA Nations League
@@ -1123,7 +1121,7 @@ API_FOOTBALL_LEAGUES = {
     "Conference League": 848,
     "Bundesliga": 78,
     "2. Bundesliga": 79,
-    "3. Liga Deutschland": 82,
+    "3. Liga Deutschland": 80,
     "Premier League": 39,
     "Championship": 40,
     "EFL League 1": 41,
@@ -1133,23 +1131,23 @@ API_FOOTBALL_LEAGUES = {
     "La Liga 2": 141,
     "Serie A": 135,
     "Serie B": 136,
-    "Serie C": 137,
+    # "Serie C" disabled for API-Football until its own competition ID is verified.
     "Ligue 1": 61,
     "Ligue 2": 62,
     "Eredivisie": 88,
     "Eerste Divisie": 89,
     "Primeira Liga": 94,
     "Pro League Belgien": 144,
-    "Belgium Challenger": 296,
+    "Belgium Challenger": 145,
     "Süper Lig": 203,
-    "Turkish 1. Lig": 200,
+    "Turkish 1. Lig": 204,
     "Bundesliga Österreich": 218,
-    "Austria 2. Liga": 293,
+    "Austria 2. Liga": 219,
     "Super League Schweiz": 207,
-    "Swiss Challenge": 265,
+    "Swiss Challenge": 208,
     "Scottish Premiership": 179,
-    "Scottish Championship": 181,
-    "Scottish League One": 182,
+    "Scottish Championship": 180,
+    "Scottish League One": 183,
     "Danish Superliga": 119,
     "Danish 1. Division": 120,
     "Norway Eliteserien": 103,
@@ -1157,7 +1155,7 @@ API_FOOTBALL_LEAGUES = {
     "Sweden Allsvenskan": 113,
     "Swedish Superettan": 114,
     "Finland Veikkausliiga": 244,
-    "Iceland Premier": 271,
+    # "Iceland Premier" disabled for API-Football until its own competition ID is verified.
     "Iceland 1. Deild": 272,
     "Greece Super League": 197,
     "Croatia HNL": 210,
@@ -1167,28 +1165,28 @@ API_FOOTBALL_LEAGUES = {
     "Czech 2. Liga": 346,
     "Poland Ekstraklasa": 106,
     "Slovak Super Liga": 332,
-    "Hungarian NB I": 325,
-    "Bulgarian First": 348,
-    "Israeli Liga Leumit": 289,
-    "Israeli Premier": 288,
+    "Hungarian NB I": 271,
+    "Bulgarian First": 172,
+    "Israeli Liga Leumit": 382,
+    "Israeli Premier": 383,
     "Ukrainian Premier": 333,
     "Russian Premier": 235,
-    "Belarus Premier": 338,
-    "Latvian Higher League": 366,
-    "Lithuanian A Lyga": 365,
-    "Estonian Premium": 330,
-    "Kazakh Premier": 381,
-    "UEFA Youth League": 10,
-    "Bundesliga U19": 63,
-    "Bundesliga U17": 64,
-    "Premier League U21": 45,
-    "Premier League U18": 48,
-    "La Liga U19": 384,
+    "Belarus Premier": 116,
+    "Latvian Higher League": 365,
+    # "Lithuanian A Lyga" disabled for API-Football until its own competition ID is verified.
+    # "Estonian Premium" disabled for API-Football until its own competition ID is verified.
+    # "Kazakh Premier" disabled for API-Football until its own competition ID is verified.
+    "UEFA Youth League": 14,
+    # "Bundesliga U19" disabled for API-Football until its own competition ID is verified.
+    # "Bundesliga U17" disabled for API-Football until its own competition ID is verified.
+    # "Premier League U21" disabled for API-Football until its own competition ID is verified.
+    # "Premier League U18" disabled for API-Football until its own competition ID is verified.
+    # "La Liga U19" disabled for API-Football until its own competition ID is verified.
     # Italian U19 has no verified API-Football ID here. 233 is Egypt Premier.
-    "Ligue 1 U19": 114,
-    "Eredivisie U21": 90,
+    # "Ligue 1 U19" disabled for API-Football until its own competition ID is verified.
+    # "Eredivisie U21" disabled for API-Football until its own competition ID is verified.
     "MLS": 253,
-    "USL Championship": 254,
+    # "USL Championship" disabled for API-Football until its own competition ID is verified.
     "Brasileirao Serie A": 71,
     "Brasileirao Serie B": 72,
     "Liga Argentinien": 128,
@@ -1198,57 +1196,57 @@ API_FOOTBALL_LEAGUES = {
     "Uruguay Primera": 268,
     "Chile Primera": 265,
     "Colombia Primera": 239,
-    "Ecuador Serie A": 240,
+    "Ecuador Serie A": 242,
     "Peru Primera": 281,
-    "Venezuela Primera": 243,
-    "Paraguay Division": 242,
-    "Bolivia Division": 321,
-    "Costa Rica Primera": 266,
-    "Guatemala Liga": 267,
-    "Honduras Liga": 268,
+    "Venezuela Primera": 299,
+    "Paraguay Division": 252,
+    "Bolivia Division": 344,
+    "Costa Rica Primera": 162,
+    "Guatemala Liga": 339,
+    "Honduras Liga": 234,
     "Copa Libertadores": 13,
-    "Copa Sudamericana": 14,
+    "Copa Sudamericana": 11,
     "CONCACAF Champions": 26,
     "Saudi Pro League": 307,
-    "Qatar Stars League": 98,
-    "UAE Pro League": 306,
+    "Qatar Stars League": 305,
+    "UAE Pro League": 301,
     "Egypt Premier": 233,
     "Morocco Botola": 200,
-    "Tunisia Ligue 1": 311,
+    "Tunisia Ligue 1": 202,
     "South Africa PSL": 288,
-    "Algeria Ligue 1": 298,
-    "Nigeria Premier": 300,
-    "Kenya Premier": 302,
+    "Algeria Ligue 1": 186,
+    "Nigeria Premier": 399,
+    "Kenya Premier": 276,
     "Iran Pro League": 290,
-    "Jordan Pro League": 373,
-    "Kuwait Premier": 374,
-    "Bahrain Premier": 375,
+    "Jordan Pro League": 387,
+    "Kuwait Premier": 330,
+    "Bahrain Premier": 417,
     "J1 League Japan": 98,
     "J2 League Japan": 99,
     "J3 League Japan": 100,
     "K League 1": 292,
-    "K League 2": 293,
+    # "K League 2" disabled for API-Football until its own competition ID is verified.
     "China Super League": 169,
     "China League 1": 170,
     "India Super League": 323,
     "India I-League": 324,
     "Vietnam V-League": 340,
     "Thailand League 1": 296,
-    "Malaysia Super League": 297,
-    "Indonesia Liga 1": 299,
-    "Philippines United": 301,
-    "Singapore Premier": 303,
+    "Malaysia Super League": 278,
+    "Indonesia Liga 1": 274,
+    # "Philippines United" disabled: 301 is UAE Pro League.
+    # "Singapore Premier" disabled for API-Football until its own competition ID is verified.
     "Myanmar National": 304,
-    "Taiwan Football Prem": 350,
-    "Hong Kong Premier": 351,
+    "Taiwan Football Prem": 589,
+    "Hong Kong Premier": 380,
     "A-League Australia": 188,
-    "A-League Women": 187,
+    "A-League Women": 190,
     "New Zealand NZFC": 189,
-    "AFC Champions League": 2,
-    "AFC Cup": 3,
-    "Kazakhstan Premier": 381,
-    "Uzbekistan Super": 382,
-    "Tajikistan League": 383,
+    "AFC Champions League": 17,
+    # "AFC Cup" disabled for API-Football until its own competition ID is verified.
+    # "Kazakhstan Premier" disabled for API-Football until its own competition ID is verified.
+    "Uzbekistan Super": 369,
+    # "Tajikistan League" disabled for API-Football until its own competition ID is verified.
     # 🌍 WM 2026 + Länderspiele
     "WM 2026": 1,
     "WM 2026 Qualifikation Europa": 32,
@@ -1261,6 +1259,137 @@ API_FOOTBALL_LEAGUES = {
     "Afrika Cup": 6,
     "Freundschaftsspiele International": 10,
 }
+
+# Provider identity from stored API-Football fixture metadata: exact
+# fixture/date/ordered-team result joins plus direct correct-score fixture records.
+API_FOOTBALL_LEAGUE_IDENTITIES = {
+    "Champions League": ("World", "UEFA Champions League"),
+    "Europa League": ("World", "UEFA Europa League"),
+    "Conference League": ("World", "UEFA Europa Conference League"),
+    "Bundesliga": ("Germany", "Bundesliga"),
+    "2. Bundesliga": ("Germany", "2. Bundesliga"),
+    "3. Liga Deutschland": ("Germany", "3. Liga"),
+    "Premier League": ("England", "Premier League"),
+    "Championship": ("England", "Championship"),
+    "EFL League 1": ("England", "League One"),
+    "EFL League 2": ("England", "League Two"),
+    "La Liga": ("Spain", "La Liga"),
+    "La Liga 2": ("Spain", "Segunda División"),
+    "Serie A": ("Italy", "Serie A"),
+    "Serie B": ("Italy", "Serie B"),
+    "Ligue 1": ("France", "Ligue 1"),
+    "Ligue 2": ("France", "Ligue 2"),
+    "Eredivisie": ("Netherlands", "Eredivisie"),
+    "Eerste Divisie": ("Netherlands", "Eerste Divisie"),
+    "Primeira Liga": ("Portugal", "Primeira Liga"),
+    "Pro League Belgien": ("Belgium", "Jupiler Pro League"),
+    "Belgium Challenger": ("Belgium", "Challenger Pro League"),
+    "Süper Lig": ("Turkey", "Süper Lig"),
+    "Turkish 1. Lig": ("Turkey", "1. Lig"),
+    "Bundesliga Österreich": ("Austria", "Bundesliga"),
+    "Austria 2. Liga": ("Austria", "2. Liga"),
+    "Super League Schweiz": ("Switzerland", "Super League"),
+    "Scottish Premiership": ("Scotland", "Premiership"),
+    "Danish Superliga": ("Denmark", "Superliga"),
+    "Norway Eliteserien": ("Norway", "Eliteserien"),
+    "Sweden Allsvenskan": ("Sweden", "Allsvenskan"),
+    "Swedish Superettan": ("Sweden", "Superettan"),
+    "Finland Veikkausliiga": ("Finland", "Veikkausliiga"),
+    "Greece Super League": ("Greece", "Super League 1"),
+    "Croatia HNL": ("Croatia", "HNL"),
+    "Serbia SuperLiga": ("Serbia", "Super Liga"),
+    "Romania Liga I": ("Romania", "Liga I"),
+    "Czech First League": ("Czech-Republic", "Czech Liga"),
+    "Poland Ekstraklasa": ("Poland", "Ekstraklasa"),
+    "Slovak Super Liga": ("Slovakia", "Super Liga"),
+    "Hungarian NB I": ("Hungary", "NB I"),
+    "Bulgarian First": ("Bulgaria", "First League"),
+    "Israeli Premier": ("Israel", "Ligat Ha'al"),
+    "Ukrainian Premier": ("Ukraine", "Premier League"),
+    "Russian Premier": ("Russia", "Premier League"),
+    "Belarus Premier": ("Belarus", "Premier League"),
+    "Latvian Higher League": ("Latvia", "Virsliga"),
+    "MLS": ("USA", "Major League Soccer"),
+    "Brasileirao Serie A": ("Brazil", "Serie A"),
+    "Brasileirao Serie B": ("Brazil", "Serie B"),
+    "Liga Argentinien": ("Argentina", "Liga Profesional Argentina"),
+    "Liga MX": ("Mexico", "Liga MX"),
+    "Liga MX Expansion": ("Mexico", "Liga de Expansión MX"),
+    "Uruguay Primera": ("Uruguay", "Primera División"),
+    "Chile Primera": ("Chile", "Primera División"),
+    "Colombia Primera": ("Colombia", "Primera A"),
+    "Ecuador Serie A": ("Ecuador", "Liga Pro"),
+    "Peru Primera": ("Peru", "Primera División"),
+    "Paraguay Division": ("Paraguay", "Division Profesional - Clausura"),
+    "Bolivia Division": ("Bolivia", "Primera División"),
+    "Copa Libertadores": ("World", "CONMEBOL Libertadores"),
+    "Copa Sudamericana": ("World", "CONMEBOL Sudamericana"),
+    "Saudi Pro League": ("Saudi-Arabia", "Pro League"),
+    "Qatar Stars League": ("Qatar", "Stars League"),
+    "UAE Pro League": ("United-Arab-Emirates", "Pro League"),
+    "Egypt Premier": ("Egypt", "Premier League"),
+    "Morocco Botola": ("Morocco", "Botola Pro"),
+    "South Africa PSL": ("South-Africa", "Premier Soccer League"),
+    "J1 League Japan": ("Japan", "J1 League"),
+    "K League 1": ("South-Korea", "K League 1"),
+    "China Super League": ("China", "Super League"),
+    "India Super League": ("India", "Indian Super League"),
+    "Thailand League 1": ("Thailand", "Thai League 1"),
+    "A-League Australia": ("Australia", "A-League"),
+    "AFC Champions League": ("World", "AFC Champions League Elite"),
+    "UEFA Nations League": ("World", "UEFA Nations League"),
+    "Freundschaftsspiele International": ("World", "Friendlies"),
+    "UEFA Youth League": ("World", "UEFA Youth League"),
+    "Swiss Challenge": ("Switzerland", "Challenge League"),
+    "Honduras Liga": ("Honduras", "Liga Nacional"),
+    "Scottish Championship": ("Scotland", "Championship"),
+    "Scottish League One": ("Scotland", "League One"),
+    "Algeria Ligue 1": ("Algeria", "Ligue 1"),
+    "Tunisia Ligue 1": ("Tunisia", "Ligue 1"),
+    "Costa Rica Primera": ("Costa-Rica", "Primera División"),
+    "Guatemala Liga": ("Guatemala", "Liga Nacional"),
+    "Kenya Premier": ("Kenya", "FKF Premier League"),
+    "Malaysia Super League": ("Malaysia", "Super League"),
+    "Indonesia Liga 1": ("Indonesia", "Liga 1"),
+    "Venezuela Primera": ("Venezuela", "Primera División"),
+    "Taiwan Football Prem": ("Chinese-Taipei", "Taiwan Football Premier League"),
+    "Hong Kong Premier": ("Hong-Kong", "Premier League"),
+    "Bahrain Premier": ("Bahrain", "Premier League"),
+    "Kuwait Premier": ("Kuwait", "Premier League"),
+    "Jordan Pro League": ("Jordan", "League"),
+    "Nigeria Premier": ("Nigeria", "NPFL"),
+    "A-League Women": ("Australia", "A-League Women"),
+    "Uzbekistan Super": ("Uzbekistan", "Super League"),
+    "Israeli Liga Leumit": ("Israel", "Liga Leumit"),
+    "National League": ("England", "National League"),
+    "Argentina Primera B": ("Argentina", "Primera Nacional"),
+    "Iran Pro League": ("Iran", "Persian Gulf Pro League"),
+    "J2 League Japan": ("Japan", "J2 League"),
+    "J3 League Japan": ("Japan", "J3 League"),
+    "Vietnam V-League": ("Vietnam", "V.League 1"),
+}
+
+# Unconfirmed legacy IDs; reject foreign countries until full provider identity is verified.
+API_FOOTBALL_LEAGUE_COUNTRIES = {
+    "Danish 1. Division": "Denmark",
+    "Norwegian 1. Division": "Norway",
+    "Iceland 1. Deild": "Iceland",
+    "Czech 2. Liga": "Czech-Republic",
+    "CONCACAF Champions": "World",
+    "China League 1": "China",
+    "India I-League": "India",
+    "Myanmar National": "Myanmar",
+    "New Zealand NZFC": "New-Zealand",
+    "WM 2026": "World",
+    "WM 2026 Qualifikation Europa": "World",
+    "WM 2026 Qualifikation Südamerika": "World",
+    "WM 2026 Qualifikation Asien": "World",
+    "WM 2026 Qualifikation Afrika": "World",
+    "WM 2026 Qualifikation CONCACAF": "World",
+    "Copa America": "World",
+    "Afrika Cup": "World",
+}
+
 
 FOOTBALL_JSON_LEAGUES = {
     "Bundesliga": "de.1",
@@ -13973,12 +14102,24 @@ def fetch_api_football(league_name, target_date):
             data = r.json()
             now_utc = datetime.now(timezone.utc)
             fixtures = []
+            rejected_league_rows = 0
 
             for fix in data.get("response", []):
                 try:
                     # Do not assign the requested league label to a foreign fixture.
                     # The provider includes its competition ID on every fixture row.
-                    if str((fix.get("league") or {}).get("id")) != str(league_id):
+                    provider_league = fix.get("league") or {}
+                    if str(provider_league.get("id")) != str(league_id):
+                        rejected_league_rows += 1
+                        continue
+                    expected_identity = API_FOOTBALL_LEAGUE_IDENTITIES.get(league_name)
+                    if expected_identity is not None:
+                        observed_identity = (provider_league.get("country"), provider_league.get("name"))
+                        if observed_identity != expected_identity:
+                            rejected_league_rows += 1
+                            continue
+                    elif provider_league.get("country") != API_FOOTBALL_LEAGUE_COUNTRIES.get(league_name):
+                        rejected_league_rows += 1
                         continue
                     kickoff_str = fix.get("fixture", {}).get("date", "")
                     kickoff = datetime.fromisoformat(kickoff_str.replace("Z", "+00:00"))
@@ -13998,6 +14139,8 @@ def fetch_api_football(league_name, target_date):
                 except Exception:
                     continue
 
+            if rejected_league_rows:
+                log(f"API-Football league identity: {league_name} ({league_id}) rejected {rejected_league_rows} fixture rows", "WARN")
             return fixtures
 
         return []
