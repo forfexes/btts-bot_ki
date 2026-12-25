@@ -22,6 +22,8 @@ name: NETRATTLER Strict Card Delivery QA
       - test_model_quality.py
       - train_model.py
       - test_train_honest_eval.py
+      - test_train_causal_features.py
+      - test_native_home_away_audit.py
       - requirements_train.txt
       - .github/workflows/train_model.yml
       - .github/workflows/netrattler_strict_delivery_qa.yml
@@ -216,7 +218,7 @@ jobs:
           python-version: '3.11'
       - run: python -m pip install -r requirements_train.txt
       - name: Chronological calibration and actual XGBoost holdout tests
-        run: python -m unittest -v test_netrattler_day_calibration test_train_honest_eval test_netrattler_autolearn_promotion test_netrattler_learning_receipts
+        run: python -m unittest -v test_netrattler_day_calibration test_train_honest_eval test_netrattler_autolearn_promotion test_netrattler_learning_receipts test_train_causal_features test_native_home_away_audit test_netrattler_ml_tips_shadow
   telegram-sandbox:
     runs-on: ubuntu-latest
     timeout-minutes: 15

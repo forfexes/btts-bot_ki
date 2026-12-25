@@ -1047,9 +1047,11 @@ def add_market_odds_features(df):
 
     df["source_count_norm"] = pd.to_numeric(df["source_count"], errors="coerce").fillna(1).clip(1, 10) / 10.0
     df["odds_source_count_norm"] = pd.to_numeric(df["odds_source_count"], errors="coerce").fillna(0).clip(0, 20) / 20.0
-    stat_present = sum(pd.to_numeric(df.get(c), errors="coerce").notna().astype(int) for c in [
-        "shots_home", "shots_away", "corners_home", "corners_away", "cards_home", "cards_away"
-    ])
+    # Match runtime's coverage definition: only past rolling averages, not
+    # the availability of this fixture's eventual box score.
+    stat_present = sum(pd.to_numeric(df.get(c, pd.Series(0.0, index=df.index)), errors="coerce").gt(0).astype(int)
+                       for c in ["avg_shots_home", "avg_shots_away", "avg_corners_home",
+                                 "avg_corners_away", "avg_cards_home", "avg_cards_away"])
     df["stat_coverage"] = stat_present / 6.0
     return df
 
@@ -1429,33 +1431,88 @@ PLAYER_FEATURE_COLS = [
 ]
 
 
-def _safe_rest_get(table, params, page_size=1000, max_pages=60):
+def _safe_rest_get(table, params, page_size=1000, max_pages=60, recent_day_keys=()):
+    """Return a complete read or an explicitly bounded newest complete-day slice.
+
+    None means the read failed (never reuse partial rows). A player slice has
+    deterministic date-descending keyset pagination with the table's native
+    unique keys ascending. If the budget ends on a full page, remove the
+    entire oldest observed day, whose remaining rows may not have been read.
+    This bounds transfers without claiming a transactional DB snapshot.
+    """
     if not SUPABASE_URL or not SUPABASE_KEY:
-        return []
+        print(f"   ⚠️ {table}: Supabase-Zugang fehlt")
+        return None
     headers = {
         "apikey": SUPABASE_KEY,
         "Authorization": f"Bearer {SUPABASE_KEY}",
     }
     rows = []
+    seen = set()
+    last = None
+
+    def filter_value(value):
+        # PostgREST quoted filter literals protect parentheses, commas and quotes.
+        if type(value) is int:
+            return str(value)
+        if not isinstance(value, str) or not value.strip() or any(ord(c) < 32 for c in value):
+            raise ValueError("missing native paging identity")
+        return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
     for page in range(max_pages):
         p = dict(params)
         p["limit"] = page_size
-        p["offset"] = page * page_size
+        if recent_day_keys:
+            p["order"] = "match_date.desc," + ",".join(k + ".asc" for k in recent_day_keys)
+            p["match_date"] = "not.is.null"
+            if last is not None:
+                day, *prior_keys = last
+                terms = ["match_date.lt." + day]
+                prefix = ["match_date.eq." + day]
+                for key, value in zip(recent_day_keys, prior_keys):
+                    literal = filter_value(value)
+                    terms.append("and(" + ",".join(prefix + [key + ".gt." + literal]) + ")")
+                    prefix.append(key + ".eq." + literal)
+                p["or"] = "(" + ",".join(terms) + ")"
+        else:
+            p["offset"] = page * page_size
         try:
             r = requests.get(f"{SUPABASE_URL}/rest/v1/{table}", headers=headers, params=p, timeout=45)
             if not r.ok:
-                print(f"   ⚠️ {table} GET {r.status_code}: {r.text[:300]}")
-                break
+                print(f"   ⚠️ {table} GET {r.status_code}: {r.text[:300]} — Lesefehler, keine Teilmenge")
+                return None
             batch = r.json()
-            if not batch:
-                break
+            if not isinstance(batch, list) or any(not isinstance(row, dict) for row in batch) or len(batch) > page_size:
+                raise ValueError("unexpected page response")
+            if recent_day_keys:
+                for row in batch:
+                    day = row.get("match_date")
+                    if not isinstance(day, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+                        raise ValueError("missing or invalid fixture date")
+                    datetime.strptime(day, "%Y-%m-%d")
+                    native = tuple(row.get(k) for k in recent_day_keys)
+                    for value in native:
+                        filter_value(value)
+                    if native in seen or (last is not None and day > last[0]):
+                        raise ValueError("duplicate paging identity or unordered fixture dates")
+                    seen.add(native)
+                    last = (day, *native)
             rows.extend(batch)
             if len(batch) < page_size:
-                break
+                if recent_day_keys:
+                    print(f"   ✅ {table}: vollstaendiger datierter Lesebereich {len(rows)} Zeilen")
+                return rows
         except Exception as e:
-            print(f"   ⚠️ {table} GET exception: {e}")
-            break
-    return rows
+            print(f"   ⚠️ {table} GET exception: {e} — Lesefehler, keine Teilmenge")
+            return None
+    if recent_day_keys and rows:
+        boundary = rows[-1]["match_date"]
+        kept = [row for row in rows if row["match_date"] > boundary]
+        print(f"   ⚠️ {table}: Leselimit {max_pages} Seiten; juengster kompletter Tagesbereich "
+              f"{len(kept)} Zeilen, Grenztag {boundary} verworfen ({len(rows)-len(kept)} Zeilen)")
+        return kept if kept else None
+    print(f"   ⚠️ {table}: Leselimit {max_pages} Seiten; keine unvollstaendige Historie")
+    return None
 
 
 def load_player_prop_training_frame():
@@ -1465,22 +1522,23 @@ def load_player_prop_training_frame():
         "source", "event_id", "match_date", "league", "team", "player_id", "player_name",
         "stat_name", "stat_value", "minutes", "shots", "sot", "goals", "assists",
         "passes", "tackles", "fouls_committed", "fouls_won", "cards", "corners",
-        "home_team", "away_team", "opponent", "home_away", "team_name",
+        "home_team", "away_team", "opponent", "home_away", "team_name", "id",
     ])
     # Bevorzugt: schlanke L20-Tabelle player_game_log (1 Zeile je Spieler+Spiel).
     raw = []
     _src_table = "player_game_log"
-    try:
-        raw = _safe_rest_get(
-            "player_game_log",
-            {"select": "source,event_id,match_date,league,team,player_id,player_name,minutes,shots,sot,"
-                       "goals,assists,passes,tackles,fouls_committed,fouls_won,yellow_cards,"
-                       "home_team,away_team", "order": "match_date.asc"},
-            page_size=1000,
-            max_pages=120,
-        ) or []
-    except Exception:
-        raw = []
+    raw = _safe_rest_get(
+        "player_game_log",
+        {"select": "source,event_id,player_key,match_date,league,team,player_id,player_name,minutes,shots,sot,"
+                   "goals,assists,passes,tackles,fouls_committed,fouls_won,yellow_cards,"
+                   "home_team,away_team"},
+        page_size=1000,
+        max_pages=120,
+        recent_day_keys=("player_key", "event_id"),
+    )
+    if raw is None:
+        print("   ⚠️ player_game_log nicht vollstaendig lesbar; kein Player-Prop Training")
+        return pd.DataFrame()
     if raw:
         for _r in raw:
             _r["cards"] = _r.pop("yellow_cards", None)
@@ -1488,9 +1546,10 @@ def load_player_prop_training_frame():
         _src_table = "player_match_stats"
         raw = _safe_rest_get(
             "player_match_stats",
-            {"select": select_cols, "order": "match_date.asc"},
+            {"select": select_cols},
             page_size=1000,
             max_pages=60,
+            recent_day_keys=("id",),
         )
     if not raw:
         print("   ⚠️ Keine Player-Stats gefunden")
@@ -1558,38 +1617,93 @@ def load_player_prop_training_frame():
 
     # 🎭 Rollen-Kontext-Lookups (Favorit/Außenseiter) — vor der Rolling-Schleife
     def _nt(s):
-        t = unicodedata.normalize("NFKD", str(s or "").lower().strip())
+        if s is None or pd.isna(s):
+            return ""
+        t = unicodedata.normalize("NFKD", str(s).lower().strip())
         t = "".join(c for c in t if not unicodedata.combining(c))
         return re.sub(r"[^a-z0-9]", "", t)
-    _elo_map = {}
+    # Rating dates are day resolution. Never use same-day or later ratings,
+    # nor a median derived from future teams. Resolve conflicts fail-closed.
+    from bisect import bisect_left
+    _elo_by_day = {}
     try:
         _erows = _safe_rest_get("team_elo_history",
             {"select": "team_name,elo,rating_date", "order": "rating_date.desc"},
             page_size=1000, max_pages=25)
+        if _erows is None:
+            print("   ⚠️ Elo-Historie nicht vollstaendig lesbar; nur neutraler Kontext")
         for _er in (_erows or []):
             _tn = _nt(_er.get("team_name"))
-            if _tn and _tn not in _elo_map:
-                try:
-                    _elo_map[_tn] = float(_er.get("elo") or 0)
-                except (TypeError, ValueError):
-                    pass
+            _day = _er.get("rating_date")
+            _value = _er.get("elo")
+            if not _tn or not isinstance(_day, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", _day):
+                continue
+            try:
+                datetime.strptime(_day, "%Y-%m-%d")
+                if isinstance(_value, bool):
+                    continue
+                _rating = float(_value)
+                if not math.isfinite(_rating) or _rating <= 0:
+                    continue
+            except (TypeError, ValueError, OverflowError):
+                continue
+            _elo_by_day.setdefault(_tn, {}).setdefault(_day, set()).add(_rating)
     except Exception:
-        pass
-    _elo_vals = sorted(_elo_map.values())
-    _elo_median = _elo_vals[len(_elo_vals) // 2] if _elo_vals else 1500.0
-    _event_teams = {}
+        _elo_by_day = {}
+    _elo_map = {team: (sorted(days), days) for team, days in _elo_by_day.items()}
+
+    def _asof_elo(team, match_day):
+        entry = _elo_map.get(team)
+        if not entry:
+            return float(ELO_BASE)
+        dates, ratings = entry
+        index = bisect_left(dates, match_day) - 1
+        if index < 0:
+            return float(ELO_BASE)
+        values = ratings[dates[index]]
+        return next(iter(values)) if len(values) == 1 else float(ELO_BASE)
+
+    def _event_key(row):
+        ev = row.get("event_id")
+        day = _parse_match_date(row.get("match_date"))
+        league = row.get("league")
+        if ev is None or pd.isna(ev) or not str(ev).strip() or day is None:
+            return None
+        return (str(ev), day, "" if league is None or pd.isna(league) else str(league))
+
+    _event_observations = {}
     for _, _r in dfp.iterrows():
-        _ev = str(_r.get("event_id") or "")
-        if _ev and _ev not in _event_teams:
-            _h, _a = _r.get("home_team") or "", _r.get("away_team") or ""
-            if _h or _a:
-                _event_teams[_ev] = (_h, _a)
+        _key = _event_key(_r)
+        _hn, _an = _nt(_r.get("home_team")), _nt(_r.get("away_team"))
+        if _key is not None and (_hn or _an):
+            _event_observations.setdefault(_key, set()).add((_hn, _an))
+    _event_teams = {}
+    for _key, _pairs in _event_observations.items():
+        _complete = {(h, a) for h, a in _pairs if h and a and h != a}
+        if len(_complete) != 1:
+            continue
+        _hn, _an = next(iter(_complete))
+        # A partial or duplicated observation must not contradict the only
+        # complete ordered fixture. Resolve conflicting records as unknown.
+        if all((not h or h == _hn) and (not a or a == _an) for h, a in _pairs):
+            _event_teams[_key] = (_hn, _an)
 
     # Rolling Features pro Spieler, strikt nur Vergangenheit
     rows = []
     hist = {}
+    pending_key = None
+    pending_history = []
     for _, row in combined.iterrows():
         pk = str(row["player_key"])
+        day_key = (pk, row["match_date"].date())
+        # Fixture histories have date, not a reliably ordered kickoff time.
+        # All appearances for one player on a day see identical earlier-day
+        # history. Do not learn from a same-day game of unknown ordering.
+        if day_key != pending_key:
+            if pending_key is not None:
+                hist.setdefault(pending_key[0], []).extend(pending_history)
+            pending_key = day_key
+            pending_history = []
         h = hist.get(pk, [])
         feat = dict(row)
         feat["games_prior"] = len(h)
@@ -1607,20 +1721,28 @@ def load_player_prop_training_frame():
 
         # 🎭 Rollen-Kontext-Features: Favorit/Außenseiter aus Elo-Differenz
         _team = row.get("team") or ""
-        _ev = str(row.get("event_id") or "")
-        _home, _away = _event_teams.get(_ev, ("", ""))
-        _tn, _hn, _an = _nt(_team), _nt(_home), _nt(_away)
-        _is_home = 1.0 if _tn and _tn == _hn else 0.0
-        _opp = _away if _is_home else (_home if _tn == _an else "")
-        _team_elo = _elo_map.get(_tn, _elo_median)
-        _opp_elo = _elo_map.get(_nt(_opp), _elo_median)
-        feat["elo_diff"] = _team_elo - _opp_elo
-        feat["opponent_elo"] = _opp_elo
-        feat["is_home"] = _is_home
-        feat["is_favorite"] = 1.0 if (_team_elo - _opp_elo + (65 if _is_home else -65)) > 0 else 0.0
+        _hn, _an = _event_teams.get(_event_key(row), ("", ""))
+        _tn = _nt(_team)
+        if _tn and _hn and _an and _hn != _an and _tn in (_hn, _an):
+            _is_home = 1.0 if _tn == _hn else 0.0
+            _opp = _an if _is_home else _hn
+            _match_day = row["match_date"].date().isoformat()
+            _team_elo = _asof_elo(_tn, _match_day)
+            _opp_elo = _asof_elo(_opp, _match_day)
+            feat["elo_diff"] = _team_elo - _opp_elo
+            feat["opponent_elo"] = _opp_elo
+            feat["is_home"] = _is_home
+            feat["is_favorite"] = 1.0 if (_team_elo - _opp_elo + (65 if _is_home else -65)) > 0 else 0.0
+        else:
+            # Unknown side is neither away nor favorite/underdog. Keep a
+            # neutral numeric feature without inventing an opponent or role.
+            feat["elo_diff"] = 0.0
+            feat["opponent_elo"] = float(ELO_BASE)
+            feat["is_home"] = 0.5
+            feat["is_favorite"] = 0.5
 
         rows.append(feat)
-        hist.setdefault(pk, []).append({**{s: (float(row.get(s, 0.0)) if bool(row.get(f"{s}__reported", True)) else None)
+        pending_history.append({**{s: (float(row.get(s, 0.0)) if bool(row.get(f"{s}__reported", True)) else None)
                                             for s in stat_cols}, "source_count": float(row.get("source_count", 1.0))})
 
     out = pd.DataFrame(rows)
