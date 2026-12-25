@@ -666,7 +666,7 @@ class OfficialEnvelopeRequest(unittest.TestCase):
         fn=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=="_af_request")
         ns=dict(requests=SimpleNamespace(get=transport),log=Mock(),API_FOOTBALL_KEYS=["key1","key2"],
                 APIFOOTBALL_CALL_COUNTER=0,APIFOOTBALL_QUOTA_EXHAUSTED=False,APIFOOTBALL_KEY_OFFSET=0,
-                APIFOOTBALL_DEAD_KEYS=set(),APIFOOTBALL_MAX_CALLS_PER_RUN=cap,_AF_MAX_FREE_SEASON=0)
+                APIFOOTBALL_DEAD_KEYS=set(),APIFOOTBALL_MAX_CALLS_PER_RUN=cap,_AF_MAX_FREE_SEASON=0,_AF_RECEIPT_SOURCE_STOPPED=False)
         exec(compile(ast.Module(body=[fn],type_ignores=[]),"<actual helper>","exec"),ns)
         return ns["_af_request"],ns
 
@@ -681,6 +681,31 @@ class OfficialEnvelopeRequest(unittest.TestCase):
         self.assertEqual(transport.call_count,2)
         self.assertEqual(ns["APIFOOTBALL_CALL_COUNTER"],2)
         self.assertFalse(transport.call_args.kwargs["allow_redirects"])
+
+    def test_receipt_denial_stops_following_strict_callbacks_but_legacy_unchanged(self):
+        from unittest.mock import Mock
+        payload={"response":[{}],"errors":[]}
+        for status in (401,402,403,429):
+            with self.subTest(status=status):
+                bad=Mock(ok=False,status_code=status,headers={})
+                good=Mock(ok=True,status_code=200,headers={},json=lambda:payload)
+                transport=Mock(side_effect=[bad,good]);fn,ns=self.helper(transport)
+                self.assertIsNone(fn("/players",{},return_envelope=True,single_attempt=True))
+                self.assertIsNone(fn("/players/squads",{},return_envelope=True,single_attempt=True))
+                transport.assert_called_once()
+                self.assertEqual(ns["APIFOOTBALL_CALL_COUNTER"],1)
+                self.assertTrue(ns["_AF_RECEIPT_SOURCE_STOPPED"])
+                if status==429:
+                    self.assertIn(0,ns["APIFOOTBALL_DEAD_KEYS"])
+                self.assertEqual(fn("/fixtures",{}),[{}]) # unrelated legacy unchanged
+                self.assertEqual(transport.call_count,2)
+        # HTTP 200 provider-declared quota/access failure is also sticky.
+        transport=Mock(return_value=Mock(ok=True,status_code=200,headers={},
+            json=lambda:{"errors":{"requests":"quota exceeded"},"response":[]}))
+        fn,ns=self.helper(transport)
+        self.assertIsNone(fn("/players",{},return_envelope=True))
+        self.assertIsNone(fn("/players/squads",{},return_envelope=True))
+        transport.assert_called_once()
 
     def test_strict_denial_or_timeout_has_one_counted_attempt_no_key_retry(self):
         from unittest.mock import Mock
