@@ -16,7 +16,7 @@ from tempfile import TemporaryDirectory
 from PIL import Image
 
 from netrattler_premium_mobile_pages import render_mobile_pages, MASTER_PATH
-from premium_joint_formula import estimate_combo
+from premium_joint_formula import estimate_combo, SOURCE_DECIMAL_FORMAT
 from netrattler_premium_mobile_telegram_plan import plan_new_ticket
 
 ALIASES = {
@@ -454,7 +454,8 @@ def builder_candidate_record(pick, *, crest_provider, player_provider, now=None)
             photos[key]=_raw_asset(player_provider(row["player_name"],row["player_team"]),"player:"+key[0],80)
         row["player_photo"]=photos[key]
     return {"ticket_id":ticket_id,"category":"cross_mix" if len(fixtures)>1 else "builder",
-            "formula_only":True,"combined_odds_observed":False,"legs":records}
+            "formula_only":True,"combined_odds_observed":False,"legs":records,
+            "individual_quote_format":SOURCE_DECIMAL_FORMAT}
 
 
 def render_builder_candidate_qa(pick, *, crest_provider, player_provider, now=None, settlement=None):

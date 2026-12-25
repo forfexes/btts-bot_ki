@@ -172,7 +172,7 @@ def test_builder_normalization_retains_actual_provider_evidence():
         assert normalize_prop(dict(row,**bad)) is None
 
 
-def test_actual_builder_source_receipts_reach_existing_candidate_renderer():
+def test_actual_builder_source_receipts_reach_existing_candidate_renderer(monkeypatch):
     from datetime import timedelta
     from types import SimpleNamespace as Pick
     from netrattler_premium_live_bridge import builder_candidate_record, render_builder_candidate_qa
@@ -180,7 +180,7 @@ def test_actual_builder_source_receipts_reach_existing_candidate_renderer():
     from test_netrattler_five_owner_dynamic_qa import NOW,crest
     def raw(i):
         return dict(player="QA Player "+str(i),team="QA HOME",match="QA HOME vs QA AWAY",
-            market="Shots 2+",category="shots",line=2,odds=1.8,source="Pinnacle",
+            market="Shots 2+",category="shots",line=2,odds=1.875 if i == 1 else 1.425,source="Pinnacle",
             probability=0.8,ko=(NOW+timedelta(minutes=30)).isoformat(),
             fixture_id="fixture-123",home_id="home-2",away_id="away-9",
             player_id="p"+str(i),quote_id="receipt-"+str(i),
@@ -195,13 +195,50 @@ def test_actual_builder_source_receipts_reach_existing_candidate_renderer():
     pick=Pick(builder_id="QA-original",match_date=NOW.date().isoformat(),
               legs=[normalize_prop(row) for row in rows],total_odds=99)
     record=builder_candidate_record(pick,crest_provider=badge,player_provider=player,now=NOW)
+    from premium_joint_formula import SOURCE_DECIMAL_FORMAT
+    assert record["individual_quote_format"] == SOURCE_DECIMAL_FORMAT
     assert record["formula_only"] is True and "combined_odds" not in record
     assert [x["quote_id"] for x in record["legs"]]==["receipt-1","receipt-2"]
+    assert [x["bookmaker_odds"] for x in record["legs"]]==[1.875,1.425]
+    from netrattler_builder_engine import BuilderPick, total_odds
+    persisted = BuilderPick(builder_id="QA-original", style="PAIR", variant="2L",
+                            legs=pick.legs,total_odds=total_odds(pick.legs),stake=0.25,
+                            estimated_odds=False,match_date=pick.match_date).to_row()
+    assert [x["odds"] for x in persisted["legs"]] == [1.875,1.425]
+    assert persisted["total_odds"] == round(1.875*1.425,2)
+    from premium_joint_formula import format_observed_leg_odds
+    assert format_observed_leg_odds(1.8) == "1.80"
+    assert format_observed_leg_odds(1.875) == "1.875"
+    import netrattler_five_owner_dynamic_qa as visual
+    texts=[]
+    original_text=visual._text
+    def capture(draw,text,*a,**kw):
+        texts.append(str(text))
+        return original_text(draw,text,*a,**kw)
+    monkeypatch.setattr(visual,"_text",capture)
     assert record["category"]=="builder"
     image=render_builder_candidate_qa(pick,crest_provider=badge,player_provider=player,now=NOW)
     with Image.open(BytesIO(image)) as im:
         assert im.format=="PNG"
         im.verify()
+    assert "@1.875" in texts and "@1.425" in texts
+    # The production Cross-Mix row renderer has a separate formatting path.
+    import netrattler_master_cards as master
+    cross_texts=[]
+    original_master_text=master._text
+    def capture_cross(draw,position,text,*a,**kw):
+        cross_texts.append(str(text))
+        return original_master_text(draw,position,text,*a,**kw)
+    monkeypatch.setattr(master,"_text",capture_cross)
+    cross_rows=[dict(match=f'Example fixture {i}',market="Shots 2+",
+                     odds=r["bookmaker_odds"],home_img=r["home_crest"],away_img=r["away_crest"])
+                for i,r in enumerate(record["legs"])]
+    cross_image=master.render_combo(cross_rows,"cross_mix",formula_total=persisted["total_odds"],
+                                    total_label=visual.FORMULA_QUOTE_LABEL,
+                                    individual_quote_format=SOURCE_DECIMAL_FORMAT)
+    with Image.open(BytesIO(cross_image)) as im:
+        im.verify()
+    assert "1.875" in cross_texts and "1.425" in cross_texts
     def unexpected(*args):
         pytest.fail("Invalid original source fetched an image")
     for edit in ({"quote_id":""},{"odds_observed":None},{"player_id":""},
@@ -214,6 +251,85 @@ def test_actual_builder_source_receipts_reach_existing_candidate_renderer():
     with pytest.raises(ValueError,match="Identical"):
         builder_candidate_record(pick,crest_provider=lambda _:badge("QA HOME"),player_provider=player,now=NOW)
 
+
+
+@pytest.mark.parametrize("family", ["builder", "cross_mix"])
+@pytest.mark.parametrize("precise", [False, True])
+def test_builder_price_layout_marker_preserves_old_pending_and_settled_receipt(monkeypatch,family,precise):
+    from premium_joint_formula import SOURCE_DECIMAL_FORMAT
+    from netrattler_candidate_production import send, edit
+    from netrattler_candidate_dispatch import restore_record
+    from test_netrattler_five_owner_dynamic_qa import crest
+    from unittest.mock import Mock
+    import netrattler_five_owner_dynamic_qa as visual
+    import netrattler_master_cards as master
+
+    now = FIVE_NOW if family == "builder" else TEN_NOW
+    row=formula(ticket("builder",2,same_game=True) if family == "builder" else _cross_ticket(2))
+    row["ticket_id"] = f"OFFLINE-price-{family}-{precise}"
+    if precise:
+        row["individual_quote_format"]=SOURCE_DECIMAL_FORMAT
+    else:
+        row.pop("individual_quote_format",None)
+    prices=[1.875,1.425]
+    for i,leg in enumerate(row["legs"]):
+        leg.update(quote_id=f"price-test-{i}",bookmaker="Pinnacle",quote_observed=True,
+                   price_estimated=False,bookmaker_odds=prices[i],
+                   home_crest=crest(),away_crest=crest((10,100,230,255)))
+    evidence={"verified":True,"legs":[dict(fixture_id=l["fixture_id"],quote_id=l["quote_id"],
+              source="OFFLINE-RESULT-MOCK",status="won") for l in row["legs"]]}
+    texts=[]
+    if family=="builder":
+        original=visual._text
+        def capture(draw,text,*args,**kw):
+            texts.append(str(text))
+            return original(draw,text,*args,**kw)
+        monkeypatch.setattr(visual,"_text",capture)
+        prefix="@"
+    else:
+        original=master._text
+        def capture(draw,position,text,*args,**kw):
+            texts.append(str(text))
+            return original(draw,position,text,*args,**kw)
+        monkeypatch.setattr(master,"_text",capture)
+        prefix=""
+    expected=[prefix+(str(v) if precise else f"{v:.2f}") for v in prices]
+    unexpected=[prefix+(f"{v:.2f}" if precise else str(v)) for v in prices]
+    fake=Mock()
+    fake._send_photo.return_value=12345
+    fake._edit_photo.return_value=True
+    states=[]
+    def reserve(state):
+        states.append(state)
+        return True
+    def confirm(state):
+        states[0]=state
+        return True
+    assert send(fake,"OFFLINE","OFFLINE",family,row,reserve=reserve,confirm=confirm,now=now)==12345
+    assert all(x in texts for x in expected) and not any(x in texts for x in unexpected)
+    state=states[0]
+    assert state["original"].get("individual_quote_format") == (SOURCE_DECIMAL_FORMAT if precise else None)
+    assert [l["bookmaker_odds"] for l in state["original"]["legs"]] == prices
+
+    def png_bytes(image):
+        out=BytesIO();image.save(out,format="PNG");return out.getvalue()
+    crests={leg[side]:png_bytes(leg[side+"_crest"])
+            for leg in row["legs"] for side in ("home","away")}
+    photos={(leg["player_name"],leg["player_team"]):png_bytes(leg["player_photo"])
+            for leg in row["legs"] if "player_photo" in leg}
+    fake._badge_bytes.side_effect=crests.__getitem__
+    fake._player_photo.side_effect=lambda name,team: photos[(name,team)]
+    restored=restore_record(fake,state)
+    texts.clear()
+    assert edit(fake,"OFFLINE",state,restored,evidence)
+    assert all(x in texts for x in expected) and not any(x in texts for x in unexpected)
+    changed=dict(restored)
+    if precise:
+        changed.pop("individual_quote_format")
+    else:
+        changed["individual_quote_format"]=SOURCE_DECIMAL_FORMAT
+    with pytest.raises(ValueError,match="Original source/asset snapshot differs"):
+        edit(fake,"OFFLINE",state,changed,evidence)
 
 def test_last_minute_accepts_real_fixture_ids_and_rejects_naive_quote_time():
     from netrattler_last_minute_goal import fixture_info,_utc_time

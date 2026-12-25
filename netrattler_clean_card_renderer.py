@@ -346,7 +346,8 @@ def render_cross_mix_qa(record: Mapping[str, Any], *, now: datetime | None = Non
         state = footer(record, settlement, production=True).split(":", 1)[-1].strip().upper() or "OFFEN"
         if record.get("formula_only") is True:
             return M.render_combo(rows, "cross_mix", state, formula_total=price,
-                                  total_label=FORMULA_QUOTE_LABEL)
+                                  total_label=FORMULA_QUOTE_LABEL,
+                                  individual_quote_format=record.get("individual_quote_format"))
         # Current production release already refuses non-formula records.
         # The renderer must never relabel an observed legacy price as a formula.
         return M.render_combo(rows, "cross_mix", state, total=price, total_label="ECHTE GESAMTQUOTE")

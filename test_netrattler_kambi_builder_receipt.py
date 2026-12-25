@@ -288,7 +288,8 @@ class KambiBuilderReceipt(unittest.TestCase):
         # Load the actual Builder code without importing monolithic bot startup.
         from netrattler_candidate_dispatch import receipt_fields
         import netrattler_visual_gate as visual
-        row = dict(ROW, **receipt())
+        # Native Kambi milliodds must survive the complete normalization path.
+        row = dict(ROW, odds=2.625, **receipt(odds=2.625, outcome={**OUTCOME, "odds": 2625}))
         self.assertEqual(attach_kambi_receipts([row], get=api(), same_club=same, now=NOW)["resolved"], 1)
         tree = ast.parse(Path(__file__).with_name("btts_bot.py").read_text())
         names = {"_ntr_market_line", "_ntr_collect_prop", "_ntr_ingest_provider_prop", "run_pinnacle_props_bot"}
@@ -304,6 +305,13 @@ class KambiBuilderReceipt(unittest.TestCase):
         ns["_ntr_ingest_provider_prop"](normalized)
         self.assertEqual(len(pool), 1)
         self.assertEqual((pool[0]["line"], pool[0]["quote_id"], pool[0]["team"]), (1, row["quote_id"], "Hearts"))
+        from netrattler_builder_engine import normalize_prop
+        leg = normalize_prop(pool[0])
+        self.assertEqual((leg.odds, leg.quote_id), (2.625, row["quote_id"]))
+        self.assertEqual((leg.fixture_id, leg.home_id, leg.away_id, leg.player_id,
+                          leg.player_team_id, leg.quote_observed_at),
+                         tuple(row[k] for k in ("fixture_id", "home_id", "away_id", "player_id",
+                                                "player_team_id", "quote_observed_at")))
 
         neon = SimpleNamespace(_stat_series=lambda *args: [], _number=float)
         gate = lambda r: visual._check_leg(SimpleNamespace(**r), "2026-12-20", neon, None, None, cheap_first=True)
@@ -315,6 +323,49 @@ class KambiBuilderReceipt(unittest.TestCase):
         ns["_ntr_ingest_provider_prop"](normalized)
         self.assertEqual(pool[0]["line"], 2)
         self.assertEqual(gate(pool[0])[1], {"missing_provider_receipt"})
+
+    def test_native_milliodds_final_record_keeps_identity_and_observation(self):
+        from io import BytesIO
+        from netrattler_builder_engine import normalize_prop, BuilderPick, total_odds
+        from netrattler_premium_live_bridge import builder_candidate_record
+        from test_netrattler_five_owner_dynamic_qa import crest
+        from datetime import datetime
+
+        def original(name, native_player, quote, milliodds):
+            outcome = {**OUTCOME, "participant": name, "eventParticipantId": native_player,
+                       "id": quote, "odds": milliodds}
+            offer = {**OFFER, "outcomes": [outcome]}
+            source = receipt(player=name, outcome=outcome, offer=offer, odds=milliodds/1000)
+            return dict(ROW, player=name, odds=milliodds/1000, **source)
+
+        rows = [original("Sabah Kerjota", 104, 103, 2625),
+                original("Boris Petrov", 105, 106, 1875)]
+        self.assertEqual(attach_kambi_receipts(rows, get=api(), same_club=same, now=NOW)["resolved"], 2)
+        # Fixture/player identifiers are the independent official API fixture
+        # shape, not reconstructed from the receipt or card.
+        expected = [("kambi:ub:101:102:103:104", "801", "802", "803", "901", "803", 2.625),
+                    ("kambi:ub:101:102:106:105", "801", "802", "803", "902", "802", 1.875)]
+        keys = ("quote_id", "fixture_id", "home_id", "away_id", "player_id", "player_team_id", "odds")
+        self.assertEqual([tuple(r[k] for k in keys) for r in rows], expected)
+        self.assertEqual([r["quote_observed_at"] for r in rows], ["2026-12-20T14:50:00+00:00"] * 2)
+        legs = [normalize_prop(row) for row in rows]
+        pick = BuilderPick("native-qa", "PAIR", "2L", legs, total_odds(legs),
+                           .25, False, "2026-12-20")
+
+        def png(color):
+            b = BytesIO()
+            crest(color).save(b, "PNG")
+            return b.getvalue()
+        record = builder_candidate_record(pick, now=NOW,
+            crest_provider=lambda team: png((255,30,50,255) if team=="Pafos FC" else (10,160,240,255)),
+            player_provider=lambda *_: png((20,210,150,255)))
+        final_keys = (*keys[:-1], "bookmaker_odds")
+        self.assertEqual([tuple(r[k] for k in final_keys) for r in record["legs"]], expected)
+        observed = datetime.fromisoformat("2026-12-20T14:50:00+00:00")
+        kickoff = datetime.fromisoformat("2026-12-20T15:00:00+00:00")
+        self.assertEqual([r["quote_observed_at"] for r in record["legs"]], [observed]*2)
+        self.assertEqual([r["kickoff"] for r in record["legs"]], [kickoff]*2)
+        self.assertEqual([tuple(r[k] for k in keys) for r in pick.to_row()["legs"]], expected)
 
     def test_corner_prefetch_keeps_original_offer_capture_for_builder(self):
         host = "https://example.test"

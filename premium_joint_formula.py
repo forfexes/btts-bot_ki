@@ -25,6 +25,19 @@ def _positive_odds(value):
     return x if math.isfinite(x) and 1.0 < x < 100000 else None
 
 
+SOURCE_DECIMAL_FORMAT = "source_decimal_v1"
+
+
+def format_observed_leg_odds(value):
+    """Keep the offered price's decimal precision, with at least two places."""
+    from decimal import Decimal
+    number = _positive_odds(value)
+    if number is None:
+        raise ValueError("Invalid observed leg odds")
+    whole, _, fraction = format(Decimal(str(number)), "f").partition(".")
+    return whole + "." + fraction.rstrip("0").ljust(2, "0")
+
+
 def _p(value):
     """Convert observed 0..1 probability or 0..100 percent to a fraction."""
     try:

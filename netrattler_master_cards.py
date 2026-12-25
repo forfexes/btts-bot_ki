@@ -428,7 +428,7 @@ def render_builder(legs, home, away, home_img, away_img, kickoff=None, league=No
     return _png(im)
 
 
-def render_combo(legs, category="combo", result=None, total=None, total_label="GESAMTQUOTE", prob=None, conf=None, *, formula_total=None):
+def render_combo(legs, category="combo", result=None, total=None, total_label="GESAMTQUOTE", prob=None, conf=None, *, formula_total=None, individual_quote_format=None):
     """combo 3-10 / cross_mix 2-6: one row per tip, both crests, real quotes."""
     lo, hi = (3, 10) if category == "combo" else (2, 6)
     if not lo <= len(legs) <= hi:
@@ -457,7 +457,11 @@ def render_combo(legs, category="combo", result=None, total=None, total_label="G
         if mark:
             _text(d, (835, mid), mark, 80, 28, {"✔": GREEN, "✖": RED}.get(mark, GOLD))
         _gold(im, (930, y + 12, 1062, y + rh - 20), 16)
-        _text(d, (996, mid), f"{odds:.2f}", 110, 28 if rh > 60 else 24, (14, 10, 0))
+        from premium_joint_formula import format_observed_leg_odds, SOURCE_DECIMAL_FORMAT
+        # Old receipt snapshots have no marker; render their original prices.
+        precise = category == "cross_mix" and individual_quote_format == SOURCE_DECIMAL_FORMAT
+        leg_price = format_observed_leg_odds(odds) if precise else f"{odds:.2f}"
+        _text(d, (996, mid), leg_price, 110, 28 if rh > 60 else 24, (14, 10, 0))
     yb = top + len(legs) * rh + 6
     _glow(im, (45, yb, 1077, yb + 84), GOLD, 26)
     if formula_total is not None:

@@ -549,6 +549,13 @@ def normalize_prop(row: Dict[str, Any]) -> Optional[PropLeg]:
         if edge < min_edge or edge > max_edge:
             _LAST_REJECT[0] = 'r6'
             return None
+    # Preserve observed selection precision (Kambi supplies milliodds).
+    # Keep anonymous legacy rounding unchanged; this is not a receipt grant.
+    source_receipt = ((row.get("odds_observed") is True or row.get("quote_observed") is True)
+                      and all(str(row.get(k) or "").strip() for k in (
+                          "fixture_id", "home_id", "away_id", "player_id", "quote_id",
+                          "quote_observed_at"))
+                      and str(row["home_id"]).strip() != str(row["away_id"]).strip())
     return PropLeg(
         player=player[:100],
         team=str(row.get("team") or "")[:100],
@@ -557,7 +564,7 @@ def normalize_prop(row: Dict[str, Any]) -> Optional[PropLeg]:
         market=market[:160],
         category=category,
         line=line,
-        odds=round(odds, 2),
+        odds=odds if source_receipt else round(odds, 2),
         probability=round(probability, 4),
         source=quote_source[:80],
         kickoff=str(row.get("kickoff") or row.get("commence_time") or row.get("_kickoff") or row.get("kickoff_utc") or row.get("fixture_kickoff") or row.get("kickoff_at") or row.get("ko") or "")[:40],
