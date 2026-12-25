@@ -112,3 +112,21 @@ def test_country_guard_for_unverified_legacy_competition(adapter):
                                                fixture({"id": 120, "country": "Denmark", "name": "1. Division"})]}
     assert len(fetch("Danish 1. Division", today)) == 1
     assert fetch.__globals__["log"].call_count == 1
+
+
+def test_actual_dynamic_season_copa_and_uefa_youth():
+    class January(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2027, 1, 10, tzinfo=tz)
+    source = Path(__file__).with_name("btts_bot.py")
+    tree = ast.parse(source.read_text())
+    ids = next(n for n in tree.body if isinstance(n, ast.Assign) and
+              any(isinstance(k, ast.Name) and k.id == "CALENDAR_YEAR_LEAGUE_IDS" for k in n.targets))
+    func = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "get_dynamic_season")
+    ns = {"datetime": January, "timezone": timezone}
+    exec(compile(ast.Module(body=[ids, func], type_ignores=[]), str(source), "exec"), ns)
+    season = ns["get_dynamic_season"]
+    assert season(11, "Copa Sudamericana") == 2027
+    assert season(14, "UEFA Youth League") == 2026
+    assert 254 not in ns["CALENDAR_YEAR_LEAGUE_IDS"] and 293 not in ns["CALENDAR_YEAR_LEAGUE_IDS"]
