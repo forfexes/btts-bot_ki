@@ -131,3 +131,178 @@ def test_player_rows_carry_is_home():
     fn = [getattr(h, n) for n in dir(h) if n.endswith('player_rows') or n == 'player_rows']
     rows = fn[0](payload, fx) if fn else []
     assert {r['team']: r['is_home'] for r in rows} == {'A': True, 'B': False}
+
+
+# Only an authenticated, explicitly empty HTTP 200 response may defer a call.
+def _empty_envelope(path, fid=1, **changes):
+    body={"get":path[1:],"parameters":{"fixture":str(fid)},"errors":[],"results":0,
+          "paging":{"current":1,"total":1},"response":[]}
+    body.update(changes)
+    return Mock(ok=True,status_code=200,json=lambda:body)
+
+
+def test_explicit_empty_envelope_excludes_denials_and_incomplete_payloads():
+    from netrattler_apif_history import explicit_empty_fixture_response
+    path="/fixtures/players"
+    assert explicit_empty_fixture_response(_empty_envelope(path),path,{"fixture":1},[])
+    for changed in ({"get":"fixtures/statistics"},{"parameters":{"fixture":2}},{"errors":{"requests":"limit"}},
+                    {"results":1},{"results":False},{"paging":{"current":1,"total":2}},
+                    {"response":[{}]},{"parameters":{"fixture":True}}):
+        assert not explicit_empty_fixture_response(_empty_envelope(path,**changed),path,{"fixture":1},[])
+    for status in (402,429,503):
+        response=_empty_envelope(path); response.status_code=status
+        assert not explicit_empty_fixture_response(response,path,{"fixture":1},[])
+    assert not explicit_empty_fixture_response(_empty_envelope("/fixtures"),"/fixtures",{"fixture":1},[])
+
+
+def test_actual_api_outcome_never_caches_transport_or_invalid_empty():
+    import netrattler_apif_history as h
+    imp=Importer.__new__(Importer);imp.calls=0;imp.max_calls=20;imp.api_key="test-key"
+    path="/fixtures/players";params={"fixture":1}
+    with patch.object(h.requests,"get",side_effect=h.requests.exceptions.Timeout):
+        assert imp.api(path,params)==[]
+        assert imp._last_api_outcome=="transport_unavailable"
+    with patch.object(h.requests,"get",return_value=_empty_envelope(path,paging={"current":1,"total":2})):
+        assert imp.api(path,params)==[]
+        assert imp._last_api_outcome=="provider_response"
+    response=_empty_envelope(path);response.ok=False;response.status_code=429
+    with patch.object(h.requests,"get",return_value=response):
+        with pytest.raises(RuntimeError):
+            imp.api(path,params)
+        assert imp._last_api_outcome is None
+    with patch.object(h.requests,"get",return_value=_empty_envelope(path)):
+        assert imp.api(path,params)==[]
+        assert imp._last_api_outcome=="explicit_empty"
+
+
+def _cache_bytes(cache):
+    import io
+    buf=io.BytesIO()
+    tmp=Mock(); tmp.__enter__=Mock(return_value=tmp); tmp.__exit__=Mock(return_value=False)
+    tmp.name="temporary"; tmp.write=buf.write
+    with patch("netrattler_apif_history.tempfile.NamedTemporaryFile",return_value=tmp), \
+         patch("netrattler_apif_history.os.replace") as replaced, patch("netrattler_apif_history.os.path.islink",return_value=False):
+        cache.persist()
+        replaced.assert_called_once()
+    return buf.getvalue()
+
+
+def _load_cache(data, clock, key="test-key"):
+    import io
+    from netrattler_apif_history import EmptyHistoryCache
+    with patch("builtins.open",side_effect=lambda *a,**k:io.BytesIO(data)), \
+         patch("netrattler_apif_history.os.path.islink",return_value=False), \
+         patch("netrattler_apif_history.os.path.isfile",return_value=True):
+        return EmptyHistoryCache("cache.json",key,clock=clock)
+
+
+def test_signed_cache_exact_identity_expiry_and_poison_fail_open():
+    import json,hmac
+    from copy import deepcopy
+    from netrattler_apif_history import EmptyHistoryCache,EMPTY_HISTORY_TTL,EMPTY_HISTORY_MAX_BYTES
+    now=[100.0]; clock=lambda:now[0]
+    with patch("builtins.open",side_effect=FileNotFoundError):
+        cache=EmptyHistoryCache("cache.json","test-key",clock=clock)
+    cache.remember("/fixtures/players",FX)
+    data=_cache_bytes(cache)
+    assert len(data)<=EMPTY_HISTORY_MAX_BYTES
+    assert b"test-key" not in data and b"Home" not in data and b"fixtures" not in data
+    loaded=_load_cache(data,clock)
+    assert loaded.hit("/fixtures/players",FX)
+    assert not loaded.hit("/fixtures/statistics",FX)
+    changed=deepcopy(FX); changed["teams"]["home"]["id"]=99
+    assert not loaded.hit("/fixtures/players",changed)
+    changed=deepcopy(FX); changed["fixture"]["date"]="2026-10-20T19:00:00Z"
+    assert not loaded.hit("/fixtures/players",changed)
+    assert not _load_cache(data,clock,"other-key").hit("/fixtures/players",FX)
+    body=json.loads(data); body["entries"][0][1]+=1
+    assert not _load_cache(json.dumps(body).encode(),clock).hit("/fixtures/players",FX)
+    # Even an authenticated duplicate list is rejected, never partly used.
+    body=json.loads(data); body["entries"].append(body["entries"][0])
+    body["mac"]=hmac.digest(cache._key,cache._encoded(body["entries"]),"sha256").hex()
+    assert not _load_cache(json.dumps(body).encode(),clock).hit("/fixtures/players",FX)
+    assert not _load_cache(b"x"*(EMPTY_HISTORY_MAX_BYTES+1),clock).hit("/fixtures/players",FX)
+    now[0]+=EMPTY_HISTORY_TTL
+    assert not loaded.hit("/fixtures/players",FX)
+    assert not _load_cache(data,clock).hit("/fixtures/players",FX)
+
+
+def test_empty_cache_bound_and_no_extension_on_hit():
+    from copy import deepcopy
+    from netrattler_apif_history import EmptyHistoryCache,EMPTY_HISTORY_MAX_ENTRIES,EMPTY_HISTORY_MAX_BYTES
+    now=[100.]
+    with patch("builtins.open",side_effect=FileNotFoundError):
+        cache=EmptyHistoryCache("cache.json","test-key",clock=lambda:now[0])
+    for fid in range(1,EMPTY_HISTORY_MAX_ENTRIES+30):
+        fx=deepcopy(FX);fx["fixture"]["id"]=fid;cache.remember("/fixtures/players",fx)
+    assert len(cache.entries)==EMPTY_HISTORY_MAX_ENTRIES
+    data=_cache_bytes(cache); assert len(data)<=EMPTY_HISTORY_MAX_BYTES
+    before=dict(cache.entries)
+    now[0]+=30
+    cache.hit("/fixtures/players",FX)
+    assert cache.entries==before
+
+
+def test_actual_importer_skips_only_proven_empty_then_retries_and_measures():
+    from copy import deepcopy
+    from datetime import timedelta
+    import netrattler_apif_history as h
+    import json
+    now=[100.]
+    with patch("builtins.open",side_effect=FileNotFoundError):
+        cache=h.EmptyHistoryCache("cache.json","test-key",clock=lambda:now[0])
+    history=deepcopy(FX)
+    history["fixture"]["date"]=(datetime.now(timezone.utc)-timedelta(days=2)).isoformat()
+    upcoming=deepcopy(FX); upcoming["fixture"]["id"]=2
+    upcoming["fixture"]["status"]["short"]="NS"; upcoming["fixture"]["date"]=datetime.now(timezone.utc).isoformat()
+    upcoming["league"]["season"]=2026
+    def cycle(cache, measured=False, existing=False):
+        imp=Importer.__new__(Importer);imp.calls=0;imp.max_calls=100;imp.initial_mb=100
+        imp.api_key="test-key";imp.empty_cache=cache;imp.capacity=Mock(return_value=100)
+        imp.rest=Mock(side_effect=lambda table,params: [{"fixture_id":1}] if existing else [])
+        imp.save=Mock(side_effect=lambda table,rows,conflict:len(rows))
+        def api(path,params):
+            if path=="/fixtures":
+                imp.calls+=1
+                return [history] if "team" in params else [upcoming]
+            return Importer.api(imp,path,params)
+        imp.api=api
+        def response(url,params,**kwargs):
+            path=url.replace(h.BASE,"")
+            if measured and path=="/fixtures/statistics":
+                rows=[{"team":{"id":10},"statistics":[{"type":"Corner Kicks","value":0}]},
+                      {"team":{"id":20},"statistics":[{"type":"Corner Kicks","value":4}]}]
+                return _empty_envelope(path,results=2,response=rows)
+            return _empty_envelope(path)
+        with patch.object(cache,"persist"),patch.object(h.requests,"get",side_effect=response) as get, \
+             patch.dict(os.environ,{"APIF_CAPTURE_COMPACT_PROOF":"0","APIF_HISTORY_MAX_TEAMS":"2"}):
+            report=imp.run()
+        return report,get,imp.save
+    first,get,save=cycle(cache)
+    assert get.call_count==2 and first["player_calls"]==first["corner_calls"]==1
+    assert first["inserted_players"]==first["inserted_corners"]==0
+    save.assert_not_called()
+    restored=_load_cache(_cache_bytes(cache),lambda:now[0])
+    second,get,save=cycle(restored)
+    assert second["explicitly_empty_deferred"]=={"players":1,"corners":1}
+    get.assert_not_called();save.assert_not_called()
+    existing,get,save=cycle(restored,existing=True)
+    assert existing["explicitly_empty_deferred"]=={"players":0,"corners":0}
+    get.assert_not_called()
+    now[0]+=h.EMPTY_HISTORY_TTL
+    after,get,save=cycle(restored,measured=True)
+    assert get.call_count==2 and after["inserted_corners"]==1
+    assert save.call_args.args[0]=="netrattler_api_corner_history"
+    assert save.call_args.args[1][0]["home_corners"]==0
+
+
+def test_workflow_cache_guard_is_schedule_only_and_bounded():
+    from pathlib import Path
+    text=(Path(__file__).with_name(".github")/"workflows"/"netrattler_apif_history.yml").read_text()
+    assert "actions: read" in text
+    assert text.count("actions/cache/usage")==2
+    assert text.count("9000000000")==2
+    assert "github.event_name == 'schedule' && github.ref == 'refs/heads/main'" in text
+    assert "actions/cache/restore@v4" in text and "actions/cache/save@v4" in text
+    assert "size <= 65536" in text
+    assert 'if: ${{ steps.empty-cache-save-check.outputs.allowed == \'true\' }}' in text
