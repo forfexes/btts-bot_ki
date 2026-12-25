@@ -162,6 +162,8 @@ class CornerMeasured(unittest.TestCase):
         imp.initial_mb=10
         upcoming=fixture(0)
         upcoming["fixture"]["status"]["short"]="NS"
+        upcoming["fixture"]["id"]=41
+        upcoming["fixture"]["date"]=datetime.now(timezone.utc).isoformat()
         history=[fixture(i,swap=i%2==1) for i in range(40)]
         def api(path, params):
             imp.calls+=1
