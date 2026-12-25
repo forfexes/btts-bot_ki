@@ -11,6 +11,7 @@ def frame(n, signal):
     p = 1 / (1 + np.exp(-(signal * X[:, 0])))
     df = pd.DataFrame(X, columns=tm.FEATURE_COLS)
     df["t"] = (rng.random(n) < p).astype(int)
+    df["date"] = pd.Timestamp("2020-01-01") + pd.to_timedelta(np.arange(n) // 10, unit="D")
     return df
 
 class T(unittest.TestCase):
@@ -28,6 +29,7 @@ class T(unittest.TestCase):
         n = 600
         rng = np.random.default_rng(2)
         d = pd.DataFrame({c: rng.random(n) for c in tm.PLAYER_FEATURE_COLS})
+        d["match_date"] = pd.Timestamp("2024-01-01") + pd.to_timedelta(np.arange(n) // 10, unit="D")
         d["games_prior"] = 3
         d["tackles"] = rng.integers(0, 4, n).astype(float)
         d["tackles__reported"] = True
