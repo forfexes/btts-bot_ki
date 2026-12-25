@@ -25,6 +25,9 @@ def _positive_odds(value):
     return x if math.isfinite(x) and 1.0 < x < 100000 else None
 
 
+SOURCE_DECIMAL_FORMAT = "source_decimal_v1"
+
+
 def format_observed_leg_odds(value):
     """Keep the offered price's decimal precision, with at least two places."""
     from decimal import Decimal

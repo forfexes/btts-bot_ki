@@ -307,7 +307,7 @@ def _bright_plate(category,count=0):
 def _multi(category, base, record, now, *, settlement=None):
     legs, total = _ticket(category, record, now)
     from netrattler_candidate_settlement import grades, LABELS, COLORS
-    from premium_joint_formula import format_observed_leg_odds
+    from premium_joint_formula import format_observed_leg_odds, SOURCE_DECIMAL_FORMAT
     states = grades(record, settlement)
     from netrattler_bright_background import active
     canvas, extra = _bright_plate(category,len(legs)) if active() else _multi_canvas(base,len(legs))
@@ -343,8 +343,10 @@ def _multi(category, base, record, now, *, settlement=None):
         _text(draw, leg_time, (540,y+84), max_width=410,
               max_height=23, start_size=17, color="#AEC8D5")
         leg_price = _price(leg["bookmaker_odds"])
-        price_text = (format_observed_leg_odds(leg_price) if category in ("builder", "cross_mix")
-                      else f"{leg_price:.2f}")
+        # Receipts predating this marker must redraw their original digits.
+        precise = (category in ("builder", "cross_mix")
+                   and record.get("individual_quote_format") == SOURCE_DECIMAL_FORMAT)
+        price_text = format_observed_leg_odds(leg_price) if precise else f"{leg_price:.2f}"
         _text(draw, '@' + price_text,
               (938,y+36 if states else y+49), max_width=96, max_height=37, start_size=20,
               color="#40F58A")
