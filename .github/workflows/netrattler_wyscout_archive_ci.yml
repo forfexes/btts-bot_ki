@@ -1,0 +1,26 @@
+name: NETRATTLER Wyscout Archive Offline QA
+on:
+  pull_request:
+    paths:
+      - netrattler_wyscout_archive.py
+      - test_netrattler_wyscout_archive.py
+      - .github/workflows/netrattler_wyscout_archive_ci.yml
+  push:
+    branches: [main]
+    paths:
+      - netrattler_wyscout_archive.py
+      - test_netrattler_wyscout_archive.py
+      - .github/workflows/netrattler_wyscout_archive_ci.yml
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m py_compile netrattler_wyscout_archive.py test_netrattler_wyscout_archive.py
+      - run: python -m unittest -v test_netrattler_wyscout_archive.py
