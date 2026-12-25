@@ -1,0 +1,22 @@
+name: NETRATTLER Game Log Queue Offline QA
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/netrattler_game_log_sync.yml'
+      - '.github/workflows/netrattler_espn_player_import.yml'
+      - '.github/workflows/netrattler_fplci_import.yml'
+      - '.github/workflows/netrattler_game_log_queue_ci.yml'
+      - 'test_netrattler_game_log_queue.py'
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install pyyaml
+      - run: python -m unittest -v test_netrattler_game_log_queue
