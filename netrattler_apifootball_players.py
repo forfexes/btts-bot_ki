@@ -2,6 +2,9 @@
 1 request for the fixture list + up to MAX_REQ-1 player requests per run (Pro-Plan: 7500/Tag)."""
 import os
 import datetime as dt
+import math
+import re
+import time
 import requests
 from netrattler_apif_response import checked_response
 
@@ -184,6 +187,11 @@ def post_with_retry(url, rows, headers, tries=4, pause=3.0):
             p = requests.post(url, json=rows, timeout=30, headers=headers)
             if p.status_code < 500:
                 return p
+            try:
+                if p.json().get("code") == "53100":
+                    return p  # hard capacity stop is not a transient 5xx
+            except (AttributeError, TypeError, ValueError):
+                pass
             last = p
         except requests.RequestException as e:
             last = e
@@ -213,6 +221,99 @@ def get_with_retry(url, headers, tries=4, pause=3.0):
 
 def _sb(h=None):
     return {"apikey": SK, "Authorization": f"Bearer {SK}", "Content-Type": "application/json", **(h or {})}
+
+
+# DB metadata confirms bigint NOT NULL PRIMARY KEY(fixture_id, player_id).
+# Never infer an absence from one capped PostgREST page.
+MARKER_CHUNK = 100
+MARKER_PAGE = 1000
+MARKER_MAX_PAGES = 128
+MARKER_MAX_SECONDS = 180
+
+
+class MarkerInventoryError(RuntimeError):
+    pass
+
+
+def _marker_id(value):
+    if type(value) is int and value > 0:
+        return value
+    if isinstance(value, str) and value.isascii() and value.isdecimal() and int(value) > 0:
+        return int(value)
+    raise MarkerInventoryError("invalid existing-marker identity")
+
+
+def fetch_known_fixture_ids(ids):
+    """Bounded, deterministic, minimal existing-marker scan; never returns a partial inventory."""
+    candidates = sorted({_marker_id(i) for i in ids})
+    if not candidates:
+        return set()
+    known = set()
+    pages = 0
+    deadline = time.monotonic() + MARKER_MAX_SECONDS
+    for i in range(0, len(candidates), MARKER_CHUNK):
+        chunk = candidates[i:i + MARKER_CHUNK]
+        wanted = set(chunk)
+        offset, previous = 0, None
+        reported_total = None
+        while True:
+            remaining = deadline - time.monotonic()
+            if pages >= MARKER_MAX_PAGES or remaining <= 0:
+                raise MarkerInventoryError("existing-marker lookup cap reached; refusing partial inventory")
+            pages += 1
+            try:
+                resp = requests.get(f"{SB}/rest/v1/apif_player_match", headers=_sb(), params={
+                    "select": "fixture_id,player_id",
+                    "fixture_id": "in.(" + ",".join(map(str, chunk)) + ")",
+                    "order": "fixture_id.asc,player_id.asc", "limit": MARKER_PAGE, "offset": offset,
+                }, timeout=min(20, remaining))
+            except requests.RequestException:
+                raise MarkerInventoryError("existing-marker request failed; refusing partial inventory") from None
+            if resp.status_code not in (200, 206):
+                raise MarkerInventoryError(f"existing-marker HTTP {resp.status_code}; refusing partial inventory")
+            try:
+                rows = resp.json()
+            except ValueError:
+                raise MarkerInventoryError("existing-marker response is not JSON") from None
+            if not isinstance(rows, list) or len(rows) > MARKER_PAGE:
+                raise MarkerInventoryError("invalid existing-marker page")
+            content_range = resp.headers.get("Content-Range")
+            if content_range:
+                m = re.fullmatch(r"(\d+)-(\d+)/(\d+|\*)", content_range)
+                empty = re.fullmatch(r"\*/(\d+|\*)", content_range)
+                if rows:
+                    if not m or int(m[1]) != offset or int(m[2]) != offset + len(rows) - 1:
+                        raise MarkerInventoryError("existing-marker Content-Range contradicts page")
+                    total = m[3]
+                else:
+                    if not empty:
+                        raise MarkerInventoryError("invalid empty existing-marker Content-Range")
+                    total = empty[1]
+                if total != "*":
+                    n = int(total)
+                    if reported_total is not None and n != reported_total:
+                        raise MarkerInventoryError("existing-marker total changed during scan")
+                    reported_total = n
+                    if (rows and offset + len(rows) > n) or (not rows and offset < n):
+                        raise MarkerInventoryError("existing-marker total contradicts page")
+            for row in rows:
+                if not isinstance(row, dict):
+                    raise MarkerInventoryError("invalid existing-marker row")
+                key = (_marker_id(row.get("fixture_id")), _marker_id(row.get("player_id")))
+                if key[0] not in wanted or previous is not None and key <= previous:
+                    raise MarkerInventoryError("foreign or repeated/out-of-order existing-marker key")
+                previous = key
+                known.add(key[0])
+            offset += len(rows)
+            # A partial HTTP response with an unknown total and a short, nonempty page
+            # is not proof of exhaustion (e.g. a lower server max-row cap).
+            short_complete = (len(rows) < MARKER_PAGE and (reported_total is None or offset >= reported_total)
+                              and (resp.status_code != 206 or reported_total is not None or not rows))
+            if short_complete:
+                break
+            if not rows:
+                raise MarkerInventoryError("existing-marker page ended early")
+    return known
 
 
 def is_rate_limited(e):
@@ -269,20 +370,39 @@ BULK_PAUSE_MB = 6000.0  # Pro-Tarif; hart begrenzt der DB-Trigger netrattler_bul
 
 
 def db_paused():
-    """True, wenn die DB-Reserve erreicht ist (Trigger weist Bulk-Inserts sonst mit 503 ab)."""
+    """Fail closed on denied/unknown capacity; only explicit missing legacy RPC falls back to DB trigger."""
     try:
         r = requests.post(f"{SB}/rest/v1/rpc/db_size_mb", headers=_sb(), json={}, timeout=30)
-        r.raise_for_status()
-        return float(r.json()["mb"]) >= BULK_PAUSE_MB
-    except Exception:
+        if r.status_code == 404:
+            # Compatibility only for an explicitly missing function. A generic
+            # 404/denial must not authorize paid provider requests.
+            data = r.json()
+            if isinstance(data, dict) and data.get("code") in ("PGRST202", "42883"):
+                print("::warning::capacity RPC missing; using existing DB bulk trigger fallback")
+                return False
+        if r.status_code != 200:
+            print(f"::warning::CAPACITY_PAUSED: capacity RPC HTTP {r.status_code}")
+            return True
+        data = r.json()
+        value = data.get("mb") if isinstance(data, dict) else None
+        if isinstance(value, bool):
+            raise ValueError("invalid capacity value")
+        mb = float(value)
+        if not math.isfinite(mb) or mb < 0:
+            raise ValueError("invalid capacity value")
+        if mb >= BULK_PAUSE_MB:
+            print(f"::warning::CAPACITY_PAUSED: DB >= {BULK_PAUSE_MB:.0f} MB")
+            return True
         return False
-
+    except Exception:
+        print("::warning::CAPACITY_PAUSED: capacity RPC unavailable or malformed")
+        return True
 
 def run():
     if not (KEYS and SB and SK):
         raise RuntimeError("API-Football player import configuration missing")
     if db_paused():
-        print(f"PAUSED: DB >= {BULK_PAUSE_MB:.0f} MB, Spieler-Import ausgesetzt (Reserve fuer Tipps/Settlement)")
+        print("PAUSED: DB capacity/permission guard, player import skipped (no provider calls)")
         return 0
     H = {"x-apisports-key": KEYS[0]}
     d = (dt.datetime.now(dt.timezone.utc).date() - dt.timedelta(days=1)).isoformat()
@@ -297,12 +417,8 @@ def run():
             return 0
         raise
     candidates = verified_daily_fixtures(resp, d)
-    ids = [str(x["fixture"]["id"]) for x in candidates]
-    k = get_with_retry(f"{SB}/rest/v1/apif_player_match?select=fixture_id&fixture_id=in.({','.join(ids)})",
-                       _sb()) if ids else None
-    if k is not None:
-        k.raise_for_status()
-    known = {x["fixture_id"] for x in k.json()} if k is not None else set()
+    ids = [x["fixture"]["id"] for x in candidates]
+    known = fetch_known_fixture_ids(ids)
     saved = 0
     partial = 0
     selected = pick_fixtures(candidates, known, MAX_REQ - 1)
@@ -324,7 +440,7 @@ def run():
             print(f"::warning::API-Football fixture {fx['fixture']['id']} incomplete or invalid player blocks; not written")
         if rows:
             p = post_with_retry(f"{SB}/rest/v1/apif_player_match", rows,
-                                _sb({"Prefer": "resolution=ignore-duplicates"}))
+                                _sb({"Prefer": "resolution=ignore-duplicates,return=minimal"}))
             p.raise_for_status()
             saved += len(rows)
     print("rows", saved, "submitted and acknowledged (not independently counted inserts); partial_or_invalid_fixtures", partial)
