@@ -186,11 +186,13 @@ class TrainingInputTransport(unittest.TestCase):
                 return self.response()
             if t == "ml_tips":
                 self.assertEqual(kwargs["params"]["select"],
-                                 "date,league,home_team,away_team,actual_score,result")
+                                 "id,date,league,home_team,away_team,actual_score,result")
+                self.assertEqual(kwargs["params"]["order"],"id.asc")
                 return self.response(headers={"content-range":"*/0"})
             if t == "match_results":
                 self.assertNotIn("raw", kwargs["params"]["select"])
                 self.assertNotIn("*", kwargs["params"]["select"])
+                self.assertEqual(kwargs["params"]["order"],"match_date.asc,id.asc")
                 return self.response(body=[dict.fromkeys(kwargs["params"]["select"].split(",")) |
                                            {"match_date":"2026-12-01","home_team":"A","away_team":"B",
                                             "home_score":2,"away_score":1,"league":"offline"}])
@@ -198,6 +200,7 @@ class TrainingInputTransport(unittest.TestCase):
                 return self.response(404, {"code":"PGRST205"})
             if t == "odds_history":
                 self.assertNotIn("raw",kwargs["params"]["select"])
+                self.assertEqual(kwargs["params"]["order"],"match_date.asc,captured_date.asc,source.asc,match_id.asc,market.asc,bookmaker.asc,selection.asc")
                 return (self.response(body=[dict.fromkeys(kwargs["params"]["select"].split(","))] * 1000) if kwargs["params"]["offset"] == 0
                         else self.response(402))
             self.fail("unexpected extra request")
@@ -271,11 +274,84 @@ class TrainingInputTransport(unittest.TestCase):
                 mod.load_player_prop_training_frame()
             self.assertEqual(get.call_count,2)
 
+    @staticmethod
+    def settled_rows(start, end):
+        return [dict.fromkeys(mod._SETTLED_TIP_SELECT.split(",")) | {"id": i}
+                for i in range(start, end + 1)]
+
+    def test_settled_tips_one_page_now_and_paged_later(self):
+        for total in (255, 1000, 1001, 2503):
+            replies = []
+            for offset in range(0, total, 1000):
+                count = min(1000, total - offset)
+                replies.append(self.response(body=self.settled_rows(offset+1, offset+count),
+                    headers={"content-range":f"{offset}-{offset+count-1}/{total if offset == 0 else '*'}"}))
+            with self.subTest(total=total), patch.object(mod.requests,"get",side_effect=replies) as get:
+                self.assertEqual(len(mod._load_settled_tip_rows()), total)
+                self.assertEqual(get.call_count,len(replies))
+                calls = get.call_args_list
+                self.assertEqual(calls[0].kwargs["headers"]["Prefer"],"count=exact")
+                self.assertTrue(all("Prefer" not in call.kwargs["headers"] for call in calls[1:]))
+                self.assertEqual([int(call.kwargs["params"]["offset"]) for call in calls],
+                                 list(range(0,total,1000)))
+                self.assertTrue(all(call.kwargs["params"]["order"] == "id.asc" for call in calls))
+
+    def test_settled_cohort_intentional_cap_not_lowered_or_scanned_beyond(self):
+        with patch.object(mod.requests,"get",side_effect=[
+                self.response(body=self.settled_rows(1,1000),headers={"content-range":"0-999/5000"}),
+                self.response(body=self.settled_rows(1001,1001),headers={"content-range":"1000-1000/*"})]) as get:
+            self.assertEqual(len(mod._load_settled_tip_rows(limit_total=1001)),1001)
+            self.assertEqual([call.kwargs["params"]["limit"] for call in get.call_args_list],["1000","1"])
+            self.assertEqual(get.call_count,2)
+
+    def test_settled_midpage_denial_or_bad_range_never_returns_partial(self):
+        first=self.response(body=self.settled_rows(1,1000),headers={"content-range":"0-999/1002"})
+        failures=[
+            self.response(402),
+            self.response(body=self.settled_rows(1001,1002),headers={"content-range":"1001-1002/*"}),
+            self.response(body=self.settled_rows(1001,1001),headers={"content-range":"1000-1000/*"}),
+            self.response(body=self.settled_rows(1001,1002),headers={"content-range":"1000-1001/1003"}),
+            self.response(body=self.settled_rows(1000,1001),headers={"content-range":"1000-1001/*"}),
+            self.response(body=self.settled_rows(1001,1002),headers={"content-range":"invalid"}),
+        ]
+        for failure in failures:
+            with self.subTest(failure=failure), patch.object(mod.requests,"get",side_effect=[first,failure]) as get:
+                with self.assertRaises(mod.TrainingReadError):
+                    mod._load_settled_tip_rows()
+                self.assertEqual(get.call_count,2)
+
+    def test_settled_duplicate_id_and_invalid_bigint_are_rejected(self):
+        for invalid in (None, True, -1, 0, 2**63, "001", "1.0", "abc", 1.0):
+            with self.subTest(invalid=invalid), patch.object(mod.requests,"get",return_value=
+                self.response(body=[self.settled_rows(1,1)[0] | {"id":invalid}],
+                              headers={"content-range":"0-0/1"})):
+                with self.assertRaisesRegex(mod.TrainingReadError,"invalid native ID"):
+                    mod._load_settled_tip_rows()
+        with patch.object(mod.requests,"get",return_value=self.response(
+            body=[self.settled_rows(1,1)[0],self.settled_rows(1,1)[0] | {"id":"1"}],
+            headers={"content-range":"0-1/2"})):
+            with self.assertRaisesRegex(mod.TrainingReadError,"duplicate or unordered"):
+                mod._load_settled_tip_rows()
+
+    def test_actual_main_settled_midpage_denial_aborts_before_match_reads(self):
+        with patch.object(mod, "_quick_input_guard", return_value=(True,"fixture","",0)), \
+             patch.object(mod.requests, "get", side_effect=[
+                 self.response(), self.response(body=self.settled_rows(1,1000),
+                     headers={"content-range":"0-999/1001"}), self.response(402)]) as get, \
+             patch.object(mod.requests,"post") as post, \
+             patch.object(mod, "save_model_to_supabase") as save:
+            with self.assertRaisesRegex(mod.TrainingReadError,"HTTP 402"):
+                mod.main()
+        self.assertEqual([c.args[0].split("/")[-1] for c in get.call_args_list],
+                         ["results.csv","ml_tips","ml_tips"])
+        post.assert_not_called()
+        save.assert_not_called()
+
     def test_truncated_settled_tip_page_blocks_actual_main(self):
         with patch.object(mod, "_quick_input_guard", return_value=(True,"fixture","",0)), \
              patch.object(mod.requests, "get", side_effect=[
                  self.response(), self.response(body=[dict.fromkeys(
-                     ("date","league","home_team","away_team","actual_score","result"))],
+                     ("id","date","league","home_team","away_team","actual_score","result"))],
                      headers={"content-range":"0-0/2"})]) as get, \
              patch.object(mod, "save_model_to_supabase") as save:
             with self.assertRaisesRegex(mod.TrainingReadError,"incomplete exact-count"):
