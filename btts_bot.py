@@ -14438,13 +14438,16 @@ def _injured_names_for_day(day):
     return names
 
 
-def _af_request(endpoint, params, timeout=12):
+def _af_request(endpoint, params, timeout=12, *, return_envelope=False, single_attempt=False):
     """
     Helper für API-Football Requests mit Quota-Schutz und Round-Robin über mehrere Keys.
     Bei Free Plan: 100 Calls/Tag PRO KEY.
     """
     global APIFOOTBALL_CALL_COUNTER, APIFOOTBALL_QUOTA_EXHAUSTED, APIFOOTBALL_KEY_OFFSET, _AF_MAX_FREE_SEASON
 
+    # Receipt enrichment needs a true transport-attempt budget and the raw
+    # successful envelope. Legacy callers retain the existing list behavior.
+    single_attempt = single_attempt or return_envelope
     if not API_FOOTBALL_KEYS:
         return None
 
@@ -14475,6 +14478,10 @@ def _af_request(endpoint, params, timeout=12):
         key = API_FOOTBALL_KEYS[idx]
 
         try:
+            if single_attempt:
+                if APIFOOTBALL_CALL_COUNTER >= APIFOOTBALL_MAX_CALLS_PER_RUN:
+                    return None
+                APIFOOTBALL_CALL_COUNTER += 1  # count timeout/denial too
             r = requests.get(
                 f"https://v3.football.api-sports.io{endpoint}",
                 headers={
@@ -14483,8 +14490,10 @@ def _af_request(endpoint, params, timeout=12):
                 },
                 params=params,
                 timeout=timeout,
+                **({"allow_redirects": False} if single_attempt else {}),
             )
-            APIFOOTBALL_CALL_COUNTER += 1
+            if not single_attempt:
+                APIFOOTBALL_CALL_COUNTER += 1
 
             # Rate Limit Header lesen
             remaining = r.headers.get("x-ratelimit-requests-remaining")
@@ -14501,6 +14510,9 @@ def _af_request(endpoint, params, timeout=12):
             # 429 = Rate Limit überschritten → Key tot markieren
             if r.status_code == 429:
                 APIFOOTBALL_DEAD_KEYS.add(idx)
+                if single_attempt:
+                    log(f"   ⚠️ API-Football Key #{idx+1} rate-limited", "WARN")
+                    return None
                 log(f"   ⚠️ API-Football Key #{idx+1} rate-limited - Wechsel", "WARN")
                 continue
 
@@ -14510,11 +14522,16 @@ def _af_request(endpoint, params, timeout=12):
                 APIFOOTBALL_QUOTA_EXHAUSTED = True
                 return None
 
-            if not r.ok:
+            if not r.ok or (single_attempt and r.status_code != 200):
+                if single_attempt:
+                    log(f"   AF receipt request rejected: HTTP {r.status_code}", "WARN")
+                    return None
                 log(f"   🔍 AF-DEBUG: HTTP {r.status_code} für {endpoint} params={params} body={r.text[:150]}", "WARN")
                 continue
 
             data = r.json()
+            if single_attempt and not isinstance(data, dict):
+                return None
             if data.get("errors"):
                 _err_text = str(data.get("errors") or "").lower()
                 if "suspended" in _err_text or "account is suspended" in _err_text:
@@ -14528,15 +14545,23 @@ def _af_request(endpoint, params, timeout=12):
                     _AF_MAX_FREE_SEASON = int(_m_af.group(1)) if _m_af else 2024
                     log(f"   ⚠️ API-Football Free-Plan: Saison > {_AF_MAX_FREE_SEASON} gesperrt — weitere Calls fuer neuere Saisons werden uebersprungen.", "WARN")
                     return None
+                if single_attempt:
+                    log("   AF receipt provider response rejected", "WARN")
+                    return None
                 log(f"   🔍 AF-DEBUG: API-Errors für {endpoint}: {data.get('errors')}", "WARN")
                 continue
 
             # Erfolg! Beim nächsten Call den nächsten Key nehmen
             APIFOOTBALL_KEY_OFFSET = (idx + 1) % n
             _resp = data.get("response", [])
+            if single_attempt and not isinstance(data.get("response"), list):
+                return None
             log(f"   🔍 AF-DEBUG: {endpoint} → {len(_resp)} Ergebnisse (results={data.get('results','?')})")
-            return _resp
+            return data if return_envelope else _resp
         except Exception as _afe:
+            if single_attempt:
+                log(f"   AF receipt transport failure: {type(_afe).__name__}", "WARN")
+                return None
             log(f"   🔍 AF-DEBUG: Exception bei {endpoint}: {str(_afe)[:120]}", "WARN")
             continue
 
@@ -24878,8 +24903,10 @@ def run_pinnacle_props_bot(win_start_utc=None, win_end_utc=None, ch_tz=None, top
         def _prepare_extra_prop_receipts(rows):
             try:
                 counts = attach_kambi_receipts(
-                    rows, get=lambda path, params: _af_request(path, params, timeout=4),
-                    same_club=same_club)
+                    rows, get=lambda path, params: _af_request(path, params, timeout=4,
+                        return_envelope=True, single_attempt=True),
+                    get_envelope=lambda path, params, timeout: _af_request(path, params, timeout=timeout,
+                        return_envelope=True, single_attempt=True), same_club=same_club)
                 log(f"   🧾 Kambi Builder-Quotenbelege: {counts}")
             except Exception as exc:
                 log(f"   🧾 Kambi Builder-Quotenbelege: {type(exc).__name__}", "WARN")
