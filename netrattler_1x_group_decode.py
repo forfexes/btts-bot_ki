@@ -1,6 +1,6 @@
-"""Prove which stat each unnamed 1xBet player-prop group (G) is, from results.
-For each G and candidate stat: Brier score of implied prob 1/odds vs the real
-outcome (stat > line) from player_game_log. Read-only; writes ranking to diag."""
+"""Diagnostic hypotheses for unnamed 1xBet player-prop groups, not verified market mappings.
+Compare observed game stats with an explicitly unverified over/threshold assumption.
+No native bookmaker event/player or side crosswalk exists; writes diagnostics only."""
 import os, re, json, unicodedata, datetime, math, requests
 
 STATS = ["shots", "sot", "goals", "assists", "fouls_committed", "fouls_won", "tackles",
@@ -232,7 +232,7 @@ def main():
     snaps = fetch(mu, mk, "x1_player_snapshots", {"select": "id,captured_at,match_name,g,t,line,odds,player,side", "order": "id.asc", "line": "not.is.null"})
     snaps_nl = []
     for g in NOLINE_GROUPS:
-        snaps_nl += fetch(mu, mk, "x1_player_snapshots", {"select": "captured_at,match_name,g,t,line,odds,player,side", "g": f"eq.{g}", "line": "is.null"})
+        snaps_nl += fetch(mu, mk, "x1_player_snapshots", {"select": "id,captured_at,match_name,g,t,line,odds,player,side", "order": "id.asc", "g": f"eq.{g}", "line": "is.null"})
     raw_snaps, raw_noline = len(snaps),len(snaps_nl)
     snaps = [s for s in snaps if eligible_snapshot(s)]
     snaps_nl = [s for s in snaps_nl if eligible_snapshot(s, noline=True)]

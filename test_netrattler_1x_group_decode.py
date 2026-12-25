@@ -147,3 +147,28 @@ def test_noline_measured_zero_counts_but_missing_does_not():
     result = decoder.decode_noline(snaps,idx)
     assert result["117:side=1"]
     assert result["117:side=1"][0]["n"] == 30
+
+def test_actual_transport_noline_keeps_pk_order_and_reaches_history():
+    calls = []
+    def get(url,params,headers,timeout):
+        calls.append((url,params))
+        response = Mock()
+        response.raise_for_status.return_value = None
+        if url.endswith("/x1_player_snapshots"):
+            assert params["select"].split(",")[0] == "id"
+            assert params["order"] == "id.asc"
+            data = [dict(_snapshot(line=None),id=19)] if params.get("g")=="eq.117" else []
+        elif url.endswith("/player_game_log"):
+            assert params["order"] == "player_key.asc,event_id.asc"
+            data = [dict(_log(goals=0),player_key="P1")]
+        else:
+            raise AssertionError(url)
+        response.json.return_value = data
+        return response
+    env={"MAIN_URL":"main","MAIN_KEY":"m","V2_URL":"v2","V2_KEY":"v"}
+    with patch.dict(decoder.os.environ,env), patch.object(decoder.requests,"get",side_effect=get), patch.object(decoder.requests,"post",return_value=Mock(status_code=201)) as post:
+        decoder.main()
+    assert len(calls) == 10
+    diag = post.call_args.kwargs["json"]["info"]
+    assert diag["eligible_noline"] == 1 and diag["logs"] == 1
+    assert not diag["history_skipped"] and diag["winners"] == {}
