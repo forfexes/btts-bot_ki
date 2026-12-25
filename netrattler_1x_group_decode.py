@@ -1,7 +1,7 @@
 """Prove which stat each unnamed 1xBet player-prop group (G) is, from results.
 For each G and candidate stat: Brier score of implied prob 1/odds vs the real
 outcome (stat > line) from player_game_log. Read-only; writes ranking to diag."""
-import os, re, json, unicodedata, datetime, requests
+import os, re, json, unicodedata, datetime, math, requests
 
 STATS = ["shots", "sot", "goals", "assists", "fouls_committed", "fouls_won", "tackles",
          "yellow_cards", "saves", "offsides", "passes"]
@@ -101,14 +101,52 @@ def decode_noline(snaps, idx):
     return out
 
 
+def eligible_snapshot(snapshot, *, noline=False):
+    """Only snapshots capable of a valid probability/outcome comparison."""
+    if not isinstance(snapshot, dict) or not all(isinstance(snapshot.get(k),str) and norm(snapshot[k]) for k in ("player","match_name")):
+        return False
+    if type(snapshot.get("g")) not in (str,int) or not norm(snapshot["g"]):
+        return False
+    try:
+        cap = datetime.date.fromisoformat(snapshot["captured_at"][:10])
+        if cap + datetime.timedelta(days=4) < datetime.date(2026,10,10):
+            return False
+        if isinstance(snapshot.get("odds"), bool):
+            return False
+        odds = float(snapshot["odds"])
+        if not math.isfinite(odds) or odds <= 1:
+            return False
+        if noline:
+            return snapshot.get("line") is None and str(snapshot["g"]) in NOLINE_GROUPS
+        if isinstance(snapshot.get("line"), bool):
+            return False
+        line = float(snapshot["line"])
+        return math.isfinite(line) and line >= 0
+    except (ValueError,TypeError,KeyError,OverflowError):
+        return False
+
+
+def history_params(snaps):
+    dates = [datetime.date.fromisoformat(s["captured_at"][:10]) for s in snaps]
+    lower = max(datetime.date(2026,10,10),min(dates))
+    upper = max(dates) + datetime.timedelta(days=4)
+    return {"select":"player_name,home_team,away_team,match_date,"+",".join(STATS),
+            "and":f"(match_date.gte.{lower.isoformat()},match_date.lte.{upper.isoformat()})"}
+
+
 def main():
     mu, mk = os.environ["MAIN_URL"], os.environ["MAIN_KEY"]
-    vu, vk = os.environ["V2_URL"], os.environ["V2_KEY"]
     snaps = fetch(mu, mk, "x1_player_snapshots", {"select": "captured_at,match_name,g,t,line,odds,player,side", "line": "not.is.null"})
     snaps_nl = []
     for g in NOLINE_GROUPS:
         snaps_nl += fetch(mu, mk, "x1_player_snapshots", {"select": "captured_at,match_name,g,t,line,odds,player,side", "g": f"eq.{g}", "line": "is.null"})
-    logs = load_player_logs(vu, vk, mu, mk, {"select": "player_name,home_team,away_team,match_date," + ",".join(STATS), "match_date": "gte.2026-10-10"})
+    raw_snaps, raw_noline = len(snaps),len(snaps_nl)
+    snaps = [s for s in snaps if eligible_snapshot(s)]
+    snaps_nl = [s for s in snaps_nl if eligible_snapshot(s, noline=True)]
+    eligible = snaps + snaps_nl
+    # Without a usable snapshot there is no possible history match.
+    logs = (load_player_logs(os.environ["V2_URL"], os.environ["V2_KEY"], mu, mk, history_params(eligible))
+            if eligible else [])
     idx = {}
     for l in logs:
         idx.setdefault(norm(l["player_name"]), []).append(l)
@@ -133,12 +171,12 @@ def main():
     nl = decode_noline(snaps_nl, idx)
     try:
         requests.post(f"{mu.rstrip('/')}/rest/v1/netrattler_card_diag", headers={"apikey": mk, "Authorization": f"Bearer {mk}", "Content-Type": "application/json"},
-                      json={"info": {"probe": "1x_group_decode_noline", "snaps": len(snaps_nl), "ranking": nl}}, timeout=30)
+                      json={"info": {"probe": "1x_group_decode_noline", "snaps": len(snaps_nl), "raw_snaps": raw_noline, "history_skipped": not eligible, "ranking": nl}}, timeout=30)
     except Exception:
         pass
     res = rank_groups(agg)
     espn = [l for l in logs if l.get("fouls_committed") is not None]
-    out = {"probe": "1x_group_decode", "rows_with_fouls": len(espn), "rows_total": len(logs), "snaps": len(snaps), "logs": len(logs), "matched": matched, "ranking": res, "winners": {g: clear_winner(rk) for g, rk in res.items() if clear_winner(rk)}}
+    out = {"probe": "1x_group_decode", "rows_with_fouls": len(espn), "rows_total": len(logs), "snaps": len(snaps), "raw_snaps": raw_snaps, "eligible_noline": len(snaps_nl), "history_skipped": not eligible, "logs": len(logs), "matched": matched, "ranking": res, "winners": {g: clear_winner(rk) for g, rk in res.items() if clear_winner(rk)}}
     print(json.dumps(out)[:4000])
     r = requests.post(f"{mu.rstrip('/')}/rest/v1/netrattler_card_diag",
                       headers={"apikey": mk, "Authorization": f"Bearer {mk}", "Content-Type": "application/json"},
