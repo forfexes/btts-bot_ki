@@ -28753,7 +28753,8 @@ def main():
                                          "special_diag": dict(globals().get("_NTR_SPECIAL_DIAG", {}) or {})}})
         except Exception:
             pass
-        if len(_builder_prop_pool) >= 3:
+        # Existing real-price Builder families and the image gate support two legs.
+        if len(_builder_prop_pool) >= 2:
             _builder_chat = TELEGRAM_GROUPS.get("builder")
             _builder_original_only = env("NETRATTLER_ORIGINAL_ONLY", "0") == "1"
             # Do not use TELEGRAM_GROUPS["combos"]: that mapping inherits Main.
@@ -28827,7 +28828,8 @@ def main():
                     pass
                 try:  # Modell-Builder (Fouls/Tackles, ohne Buchmacherquote)
                     import netrattler_model_builders as _mbld
-                    if not _builder_chat or os.getenv("NETRATTLER_PRELINEUP_MODEL_BUILDERS", "0") != "1":
+                    if (len(_builder_prop_pool) < 3 or not _builder_chat
+                            or os.getenv("NETRATTLER_PRELINEUP_MODEL_BUILDERS", "0") != "1"):
                         raise RuntimeError("Modell-Builder nur mit bestaetigter Aufstellung (Lineup-Workflow)")
                     _mrows = list(globals().get("_NTR_MODEL_ROWS", []) or [])
                     _ntr_model_builder_sent = int(_mbld.run(_mrows, str(target_date), _send_builder, SUPABASE_URL, SUPABASE_KEY,
