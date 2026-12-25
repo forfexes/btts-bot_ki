@@ -14,6 +14,8 @@ def adapter():
     tree = ast.parse(source.read_text())
     mapping = next(n for n in tree.body if isinstance(n, ast.Assign) and
                    any(isinstance(k, ast.Name) and k.id == "API_FOOTBALL_LEAGUES" for k in n.targets))
+    identities = next(n for n in tree.body if isinstance(n, ast.Assign) and
+                      any(isinstance(k, ast.Name) and k.id == "API_FOOTBALL_LEAGUE_IDENTITIES" for k in n.targets))
     func = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "fetch_api_football")
     response = Mock(ok=True, status_code=200)
     get = Mock(return_value=response)
@@ -21,7 +23,7 @@ def adapter():
           "APIFOOTBALL_KEY_OFFSET": 0, "APIFOOTBALL_DEAD_KEYS": set(),
           "requests": SimpleNamespace(get=get), "get_dynamic_season": lambda *_: 2026,
           "get_local_time": lambda kickoff: kickoff}
-    exec(compile(ast.Module(body=[mapping, func], type_ignores=[]), str(source), "exec"), ns)
+    exec(compile(ast.Module(body=[mapping, identities, func], type_ignores=[]), str(source), "exec"), ns)
     return ns["fetch_api_football"], response, get
 
 
@@ -33,7 +35,7 @@ def fixture(league):
 
 def test_egypt_fixture_cannot_enter_italian_u19_and_stays_available_for_egypt(adapter):
     fetch, response, get = adapter
-    response.json.return_value = {"response": [fixture({"id": 233, "country": "Egypt"})]}
+    response.json.return_value = {"response": [fixture({"id": 233, "country": "Egypt", "name": "Premier League"})]}
     today = datetime.now(timezone.utc).date()
     assert fetch("Serie A U19", today) == []
     get.assert_not_called()
@@ -47,3 +49,38 @@ def test_foreign_or_unidentified_fixture_is_not_relabelled(adapter, competition)
     fetch, response, _ = adapter
     response.json.return_value = {"response": [fixture(competition)]}
     assert fetch("Egypt Premier", datetime.now(timezone.utc).date()) == []
+
+
+def test_corrected_competition_ids_are_unique(adapter):
+    fetch, response, get = adapter
+    ids = fetch.__globals__["API_FOOTBALL_LEAGUES"]
+    assert len(ids) == len(set(ids.values()))
+    assert ids["Turkish 1. Lig"] == 204 and ids["Morocco Botola"] == 200
+    assert ids["Israeli Premier"] == 383
+    assert ids["Qatar Stars League"] == 305
+    assert ids["Belgium Challenger"] == 145
+    assert "La Liga U19" not in ids
+    assert "Honduras Liga" not in ids
+    assert "Tajikistan League" not in ids
+
+
+def test_turkey_and_morocco_do_not_cross_assign(adapter):
+    fetch, response, get = adapter
+    morocco = fixture({"id": 200, "country": "Morocco", "name": "Botola Pro"})
+    turkish = fixture({"id": 204, "country": "Turkey", "name": "1. Lig"})
+    wrong_country = fixture({"id": 204, "country": "Morocco", "name": "1. Lig"})
+    wrong_name = fixture({"id": 204, "country": "Turkey", "name": "Süper Lig"})
+    response.json.return_value = {"response": [morocco, wrong_country, wrong_name, turkish]}
+    assert len(fetch("Turkish 1. Lig", datetime.now(timezone.utc).date())) == 1
+    assert get.call_args.kwargs["params"]["league"] == 204
+    assert len(fetch("Morocco Botola", datetime.now(timezone.utc).date())) == 1
+    assert get.call_args.kwargs["params"]["league"] == 200
+
+
+def test_missing_competition_metadata_rejected(adapter):
+    fetch, response, get = adapter
+    response.json.return_value = {"response": [fixture({"id": 204})]}
+    assert fetch("Turkish 1. Lig", datetime.now(timezone.utc).date()) == []
+    get.reset_mock()
+    assert fetch("La Liga U19", datetime.now(timezone.utc).date()) == []
+    get.assert_not_called()
