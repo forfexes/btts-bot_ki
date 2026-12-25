@@ -425,7 +425,9 @@ def test_actual_extension_respects_existing_and_empty_ttl_markers():
         report=imp.run()
     detail={params["fixture"] for path,params in calls if path=="/fixtures/players"}
     assert 116 not in detail and 216 not in detail and 117 in detail
-    assert report["explicitly_empty_deferred"]["players"]==1
+    assert report["explicitly_empty_deferred"]["players"]==0
+    assert report["player_extension_cached_candidates_excluded"]==1
+    assert report["player_extension_existing_markers_skipped"]==1
     assert report["player_extension_inserted_rows"]==22
     saves=[call for call in imp.save.call_args_list if call.args[0]=="fplci_player_match"]
     assert len(saves)==1 and all(row["shots"]==0 for row in saves[0].args[1])
@@ -439,3 +441,75 @@ def test_extension_workflow_is_only_existing_main_schedule():
     assert "APIF_HISTORY_PLAYER_EXTENSION: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && '1' || '0' }}" in text
     assert "APIF_HISTORY_MAX_CALLS: '5000'" in text
     assert "APIF_HISTORY_MAX_PLAYER_ROWS: '40000'" in text
+
+
+def test_extension_cached_candidates_do_not_consume_nomination_cap_on_repeat():
+    from datetime import timedelta
+    from netrattler_apif_history import Importer,EmptyHistoryCache,EMPTY_HISTORY_TTL
+    today=datetime.now(timezone.utc)
+    upcoming=[_extension_fixture(500,today,10,20,"NS"),_extension_fixture(501,today,50,60,"NS")]
+    history={}
+    for index,tid in enumerate((10,20,50,60),1):
+        history[tid]=[_extension_fixture(index*100+i+1,today-timedelta(days=i+2),tid,tid+1000)
+                      for i in range(30)]
+    extras={fx["fixture"]["id"] for rows in history.values() for fx in rows[15:25]}
+    now=[100.]
+    with patch("builtins.open",side_effect=FileNotFoundError):
+        cache=EmptyHistoryCache("cache.json","fixture-test-key",clock=lambda:now[0])
+    def cycle(cache):
+        imp=Importer.__new__(Importer);imp.calls=0;imp.max_calls=400;imp.initial_mb=100
+        imp.capacity=Mock(return_value=100);imp.empty_cache=cache
+        imp.save=Mock(side_effect=lambda table,rows,conflict:len(rows))
+        imp.rest=Mock(return_value=[])
+        calls=[]
+        def api(path,params):
+            calls.append((path,dict(params)));imp.calls+=1
+            imp._last_api_outcome="provider_response"
+            if path=="/fixtures":
+                return history[params["team"]] if "team" in params else upcoming
+            # Only optional extension responses are explicit-empty here.
+            # Keep primary/corner requests unchanged between cycles.
+            if path=="/fixtures/players" and params["fixture"] in extras:
+                imp._last_api_outcome="explicit_empty"
+            return []
+        imp.api=api
+        with patch.object(cache,"persist"),patch.dict(os.environ,{"APIF_HISTORY_PLAYER_EXTENSION":"1",
+                     "APIF_HISTORY_MAX_TEAMS":"4","APIF_CAPTURE_COMPACT_PROOF":"0"}):
+            report=imp.run()
+        imp.save.assert_not_called()
+        extended=[params["fixture"] for path,params in calls if path=="/fixtures/players" and params["fixture"] in extras]
+        baseline=[(path,params) for path,params in calls if not(path=="/fixtures/players" and params["fixture"] in extras)]
+        return report,extended,baseline,imp.rest.call_count
+    first,a,baseline,reads=cycle(cache)
+    with patch("builtins.open",side_effect=FileNotFoundError):
+        no_state=EmptyHistoryCache("cache.json","fixture-test-key",clock=lambda:now[0])
+    _,same,baseline_without_cache,reads_without_cache=cycle(no_state)
+    assert same==a and baseline_without_cache==baseline and reads_without_cache==reads
+    cache=_load_cache(_cache_bytes(cache),lambda:now[0],key="fixture-test-key")
+    repeated,b,baseline2,reads2=cycle(cache)
+    assert len(a)==len(b)==19
+    assert [fid//100 for fid in a[:4]]==[1,2,3,4]
+    assert [fid//100 for fid in b[:4]]==[1,2,3,4]
+    assert not set(a)&set(b)
+    assert baseline==baseline2
+    assert first["player_extension_candidate_fixtures"]==repeated["player_extension_candidate_fixtures"]==20
+    assert repeated["player_extension_cached_candidates_excluded"]==19
+    assert repeated["player_extension_teams_with_incomplete_markers"]==4
+    assert first["player_extension_actual_attempts"]==repeated["player_extension_actual_attempts"]==19<=20
+    assert reads2==reads # nomination cache check does not add a DB query
+    # The final two native candidates are still eligible, not marked complete.
+    cache=_load_cache(_cache_bytes(cache),lambda:now[0],key="fixture-test-key")
+    third,c,baseline3,reads3=cycle(cache)
+    assert len(c)==2 and not (set(c)&(set(a)|set(b)))
+    assert reads3<reads
+    cache=_load_cache(_cache_bytes(cache),lambda:now[0],key="fixture-test-key")
+    fourth,d,baseline4,reads4=cycle(cache)
+    assert not d and fourth["player_extension_candidate_fixtures"]==0
+    assert fourth["player_extension_cached_candidates_excluded"]==40
+    assert fourth["player_extension_teams_with_incomplete_markers"]==4
+    assert baseline==baseline3==baseline4
+    # Expiry is not a permanent missing-data marker. Revisit original candidates.
+    now[0]+=EMPTY_HISTORY_TTL
+    expired,e,baseline5,reads5=cycle(cache)
+    assert e==a and baseline5==baseline and reads5==reads
+    assert expired["player_extension_cached_candidates_excluded"]==0
