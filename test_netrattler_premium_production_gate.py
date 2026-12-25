@@ -190,19 +190,25 @@ class ProductionTelegramRoutes(unittest.TestCase):
 
         runner = next(node for node in ast.walk(parse("btts_bot.py"))
                       if isinstance(node, ast.If) and
-                      ast.unparse(node.test) == "len(_builder_prop_pool) >= 3")
+                      ast.unparse(node.test) == "len(_builder_prop_pool) >= 2")
         code = compile(ast.Module(body=[runner], type_ignores=[]), "<production dispatcher>", "exec")
         card = next(node for node in parse("netrattler_builder_cards.py").body
                     if isinstance(node, ast.FunctionDef) and node.name == "send_builder_card")
         card_module = ModuleType("netrattler_builder_cards")
         exec(compile(ast.Module(body=[card], type_ignores=[]), "<card dispatcher>", "exec"),
              card_module.__dict__)
-        def run(builder_chat, combo_chat, *, transport_ok=True):
+        def run(builder_chat, combo_chat, *, transport_ok=True, pool_size=5):
             ns, text_calls = self.production(TELEGRAM_GROUP_BUILDER=builder_chat,
                                              TELEGRAM_GROUP_PLAYER_PROPS=builder_chat,
                                              TELEGRAM_GROUP_COMBOS=combo_chat)
-            calls, receipts = [], []
+            calls, receipts, engine_calls = [], [], []
             def fake_engine(**kwargs):
+                engine_calls.append(kwargs["raw_props"])
+                self.assertEqual(len(kwargs["raw_props"]), pool_size)
+                if pool_size == 2:
+                    self.assertEqual([r["quote_id"] for r in kwargs["raw_props"]], ["quote-0", "quote-1"])
+                    self.assertTrue(all(r["odds_observed"] is True and r["quote_observed"] is True
+                                        and r["fixture_id"] == "123" for r in kwargs["raw_props"]))
                 for style, category in (("LIBRARY CROSS MIX", "cross_mix"),
                                         ("LIBRARY CROSS MATCH", "cross_mix"),
                                         ("NATE ALT-LINE 5L", "builder")):
@@ -234,11 +240,20 @@ class ProductionTelegramRoutes(unittest.TestCase):
                 "netrattler_builder_engine": module("netrattler_builder_engine"),
                 "netrattler_model_builders": module("netrattler_model_builders"),
             }
-            ns.update(_builder_prop_pool=[{}] * 5, TELEGRAM_TOKEN="mock", target_date="2030-01-01",
+            # Receipt-shaped fixtures: no real bookmaker access or delivery.
+            pool = [dict(player=f"Player {i}", team="Home", match="Home vs Away",
+                         category="shots", market="Player shots 1+", line=1, odds=1.6,
+                         fixture_provider="apifootball", fixture_id="123", home_id="10", away_id="20",
+                         player_id=str(100+i), player_team_id="10", quote_id=f"quote-{i}",
+                         source="kambi_ub", quote_observed=True, odds_observed=True, price_estimated=False,
+                         kickoff="2030-01-01T20:00:00Z", quote_observed_at="2030-01-01T15:50:00Z",
+                         hit_rate=80, games=15) for i in range(pool_size)]
+            ns.update(_builder_prop_pool=pool, TELEGRAM_TOKEN="mock", target_date="2030-01-01",
                       _builder_contexts=[], run_builder_engine=fake_engine)
             with patch.dict(sys.modules, mocks), patch.dict(os.environ, {"NETRATTLER_ORIGINAL_ONLY": "1"}):
                 exec(code, ns)
             self.assertEqual(text_calls, [])
+            self.assertEqual(len(engine_calls), int(pool_size >= 2 and bool(builder_chat or combo_chat)))
             self.assertEqual([x["chat"]["id"] for x in receipts],
                              [x[0] for x in calls] if transport_ok else [])
             return calls
@@ -249,8 +264,32 @@ class ProductionTelegramRoutes(unittest.TestCase):
         self.assertEqual(run("-101", "-101"), [("-101", "builder")])
         self.assertEqual(run("", "-201"), [("-201", "cross_mix"), ("-201", "cross_mix")])
         self.assertEqual(run("", ""), [])
+        self.assertEqual(run("-101", "-201", pool_size=2),
+                         [("-201", "cross_mix"), ("-201", "cross_mix"), ("-101", "builder")])
+        self.assertEqual(run("-101", "-201", pool_size=1), [])
+        self.assertEqual(run("-101", "-201", pool_size=0), [])
         self.assertEqual(run("-101", "-201", transport_ok=False),
                          [("-201", "cross_mix"), ("-201", "cross_mix"), ("-101", "builder")])
+
+
+    def test_two_exact_player_quotes_are_existing_builder_family(self):
+        from netrattler_builder_engine import PropLeg, _alternate_real_prop_builders
+        from unittest.mock import patch
+        rows = [PropLeg(f"Player {i}", "Home", "Home vs Away", "Example League",
+            "shots 1+", "shots", 1.0, 1.60, 0.72, "pinnacle", quality=0.8, edge=15,
+            fixture_id="123", home_id="10", away_id="20", player_id=str(100+i),
+            player_team_id="10", quote_id=f"quote-{i}", odds_observed=True,
+            quote_observed_at="2030-01-01T15:50:00Z", kickoff="2030-01-01T20:00:00Z",
+            games=15, hit_rate=80)
+            for i in range(2)]
+        # Existing family accepts a valid two-leg pair; no policy or source change.
+        with patch.dict("os.environ", {}, clear=True):
+            picks = _alternate_real_prop_builders(rows, "2030-01-01")
+            self.assertEqual(_alternate_real_prop_builders(rows[:1], "2030-01-01"), [])
+            self.assertEqual(_alternate_real_prop_builders([], "2030-01-01"), [])
+        self.assertEqual(len(picks), 1)
+        self.assertEqual(picks[0].leg_count, 2)
+        self.assertEqual({leg.quote_id for leg in picks[0].legs}, {"quote-0", "quote-1"})
 
 
 if __name__ == "__main__":
