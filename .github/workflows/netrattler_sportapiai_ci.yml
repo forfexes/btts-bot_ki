@@ -1,0 +1,29 @@
+name: NETRATTLER SportAPI Collector QA
+on:
+  pull_request:
+    paths:
+      - "netrattler_sportapiai.py"
+      - "test_sportapiai.py"
+      - ".github/workflows/netrattler_sportapiai_ci.yml"
+  push:
+    branches: [main]
+    paths:
+      - "netrattler_sportapiai.py"
+      - "test_sportapiai.py"
+      - ".github/workflows/netrattler_sportapiai_ci.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  sportapi-collector-qa:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install --prefer-binary requests pytest
+      - run: python -m py_compile netrattler_sportapiai.py test_sportapiai.py
+      - run: python -m pytest -q test_sportapiai.py
