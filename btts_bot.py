@@ -14269,6 +14269,7 @@ APIFOOTBALL_CALL_COUNTER = 0
 # 🆕 Default 100 Calls/Run (bei 3 Keys × 100 Calls = 300/Tag, also reichen 100/Run für 2-3 Runs)
 APIFOOTBALL_MAX_CALLS_PER_RUN = int(env("APIFOOTBALL_MAX_CALLS", "100"))
 APIFOOTBALL_QUOTA_EXHAUSTED = False
+_AF_RECEIPT_SOURCE_STOPPED = False  # strict receipt callbacks only, per process/run
 _AF_MAX_FREE_SEASON = None  # wird beim ersten Free-Plan-Saisonfehler gesetzt
 # 🆕 Round-Robin Counter für Keys
 APIFOOTBALL_KEY_OFFSET = 0
@@ -14444,10 +14445,13 @@ def _af_request(endpoint, params, timeout=12, *, return_envelope=False, single_a
     Bei Free Plan: 100 Calls/Tag PRO KEY.
     """
     global APIFOOTBALL_CALL_COUNTER, APIFOOTBALL_QUOTA_EXHAUSTED, APIFOOTBALL_KEY_OFFSET, _AF_MAX_FREE_SEASON
+    global _AF_RECEIPT_SOURCE_STOPPED
 
     # Receipt enrichment needs a true transport-attempt budget and the raw
     # successful envelope. Legacy callers retain the existing list behavior.
     single_attempt = single_attempt or return_envelope
+    if single_attempt and _AF_RECEIPT_SOURCE_STOPPED:
+        return None
     if not API_FOOTBALL_KEYS:
         return None
 
@@ -14494,6 +14498,10 @@ def _af_request(endpoint, params, timeout=12, *, return_envelope=False, single_a
             )
             if not single_attempt:
                 APIFOOTBALL_CALL_COUNTER += 1
+            if single_attempt and r.status_code in (401, 402, 403, 429):
+                # Stop further receipt-source callbacks for this run; a
+                # second callback must not route around quota/access denial.
+                _AF_RECEIPT_SOURCE_STOPPED = True
 
             # Rate Limit Header lesen
             remaining = r.headers.get("x-ratelimit-requests-remaining")
@@ -14533,6 +14541,10 @@ def _af_request(endpoint, params, timeout=12, *, return_envelope=False, single_a
             if single_attempt and not isinstance(data, dict):
                 return None
             if data.get("errors"):
+                if single_attempt:
+                    # Provider-declared failure is not an invitation to try
+                    # another profile/key in this receipt run.
+                    _AF_RECEIPT_SOURCE_STOPPED = True
                 _err_text = str(data.get("errors") or "").lower()
                 if "suspended" in _err_text or "account is suspended" in _err_text:
                     APIFOOTBALL_DEAD_KEYS.update(range(n))
