@@ -435,3 +435,53 @@ class RecentShotRepairTests(unittest.TestCase):
         self.assertEqual(quota,[0]); write.assert_called_once()
         self.assertEqual(get.call_args_list[0].kwargs["params"]["and"],f"(match_date.gte.{self.day},match_date.lte.{self.day})")
         self.assertEqual(get.call_args_list[1].kwargs["params"]["and"],f"(match_date.gte.{old},match_date.lte.{old})")
+
+
+    def test_provider_error_text_never_logged_or_retried(self):
+        row=self.stored()
+        responses=self.responses([row])
+        responses[1]=Mock(ok=True,json=lambda:{"errors":{"SECRET_PROVIDER_KEY":"sensitive"}, "response":[]})
+        with patch("builtins.print") as output:
+            count,get,write,quota=self.invoke(responses,Mock())
+        self.assertEqual(count,0)
+        self.assertEqual(get.call_count,2)
+        write.assert_not_called()
+        self.assertNotIn("SECRET_PROVIDER_KEY",str(output.call_args_list))
+        self.assertIn("provider response rejected",str(output.call_args_list))
+
+    def test_daily_unknown_provider_error_is_not_propagated(self):
+        response=Mock(ok=True,json=lambda:{"errors":{"SECRET_PROVIDER_KEY":"secret"},"response":[]})
+        with patch.multiple(a,KEYS=["fake"],SB="https://example.invalid",SK="fake"), \
+             patch.object(a,"db_paused",return_value=False), \
+             patch.object(a.requests,"get",return_value=response) as get:
+            with self.assertRaisesRegex(RuntimeError,"^API-Football fixture-list response rejected$"):
+                a.run()
+            get.assert_called_once()
+
+    def test_patch_quota_denial_no_retry_and_bounded_reason(self):
+        row=self.stored()
+        with patch("builtins.print") as output:
+            count,get,write,quota=self.invoke(self.responses([row]),Mock(status_code=402,json=lambda:{"sensitive":"secret"}))
+        self.assertEqual(count,0)
+        write.assert_called_once()
+        self.assertIn("PATCH HTTP 402",str(output.call_args_list))
+        self.assertNotIn("secret",str(output.call_args_list))
+
+
+class QuotaWrapperPolicyTests(unittest.TestCase):
+    def test_actual_quota_wrapper_off_and_zero_retries_each_send_once(self):
+        # Exercise real wrapper implementation with transport mocked below Session.send.
+        import netrattler_quota_retry as q
+        for enabled in ("0","1"):
+            for method in ("GET","PATCH"):
+                with self.subTest(enabled=enabled,method=method), \
+                     patch.dict(q.os.environ,{"NETRATTLER_QUOTA_RETRY":enabled,"NETRATTLER_QUOTA_RETRIES":"0"}), \
+                     patch.object(q,"_INSTALLED",False), patch.object(q,"_FAILED_ROUNDS",0), \
+                     patch.object(q.time,"sleep") as sleep, \
+                     patch.object(a.requests.sessions.Session,"send",return_value=Mock(status_code=402)) as transport:
+                    self.assertEqual(q.install(),enabled=="1")
+                    request=Mock(method=method,url="https://example.invalid/rest/v1/apif_player_match")
+                    response=a.requests.sessions.Session().send(request)
+                    self.assertEqual(response.status_code,402)
+                    transport.assert_called_once()
+                    sleep.assert_not_called()
