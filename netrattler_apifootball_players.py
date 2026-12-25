@@ -343,10 +343,14 @@ def report_suspended():
         print(f"diag not saved: {type(exc).__name__}")
 
 
-def fetch_players(H, fixture_id, wait=65):
+def fetch_players(H, fixture_id, wait=65, budget=None):
     """Spielerdaten holen; bei rateLimit (Minutenkontingent) einmal warten und wiederholen."""
     import time
     for attempt in (0, 1):
+        if budget is not None:
+            if budget[0] <= 0:
+                raise RuntimeError("API-Football configured request budget exhausted")
+            budget[0] -= 1
         r = requests.get(B + "/fixtures/players", headers=H, params={"fixture": fixture_id}, timeout=30)
         try:
             rows = checked_response(r)
@@ -360,7 +364,7 @@ def fetch_players(H, fixture_id, wait=65):
                 return []
             return rows
         except RuntimeError as e:
-            if attempt == 0 and is_rate_limited(e):
+            if attempt == 0 and is_rate_limited(e) and (budget is None or budget[0] > 0):
                 time.sleep(wait)
                 continue
             raise
@@ -398,6 +402,142 @@ def db_paused():
         print("::warning::CAPACITY_PAUSED: capacity RPC unavailable or malformed")
         return True
 
+# Repair only recent stored observations, never create rows or infer shots from SOT.
+SHOT_REPAIR_FIXTURES = 5
+SHOT_REPAIR_ROWS = 50
+SHOT_REPAIR_SCAN = 150
+SHOT_REPAIR_SECONDS = 90
+SHOT_REPAIR_FIELDS = "fixture_id,player_id,league_id,match_date,team,minutes,shots_on,shots"
+
+
+def _repair_timeout(deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise RuntimeError("shots repair time cap reached")
+    return min(20, remaining)
+
+
+def _shot_identity(row):
+    """Exact native key and corroborating stored game/team/participation."""
+    if not isinstance(row, dict) or not all(_native_id(row.get(k)) for k in ("fixture_id", "player_id", "league_id", "minutes")):
+        return None
+    day, team, sot = row.get("match_date"), row.get("team"), row.get("shots_on")
+    if not isinstance(day, str) or not isinstance(team, str) or not team.strip() or type(sot) is not int or sot < 0:
+        return None
+    try:
+        if dt.date.fromisoformat(day).isoformat() != day:
+            return None
+    except ValueError:
+        return None
+    return (row["fixture_id"], row["player_id"], row["league_id"], day, team, row["minutes"], sot)
+
+
+def _repair_provider(H, path, params, budget, deadline):
+    if budget[0] <= 0:
+        raise RuntimeError("API-Football configured request budget exhausted")
+    timeout = _repair_timeout(deadline)
+    budget[0] -= 1
+    r = requests.get(B + path, headers=H, params=params, timeout=timeout)
+    rows = checked_response(r)
+    body = r.json()
+    echoed = body.get("parameters")
+    # Unlike ordinary ingest, historical correction requires the exact query
+    # ID echoed by the provider. Reject truncated/malformed replies.
+    key = "id" if path == "/fixtures" else "fixture"
+    result_count = body.get("results")
+    paging = body.get("paging")
+    if (not isinstance(echoed, dict) or isinstance(echoed.get(key), bool)
+            or str(echoed.get(key)) != str(params[key])
+            or type(result_count) is not int or result_count != len(rows)
+            or not isinstance(paging, dict) or type(paging.get("current")) is not int
+            or type(paging.get("total")) is not int or paging["current"] != 1 or paging["total"] != 1):
+        return []
+    return rows
+
+
+def repair_recent_shots(H, today, budget):
+    """At most 5 exact fixtures / 50 NULL-only PATCHes using spare daily quota."""
+    if budget[0] < 2:
+        return 0
+    deadline = time.monotonic() + SHOT_REPAIR_SECONDS
+    # Bounded recent window; no complete-history scan. A missing value remains
+    # unknown if the source does not explicitly supply it on this cycle.
+    lower = (today - dt.timedelta(days=14)).isoformat()
+    upper = (today - dt.timedelta(days=1)).isoformat()
+    url = f"{SB}/rest/v1/apif_player_match"
+    fixed = 0
+    attempted = 0
+    try:
+        response = requests.get(url, headers=_sb(), timeout=_repair_timeout(deadline), params={
+            "select": SHOT_REPAIR_FIELDS, "shots": "is.null", "minutes": "gt.0", "shots_on": "gte.0",
+            "and": f"(match_date.gte.{lower},match_date.lte.{upper})",
+            "order": "match_date.asc,fixture_id.asc,player_id.asc", "limit": SHOT_REPAIR_SCAN,
+        })
+        if response.status_code != 200 and response.status_code != 206:
+            raise RuntimeError(f"shots candidate HTTP {response.status_code}")
+        rows = response.json()
+        if not isinstance(rows, list) or len(rows) > SHOT_REPAIR_SCAN:
+            raise RuntimeError("invalid shots repair candidate page")
+        groups, seen = {}, set()
+        for row in rows:
+            identity = _shot_identity(row)
+            if identity is None or "shots" not in row or row["shots"] is not None or not lower <= identity[3] <= upper:
+                raise RuntimeError("invalid shots repair candidate identity")
+            if identity[:2] in seen:
+                raise RuntimeError("duplicate shots repair candidate identity")
+            seen.add(identity[:2])
+            groups.setdefault(identity[0], []).append(row)
+        for fid, candidates in list(groups.items())[:SHOT_REPAIR_FIXTURES]:
+            if budget[0] < 2 or attempted >= SHOT_REPAIR_ROWS:
+                break
+            anchor = _shot_identity(candidates[0])
+            if any(_shot_identity(row)[2:4] != anchor[2:4] for row in candidates):
+                continue
+            fixtures = _repair_provider(H, "/fixtures", {"id": fid, "timezone": "UTC"}, budget, deadline)
+            if len(fixtures) != 1:
+                continue
+            fx = fixtures[0]
+            identity = _daily_identity(fx, anchor[3])
+            if identity is None or identity[:2] != (fid, anchor[2]):
+                continue
+            blocks = _repair_provider(H, "/fixtures/players", {"fixture": fid}, budget, deadline)
+            verified = verified_daily_player_rows(blocks, fx, anchor[3])
+            by_player = {r["player_id"]: r for r in verified}
+            for row in candidates:
+                if attempted >= SHOT_REPAIR_ROWS:
+                    break
+                key = _shot_identity(row)
+                provider = by_player.get(row["player_id"])
+                if (_shot_identity(provider) != key or provider is None
+                        or type(provider.get("shots")) is not int or provider["shots"] < key[6]):
+                    continue
+                value = provider["shots"]
+                # Atomic predicate preserves any intervening measured value
+                # and rejects changed identity; only the one missing cell is written.
+                filters = {k: f"eq.{row[k]}" for k in
+                           ("fixture_id", "player_id", "league_id", "match_date", "team", "minutes", "shots_on")}
+                filters.update({"shots": "is.null", "select": SHOT_REPAIR_FIELDS})
+                attempted += 1
+                result = requests.patch(url, headers=_sb({"Prefer": "return=representation"}),
+                                        params=filters, json={"shots": value}, timeout=_repair_timeout(deadline))
+                if result.status_code != 200:
+                    raise RuntimeError(f"shots repair PATCH HTTP {result.status_code}")
+                actual = result.json()
+                if actual == []:
+                    continue  # concurrent correction or changed predicate: never retry
+                if (not isinstance(actual, list) or len(actual) != 1
+                        or _shot_identity(actual[0]) != key
+                        or type(actual[0].get("shots")) is not int or actual[0]["shots"] != value):
+                    raise RuntimeError("shots repair PATCH readback ambiguous; no retry")
+                fixed += 1
+    except (RuntimeError, ValueError, TypeError, KeyError, IndexError, requests.RequestException) as e:
+        # Do not leak URLs, response bodies, or credentials; do not retry.
+        reason = str(e) if isinstance(e, RuntimeError) else type(e).__name__
+        print(f"::warning::shots repair stopped after {fixed} confirmed updates ({reason}); no retry")
+    print(f"recent shots repair: {fixed} NULL-only updates confirmed by returned rows, {attempted} PATCH attempts; unobserved values remain unknown")
+    return fixed
+
+
 def run():
     if not (KEYS and SB and SK):
         raise RuntimeError("API-Football player import configuration missing")
@@ -405,7 +545,11 @@ def run():
         print("PAUSED: DB capacity/permission guard, player import skipped (no provider calls)")
         return 0
     H = {"x-apisports-key": KEYS[0]}
-    d = (dt.datetime.now(dt.timezone.utc).date() - dt.timedelta(days=1)).isoformat()
+    if MAX_REQ <= 0:
+        return 0
+    budget = [MAX_REQ - 1]  # fixture list request
+    today = dt.datetime.now(dt.timezone.utc).date()
+    d = (today - dt.timedelta(days=1)).isoformat()
     try:
         resp = checked_response(requests.get(B + "/fixtures", headers=H, params={"date": d, "timezone": "UTC"}, timeout=30))
     except RuntimeError as e:
@@ -421,18 +565,24 @@ def run():
     known = fetch_known_fixture_ids(ids)
     saved = 0
     partial = 0
-    selected = pick_fixtures(candidates, known, MAX_REQ - 1)
+    selected = pick_fixtures(candidates, known, budget[0])
+    provider_stopped = False
     print(f"daily eligible fixtures={len(candidates)} selected={len(selected)} existing_markers={len(known)}; existing fixture IDs are skipped, historical completeness unverified")
     for fx in selected:
+        if budget[0] <= 0:
+            provider_stopped = True
+            break
         try:
-            rows = verified_daily_player_rows(fetch_players(H, fx["fixture"]["id"]), fx, d)
+            rows = verified_daily_player_rows(fetch_players(H, fx["fixture"]["id"], budget=budget), fx, d)
         except RuntimeError as e:
             if is_rate_limited(e):
                 # Minutenlimit trotz Wartezeit: bereits gespeicherte Spiele bleiben, Rest folgt im naechsten Lauf.
                 print(f"rate limit, stop early with rows={saved}: {e}")
+                provider_stopped = True
                 break
             if is_quota_exhausted(e):
                 print(f"QUOTA: API-Football-Tageskontingent erschoepft, stop early with rows={saved}")
+                provider_stopped = True
                 break
             raise
         if not rows:
@@ -443,6 +593,8 @@ def run():
                                 _sb({"Prefer": "resolution=ignore-duplicates,return=minimal"}))
             p.raise_for_status()
             saved += len(rows)
+    if not provider_stopped and os.getenv("APIF_REPAIR_RECENT_SHOTS") == "1":
+        repair_recent_shots(H, today, budget)
     print("rows", saved, "submitted and acknowledged (not independently counted inserts); partial_or_invalid_fixtures", partial)
     return saved
 
