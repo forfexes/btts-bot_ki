@@ -2289,6 +2289,39 @@ def persist_builder_pick(
         return None
 
 
+def _log_complete_receipt_funnel(raw_props, normalized, logger):
+    """Count only structural receipts; never infer eligibility or emit raw identifiers."""
+    from collections import Counter
+    # An exact normalized row may represent several duplicate source rows.
+    retained = {json.dumps(asdict(leg), sort_keys=True, ensure_ascii=True)
+                for leg in normalized}
+    counts = Counter()
+    previous_reject = _LAST_REJECT[0]
+    try:
+        for row in raw_props:
+            if not isinstance(row, dict) or not builder_pool_quote_counts([row])["receipt_fields_present"]:
+                continue
+            counts["input_rows"] += 1
+            _LAST_REJECT[0] = ""
+            leg = normalize_prop(row)
+            if leg is None:
+                gate = _LAST_REJECT[0]
+                # Do not allow arbitrary reason strings into the aggregate.
+                allowed = {"r1", "r2", "r3", "r4", "r5", "r6", "g_sanitize",
+                           "g_implied", "g_no_history", "g_min_edge", "g_max_edge",
+                           "g_model_ratio", "g_unmodelled"}
+                counts["normalize_" + (gate if gate in allowed else "other")] += 1
+            elif json.dumps(asdict(leg), sort_keys=True, ensure_ascii=True) in retained:
+                counts["normalized_identity_present"] += 1
+            else:
+                counts["normalized_identity_absent"] += 1
+    finally:
+        _LAST_REJECT[0] = previous_reject
+    counts.setdefault("input_rows", 0)
+    logger("MASTER BUILDER structural receipt funnel: "
+           + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
+
+
 def run_builder_engine(
     raw_props: Sequence[Dict[str, Any]],
     send_message: Callable[[str], Any],
@@ -2302,6 +2335,8 @@ def run_builder_engine(
     leg_filter: Optional[Callable[[Any], bool]] = None,
 ) -> Tuple[int, List[BuilderPick]]:
     normalized = deduplicate_props(raw_props)
+    if logger:
+        _log_complete_receipt_funnel(raw_props, normalized, logger)
     if logger and raw_props and len(normalized) < len(raw_props) * 0.5:
         # Report schema/provenance issues without dumping player names or full quote payloads.
         from collections import Counter
