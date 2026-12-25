@@ -31,6 +31,7 @@ import requests
 UTC_NOW = lambda: datetime.now(timezone.utc).isoformat()
 UA = "NETRATTLER-SelfLearning/36D (+https://github.com/forfexes/btts-bot_ki)"
 POLICY_FILE = Path(os.getenv("NETRATTLER_POLICY_FILE", "netrattler_active_policy.json"))
+ML_TIPS_SHADOW_FILE = Path("netrattler_ml_tips_shadow.json")
 SUPABASE_URL = (os.getenv("SUPABASE_URL") or "").rstrip("/")
 SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_KEY") or ""
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN") or ""
@@ -989,11 +990,77 @@ def changed_learning_events(db: SupabaseRest, events: Sequence[Dict[str, Any]]) 
     return changed
 
 
+def ml_tips_terminal_shadow(rows: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+    """Count stored terminal labels, not independently verified fixtures.
+
+    ml_tips has its own source-table PK and no status column. Never synthesize
+    learning event IDs from these rows or mix them into weights/promotion.
+    """
+    report = {
+        "source_table": "ml_tips", "evidence_scope": "stored_labels_only",
+        "shadow_only": True, "weights_eligible": False, "promotion_eligible": False,
+        "independent_fixture_count": None, "rows": len(rows),
+        "stored_terminal": 0, "won": 0, "lost": 0, "unverified_result": 0,
+        "pending": 0, "invalid_terminal": 0, "duplicate_source_id": 0,
+        "by_market": {}, "score_consistency": {"checked": 0, "disagreement": 0},
+    }
+    ids = {}
+    for row in rows:
+        if isinstance(row, Mapping) and row.get("id") is not None:
+            key = str(row["id"])
+            ids[key] = ids.get(key, 0) + 1
+    for row in rows:
+        if not isinstance(row, Mapping):
+            report["invalid_terminal"] += 1
+            continue
+        result = row.get("result")
+        if row.get("settled") is not True:
+            report["pending" if result in (None, "") else "unverified_result"] += 1
+            continue
+        try:
+            when = datetime.fromisoformat(str(row.get("settled_at") or "").replace("Z", "+00:00"))
+            valid_time = when.tzinfo is not None
+        except ValueError:
+            valid_time = False
+        if (result not in ("won", "lost") or not valid_time
+                or not isinstance(row.get("actual_score"), str) or not row["actual_score"].strip()
+                or row.get("id") is None or not str(row.get("match_id") or "").strip()):
+            report["invalid_terminal"] += 1
+            continue
+        # A repeated source PK must not overweight this diagnostic. Do not
+        # merge same numeric IDs across tables or different match IDs.
+        if ids.get(str(row["id"])) != 1:
+            report["duplicate_source_id"] += 1
+            continue
+        report["stored_terminal"] += 1
+        report[result] += 1
+        market = str(row.get("market") or "unknown")
+        bucket = report["by_market"].setdefault(market, {"won": 0, "lost": 0})
+        bucket[result] += 1
+        # This is internal score/label consistency, not independent truth.
+        score = re.fullmatch(r"([0-9]+)\s*[-:]\s*([0-9]+)", row["actual_score"].strip())
+        if score and market in ("btts", "over25") and row.get("tip") == "YES":
+            home, away = map(int, score.groups())
+            expected = (home > 0 and away > 0) if market == "btts" else (home + away > 2)
+            report["score_consistency"]["checked"] += 1
+            report["score_consistency"]["disagreement"] += int(expected != (result == "won"))
+    return report
+
+
 def run_learning_cycle(db: Optional[SupabaseRest] = None) -> Dict[str, Any]:
     db = db or SupabaseRest()
     tips: List[Dict[str, Any]] = []
     for table in ("tips", "ml_tips", "prop_picks", "netrattler_builder_picks"):
         rows = db.get(table, limit_total=100000)
+        if table == "ml_tips":
+            shadow = ml_tips_terminal_shadow(rows)
+            try:
+                ML_TIPS_SHADOW_FILE.write_text(json.dumps(shadow, ensure_ascii=False, indent=2), encoding="utf-8")
+                log(f"ml_tips shadow: {shadow['stored_terminal']} stored terminal labels; "
+                    f"{shadow['unverified_result']} unverified results excluded; no model input")
+            except OSError as exc:
+                log(f"ml_tips shadow artifact unavailable: {type(exc).__name__}", "WARN")
+            continue  # never add source-scoped ML shadow rows to active learning events
         tips.extend(rows)
     settlements = db.get("netrattler_settlements", order="settlement_id", limit_total=100000, page_size=250)
     tips.extend(settlement_as_tip(row) for row in settlements)

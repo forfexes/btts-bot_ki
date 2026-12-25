@@ -42,6 +42,9 @@ jobs:
             netrattler_builder_learning_v36.py \
             netrattler_source_router_v36.py
 
+      - name: Verify ml_tips shadow isolation offline
+        run: python -m unittest -v test_netrattler_ml_tips_shadow
+
       - name: Verify complete Supabase learning schema
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -87,6 +90,7 @@ jobs:
             netrattler_active_policy.json
             netrattler_autolearn_registry.json
             netrattler_autolearn_report.json
+            netrattler_ml_tips_shadow.json
             netrattler_builder_correlations.json
           if-no-files-found: ignore
 

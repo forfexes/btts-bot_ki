@@ -520,6 +520,7 @@ jobs:
             netrattler_odds_snapshot.json
             netrattler_autolearn_registry.json
             netrattler_autolearn_report.json
+            netrattler_ml_tips_shadow.json
             netrattler_builder_correlations.json
           if-no-files-found: ignore
 
