@@ -201,7 +201,7 @@ jobs:
       - name: Verify ordinary Combo photos and original-message settlement offline
         run: python -m pytest -q test_netrattler_combo_four_card.py test_netrattler_combo_scalable_card.py test_netrattler_combo_original_crown.py
       - name: Verify SportsGameOdds quote parsing offline
-        run: python -m pytest -q test_sgo_props.py
+        run: python -m pytest -q test_sgo_props.py test_netrattler_odds_api_soccer_props.py test_odds_api_budget.py test_netrattler_1x_verified_props.py test_x1_snapshot_collector.py test_netrattler_observed_player_stat.py
       - name: Audit actual premium production route (no unconditional failure)
         run: |
           python - <<'PY'

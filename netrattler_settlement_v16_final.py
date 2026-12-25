@@ -1724,9 +1724,9 @@ def _player_stat_category_name(value: Any) -> str:
         "shots":"shots", "total_shots":"shots", "shot_attempts":"shots",
         "fouls_committed":"fouls", "fouls":"fouls", "fouls_made":"fouls",
         "fouls_won":"fouls_won", "fouls_drawn":"fouls_won", "fouled":"fouls_won",
-        "tackles":"tackles", "tackles_won":"tackles", "total_tackles":"tackles",
+        "tackles":"tackles", "total_tackles":"tackles",
         "saves":"saves", "goalkeeper_saves":"saves",
-        "yellow_cards":"yellow_cards", "cards":"yellow_cards", "bookings":"yellow_cards",
+        "yellow_cards":"yellow_cards", "yc":"yellow_cards",
         "goals":"goals", "goal":"goals", "assists":"assists", "assist":"assists",
         "corners":"corners", "corner_kicks":"corners",
     }
@@ -1768,16 +1768,16 @@ def _aggregate_player_rows(rows: Sequence[Dict[str, Any]], wanted_norms: Optiona
                 agg[k] = v
         stat_name = anyv(data, ["stat_name", "stat", "metric", "stat_type"], "")
         stat_value = anyv(data, ["stat_value", "value", "statValue"], None)
-        if stat_name and stat_value not in (None, ""):
+        if stat_name and (val := _observed_count(stat_value)) is not None:
             cat = _player_stat_category_name(stat_name)
-            val = as_float(stat_value, 0.0)
             map_col = {
                 "sot":"shots_on_target", "shots":"shots", "fouls":"fouls_committed",
                 "fouls_won":"fouls_won", "tackles":"tackles", "saves":"saves",
                 "yellow_cards":"yellow_cards", "goals":"goals", "assists":"assists", "corners":"corners"
             }.get(cat, cat)
             if map_col:
-                agg[map_col] = max(as_float(agg.get(map_col), 0.0), val)
+                prior = _observed_count(agg.get(map_col))
+                agg[map_col] = max(prior, val) if prior is not None else val
     return list(grouped.values())
 
 
@@ -2285,30 +2285,8 @@ def player_name(row: Dict[str, Any]) -> str:
 
 
 
-def player_stats_values(row: Dict[str, Any]) -> Dict[str, float]:
-    data = unpack(row)
-    values = {
-        "shots": as_float(anyv(data, ["shots", "total_shots", "shot_total", "shot_attempts"], 0)),
-        "sot": as_float(anyv(data, ["sot", "shots_on_target", "shot_on_target", "on_target"], 0)),
-        "fouls": as_float(anyv(data, ["fouls_committed", "fouls", "fouls_made", "fc"], 0)),
-        "fouls_won": as_float(anyv(data, ["fouls_won", "fouls_drawn", "fouled", "fd"], 0)),
-        "tackles": as_float(anyv(data, ["tackles", "tackles_won", "total_tackles", "tackles_committed"], 0)),
-        "tackles_committed": as_float(anyv(data, ["tackles_committed", "tackles", "tackles_won", "total_tackles"], 0)),
-        "tackles_received": as_float(anyv(data, ["tackles_received", "times_tackled", "tackled"], 0)),
-        "yellow_cards": as_float(anyv(data, ["yellow_cards", "cards", "yc", "bookings"], 0)),
-        "goals": as_float(anyv(data, ["goals", "goal", "goals_scored"], 0)),
-        "assists": as_float(anyv(data, ["assists", "assist"], 0)),
-        "corners": as_float(anyv(data, ["corners", "corner_kicks"], 0)),
-        "saves": as_float(anyv(data, ["saves", "goalkeeper_saves", "keeper_saves"], 0)),
-    }
-    stat_name = anyv(data, ["stat_name", "stat", "metric", "stat_type"], "")
-    stat_value = anyv(data, ["stat_value", "value", "statValue"], None)
-    if stat_name and stat_value not in (None, ""):
-        cat = _player_stat_category_name(stat_name)
-        target = {"shots":"shots", "sot":"sot", "fouls":"fouls", "fouls_won":"fouls_won", "tackles":"tackles", "saves":"saves", "yellow_cards":"yellow_cards", "goals":"goals", "assists":"assists", "corners":"corners"}.get(cat)
-        if target:
-            values[target] = max(values.get(target, 0.0), as_float(stat_value, 0.0))
-    return values
+def player_stats_values(row: Dict[str, Any]) -> Dict[str, Optional[float]]:
+    return {key: _observed_player_value(row, key) for key in _OBSERVED_STAT_COLUMNS}
 
 
 def find_player_stat(leg: Dict[str, Any], stats: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -2392,8 +2370,8 @@ def category_of(row: Dict[str, Any]) -> str:
     data = unpack(row)
     explicit = str(data.get("category") or "").lower().strip()
     aliases = {
-        "shots_on_target": "sot", "shot_on_target": "sot", "cards": "yellow_cards",
-        "booked": "yellow_cards", "fouls_committed": "fouls", "fouls_drawn": "fouls_won",
+        "shots_on_target": "sot", "shot_on_target": "sot", "cards": "ambiguous_booking",
+        "booked": "ambiguous_booking", "fouls_committed": "fouls", "fouls_drawn": "fouls_won",
         "tackles": "tackles_committed", "tackles_made": "tackles_committed",
         "tackled": "tackles_received", "goalscorer": "score", "corners": "corners",
         "saves": "saves", "goalkeeper_saves": "saves", "keeper_saves": "saves",
@@ -2402,6 +2380,16 @@ def category_of(row: Dict[str, Any]) -> str:
         "shots_on_target_total": "match_sot", "sot_total": "match_sot",
     }
     explicit = aliases.get(explicit, explicit)
+    # The normalized category alone is not the bookmaker's card contract.
+    # A generic booking can include red cards; only explicit yellow wording
+    # from the selection/market itself establishes a yellow-only count.
+    native_market = " ".join(str(data.get(key) or "") for key in
+                             ("selection", "pick", "bet", "tip", "market", "type", "bet_type")).lower()
+    native_market = native_market.replace("_", " ").replace("-", " ")
+    generic_booking = bool(re.search(r"\b(?:booked|carded)\b|\breceive[ _-]+(?:a[ _-]+)?card\b", native_market))
+    yellow_wording = bool(re.search(r"\byellow[ _-]+cards?\b", native_market))
+    if explicit == "yellow_cards" and generic_booking and not yellow_wording:
+        return "ambiguous_booking"
     if explicit:
         return explicit
     low = market_text(row).lower()
@@ -2425,8 +2413,10 @@ def category_of(row: Dict[str, Any]) -> str:
         return "tackles_committed"
     if "save" in low:
         return "saves"
-    if "booked" in low or "carded" in low or "yellow card" in low:
+    if "yellow card" in low:
         return "yellow_cards"
+    if generic_booking:
+        return "ambiguous_booking"
     if "corner" in low or "ecken" in low:
         return "corners"
     return ""
@@ -2622,10 +2612,10 @@ _OBSERVED_STAT_COLUMNS = {
     "sot": ("sot", "shots_on_target", "shot_on_target", "on_target"),
     "fouls": ("fouls_committed", "fouls", "fouls_made", "fc"),
     "fouls_won": ("fouls_won", "fouls_drawn", "fouled", "fd"),
-    "tackles": ("tackles", "tackles_won", "total_tackles", "tackles_committed"),
-    "tackles_committed": ("tackles_committed", "tackles", "tackles_won", "total_tackles"),
+    "tackles": ("total_tackles", "tackles"),
+    "tackles_committed": ("tackles_committed", "total_tackles", "tackles"),
     "tackles_received": ("tackles_received", "times_tackled", "tackled"),
-    "yellow_cards": ("yellow_cards", "cards", "yc", "bookings"),
+    "yellow_cards": ("yellow_cards", "yc"),
     "goals": ("goals", "goal", "goals_scored"),
     "assists": ("assists", "assist"),
     "corners": ("corners", "corner_kicks"),
@@ -2633,18 +2623,33 @@ _OBSERVED_STAT_COLUMNS = {
 }
 
 
-def _has_observed_player_stat(row: Dict[str, Any], category: str) -> bool:
-    """Missing stats are unknown, not 0; reported numerical zero is valid."""
+def _observed_count(value: Any) -> Optional[float]:
+    """A measured count must be finite, nonnegative and integral."""
+    if isinstance(value, bool):
+        return None
+    try:
+        count = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return count if math.isfinite(count) and count >= 0 and count.is_integer() else None
+
+
+def _observed_player_value(row: Dict[str, Any], category: str) -> Optional[float]:
     key = {"score": "goals", "assist": "assists"}.get(category, category)
     data = unpack(row)
-    columns = _OBSERVED_STAT_COLUMNS.get(key, ())
-    if any(data.get(col) not in (None, "") for col in columns):
-        return True
-    name = str(anyv(data, ["stat_name", "stat", "metric", "stat_type"], ""))
-    value = anyv(data, ["stat_value", "value", "statValue"], None)
-    recognized = _player_stat_category_name(name) if name else ""
-    aliases = {"tackles_committed": "tackles"}
-    return value not in (None, "") and recognized == aliases.get(key, key)
+    for col in _OBSERVED_STAT_COLUMNS.get(key, ()):
+        count = _observed_count(data.get(col))
+        if count is not None:
+            return count
+    name = anyv(data, ["stat_name", "stat", "metric", "stat_type"], "")
+    recognized = _player_stat_category_name(name)
+    if recognized == key or (key == "tackles_committed" and recognized == "tackles"):
+        return _observed_count(anyv(data, ["stat_value", "value", "statValue"], None))
+    return None
+
+
+def _has_observed_player_stat(row: Dict[str, Any], category: str) -> bool:
+    return _observed_player_value(row, category) is not None
 
 
 _TEAM_ROW_COUNTS: Dict[str, Dict[str, set]] = {}  # Tag -> Team -> Spielernamen aller geladenen Rohzeilen
@@ -2717,6 +2722,8 @@ def settle_player_market(leg: Dict[str, Any], stats: Sequence[Dict[str, Any]], r
             return "pending", "Match-Resultat fehlt"
         return settle_score_market(leg, result)
 
+    if category == "ambiguous_booking":
+        return "pending", "Player-Kartenmarkt nicht eindeutig definiert"
     row = find_player_stat(leg, stats)
     if row is not None and category not in {"score_assist"} and not _has_observed_player_stat(row, category):
         # Mehrere Quellen fuer dieselbe Person/dasselbe Spiel: Zeile mit beobachtetem Wert bevorzugen.
@@ -2739,9 +2746,9 @@ def settle_player_market(leg: Dict[str, Any], stats: Sequence[Dict[str, Any]], r
         values = player_stats_values(row)
         if not (has_goals or has_assists):
             return "pending", "Player-Stats für Tor/Assist fehlen"
-        if values["goals"] + values["assists"] < max(1.0, line) and not (has_goals and has_assists):
+        if (values["goals"] or 0) + (values["assists"] or 0) < max(1.0, line) and not (has_goals and has_assists):
             return "pending", "Tor/Assist-Statistik unvollständig"
-        value = values["goals"] + values["assists"]
+        value = (values["goals"] or 0) + (values["assists"] or 0)
         line = max(1.0, line)
     elif not _has_observed_player_stat(row, category):
         return "pending", f"Player-Stat {category or text} nicht verfügbar"

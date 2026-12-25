@@ -519,25 +519,106 @@ _NON_PLAYER_NAME = re.compile(r"amount of goals|total goals|either team|both tea
 
 
 def deduplicate_props(rows: Iterable[Dict[str, Any]]) -> List[PropLeg]:
-    best: Dict[Tuple[str, str, str, float], PropLeg] = {}
+    # Legacy history uses a name/category key rather than an athlete ID. Keep
+    # the existing conservative collapse for rows lacking fixture evidence.
+    # Only split exact source-backed fixtures of the *same* athlete; different
+    # player IDs under a shared name are unsafe for the name-keyed history.
+    from datetime import datetime, timezone
+
+    def receipt_identity(leg, row):
+        if not (leg.odds_observed is True and all(
+                (leg.fixture_id, leg.home_id, leg.away_id, leg.player_id,
+                 leg.quote_id, leg.quote_observed_at, leg.kickoff))
+                and leg.home_id != leg.away_id):
+            return None
+        try:
+            kickoff = datetime.fromisoformat(leg.kickoff.replace("Z", "+00:00"))
+            observed = datetime.fromisoformat(leg.quote_observed_at.replace("Z", "+00:00"))
+            if not kickoff.tzinfo or not observed.tzinfo or observed >= kickoff:
+                return None
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return (str(row.get("fixture_provider") or "").strip().casefold(),
+                leg.fixture_id, leg.home_id, leg.away_id,
+                kickoff.astimezone(timezone.utc).isoformat())
+
+    def exact_label(value):
+        return " ".join(unicodedata.normalize("NFC", str(value or "")).casefold().split())
+
+    def rank(item):
+        has_receipt = (item.odds_observed is True and all(
+            (item.fixture_id, item.home_id, item.away_id, item.player_id,
+             item.quote_id, item.quote_observed_at, item.kickoff)))
+        # Last component breaks genuine ties independently of source order.
+        # Always choose one complete original leg; never merge fields.
+        return (has_receipt, item.quality, not item.estimated, item.odds,
+                json.dumps(asdict(item), sort_keys=True, ensure_ascii=True))
+
+    def unambiguous(entries):
+        contracts = {contract for _, contract, _ in entries}
+        if len(contracts) > 1 and any(contracts):
+            return False
+        # The engine has only one yellow-card category. Do not arbitrate
+        # differently worded card contracts (e.g. booking vs yellow vs red/
+        # points) on price; there is no distinct settlement representation.
+        if entries[0][0].category == "yellow_cards":
+            if len({exact_label(leg.market) for leg, _, _ in entries}) != 1:
+                return False
+        return True
+
+    player_buckets = {}
+    team_best = {}
+    name_ids = {}
     for row in rows:
+        if not isinstance(row, dict):
+            continue
         leg = normalize_prop(row)
         if not leg:
             continue
-        if leg.category in PLAYER_CATEGORIES and _NON_PLAYER_NAME.search(str(leg.player).lower()):
+        if leg.category not in PLAYER_CATEGORIES:
+            key = leg.key()
+            old = team_best.get(key)
+            if old is None or rank(leg) > rank(old):
+                team_best[key] = leg
             continue
-        # Same player/market/line under two spellings of the match (e.g. "Gimnasia La Plata" vs
-        # "Gimnasia y Esgrima de La Plata") is one leg, not two.
-        dkey = ("P", norm(leg.player), leg.category, leg.line) if leg.category in PLAYER_CATEGORIES else leg.key()
-        old = best.get(dkey)
-        def rank(item):
-            has_receipt = (item.odds_observed is True and all(
-                (item.fixture_id, item.home_id, item.away_id, item.player_id,
-                 item.quote_id, item.quote_observed_at, item.kickoff)))
-            return (has_receipt, item.quality, not item.estimated, item.odds)
-        if old is None or rank(leg) > rank(old):
-            best[dkey] = leg
-    legs = sorted(best.values(), key=lambda x: (x.quality, x.probability), reverse=True)
+        if _NON_PLAYER_NAME.search(str(leg.player).lower()):
+            continue
+        name = norm(leg.player)
+        identity = receipt_identity(leg, row)
+        if identity is not None:
+            name_ids.setdefault(name, set()).add((identity[0], leg.player_id))
+        player_buckets.setdefault((name, leg.category, leg.line), []).append(
+            (leg, exact_label(row.get("provider_contract")), identity))
+
+    best = list(team_best.values())
+    for (name, _, _), entries in player_buckets.items():
+        if len(name_ids.get(name, ())) > 1:
+            continue  # ambiguous athlete history, even across different categories
+        backed = [entry for entry in entries if entry[2] is not None]
+        if not backed:
+            if unambiguous(entries):
+                best.append(max((entry[0] for entry in entries), key=rank))
+            continue
+        # Conflicting official fixture metadata is not multiple fixtures.
+        fixtures_by_id = {}
+        ids_by_fixture = {}
+        by_fixture = {}
+        for entry in backed:
+            fixture = entry[2]
+            fixtures_by_id.setdefault(fixture[:2], set()).add(fixture[2:])
+            ids_by_fixture.setdefault((fixture[0], *fixture[2:]), set()).add(fixture[1])
+            by_fixture.setdefault(fixture, []).append(entry)
+        # Without a declared identity namespace, even equally spelled IDs
+        # across fixtures do not prove the same athlete. Keep one-fixture
+        # legacy receipt selection only.
+        if len(by_fixture) > 1 and any(not fixture[0] for fixture in by_fixture):
+            continue
+        for fixture, exact_entries in by_fixture.items():
+            if len(fixtures_by_id[fixture[:2]]) != 1 or len(ids_by_fixture[(fixture[0], *fixture[2:])]) != 1:
+                continue
+            if unambiguous(exact_entries):
+                best.append(max((entry[0] for entry in exact_entries), key=rank))
+    legs = sorted(best, key=lambda x: (x.quality, x.probability, rank(x)), reverse=True)
     if _LEG_FILTER is not None:
         # Nur Beine kombinieren, die die Karten-Pruefung bestehen koennen; sonst wird
         # jeder Builder erst beim Senden verworfen. Gilt fuer alle Builder-Stile.

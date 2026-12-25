@@ -503,31 +503,76 @@ _X1_SNAPSHOT_MAX_ROWS = int(__import__("os").getenv("X1_SNAPSHOT_MAX_ROWS", "500
 _X1_SNAPSHOT_SEEN: set = set()
 
 
-def _snapshot_x1_player_markets(host: str, val: Dict[str, Any], match_name: str) -> None:
+def _snapshot_x1_player_markets(host: str, val: Dict[str, Any], match_name: str,
+                                diagnostics: Optional[Dict[str, int]] = None) -> None:
+    def count(key, n=1):
+        if diagnostics is not None:
+            diagnostics[key] = diagnostics.get(key, 0) + n
+
     try:
         if len({r["match_name"] for r in X1_SNAPSHOT}) >= _X1_SNAPSHOT_MATCHES and \
                 match_name not in {r["match_name"] for r in X1_SNAPSHOT}:
+            count("snapshot_match_cap")
             return
         if len(X1_SNAPSHOT) >= _X1_SNAPSHOT_MAX_ROWS:
+            count("snapshot_row_cap")
             return
         for sg in (val.get("SG") or [])[:60]:
             title = str(sg.get("TG") or sg.get("PN") or "")
             if "players' stats" not in title.lower():
                 continue
+            count("subgame_attempted")
             sub = _get_json(f"{host}/service-api/LineFeed/GetGameZip",
                             params={"id": sg.get("CI"), "lng": "en", "cfview": 0, "grMode": 4,
                                     "country": 1, "marketType": 1})
-            sv = (sub or {}).get("Value") or {}
-            for e in (sv.get("E") or []):
+            if sub is None:
+                count("subgame_no_response")  # transport/blocked/no JSON; helper cannot distinguish
+                continue
+            sv = sub.get("Value") if isinstance(sub, dict) else None
+            if not isinstance(sv, dict) or not sv:
+                count("subgame_invalid_or_empty_payload")
+                continue
+            count("subgame_response_ok")
+            # This collector stores the existing flat E snapshot, not verified
+            # decoder output. Only run the existing decoder when its input
+            # schema is explicitly present, for diagnostics alone.
+            if diagnostics is not None:
+                if not isinstance(sv.get("GE"), list) or sv.get("TG") != "Players\' stats":
+                    count("subgame_decoder_schema_missing")
+                elif (str(sv.get("PN") or "").strip() or not all((val.get("O1"), val.get("O2")))
+                      or (sv.get("O1"), sv.get("O2")) != (val.get("O1"), val.get("O2"))):
+                    count("subgame_decoder_identity_mismatch")
+                else:
+                    from netrattler_1x_verified_props import decode_player_props
+                    count("subgame_decoder_payload")
+                    try:
+                        decoded = decode_player_props(val, sv)
+                    except Exception:
+                        count("subgame_decoder_error")
+                    else:
+                        count("subgame_decoded_rows", len(decoded))
+                        if not decoded:
+                            count("subgame_decoded_zero")
+            before_rows = len(X1_SNAPSHOT)
+            flat_events = sv.get("E") or []
+            if not isinstance(flat_events, list) or not flat_events:
+                count("subgame_no_flat_rows")
+                count("subgame_snapshot_zero")
+                continue
+            count("subgame_flat_rows_seen", len(flat_events))
+            for e in flat_events:
                 if not isinstance(e, dict):
+                    count("snapshot_rows_rejected")
                     continue
                 pl = e.get("PL") or {}
                 name = pl.get("N") if isinstance(pl, dict) else None
                 if not name or e.get("G") is None or e.get("T") is None:
+                    count("snapshot_rows_rejected")
                     continue
                 try:
                     odds = float(e.get("C") or 0)
                 except (TypeError, ValueError):
+                    count("snapshot_rows_rejected")
                     continue
                 row = {
                     "match_name": match_name, "subgame_title": title[:60],
@@ -538,12 +583,18 @@ def _snapshot_x1_player_markets(host: str, val: Dict[str, Any], match_name: str)
                 }
                 key = (row["match_name"], row["g"], row["t"], row["line"], row["player"], row["side"], row["odds"])
                 if key in _X1_SNAPSHOT_SEEN:
+                    count("snapshot_rows_duplicate")
                     continue
                 _X1_SNAPSHOT_SEEN.add(key)
                 X1_SNAPSHOT.append(row)
+                count("snapshot_rows_emitted")
                 if len(X1_SNAPSHOT) >= _X1_SNAPSHOT_MAX_ROWS:
+                    count("snapshot_row_cap")
                     return
+            if len(X1_SNAPSHOT) == before_rows:
+                count("subgame_snapshot_zero")
     except Exception:
+        count("snapshot_exception")
         return
 
 
@@ -653,7 +704,7 @@ def fetch_1xbet_player_props(home: str, away: str) -> List[Dict[str, Any]]:
     val = game.get("Value") or {}
     match_name = f"{home} vs {away}"
     # Fetch exactly one full-match player sub-game, using its event I (not CI).
-    from netrattler_1x_verified_props import decode_player_props
+    from netrattler_1x_verified_props import decode_player_props, is_substitution_contract
     import time
     try:
         prematch = float(val.get("S") or 0) > time.time()
@@ -684,10 +735,17 @@ def fetch_1xbet_player_props(home: str, away: str) -> List[Dict[str, Any]]:
     for grp in (val.get("GE") or []):
         gid = grp.get("G")
         cat = map_category(grp.get("GS", ""))
-        if cat == "other":
+        # Native verified yellow contracts are decoded above. Parent text-only
+        # groups cannot safely distinguish booked-Yes from yellow-card count.
+        if cat in {"other", "yellow_cards"}:
+            continue
+        # Explicit fouls-on player contracts must not fall through to fouls-by.
+        if "fouls committed on" in str(grp.get("GS") or "").casefold():
             continue
         for row in (grp.get("E") or []):
             for e in (row if isinstance(row, list) else [row]):
+                if is_substitution_contract(grp, e):
+                    continue
                 # A numeric T code cannot prove Over rather than Under.
                 outcome = str(e.get("label") or e.get("Name") or e.get("N") or "").strip().lower()
                 if not (outcome == "over" or outcome.startswith("over ") or outcome == "yes"):

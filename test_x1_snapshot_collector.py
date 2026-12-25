@@ -69,3 +69,89 @@ def test_prune_timeout_never_aborts_collector(monkeypatch):
     info = c.prune()
     assert info["failed"] == 1 and len(calls) == 1
     assert "captured_at.gte." in calls[0]["and"] and "captured_at.lt." in calls[0]["and"]
+
+
+def test_pick_diagnostics_explain_zero_picks_and_preserve_ten_hour_window():
+    now=1_000_000
+    def game(i, start, league="England. Premier League"):
+        return {"I":i,"O1":f"Home {i}","O2":f"Away {i}","L":league,"S":start}
+    rows=[game(1,now+32*3600),game(2,now-1),game(3,None),game(4,float("nan")),
+          game(5,True),game(6,now+3600,"Other"),game(7,now+3600),game(0,now+3600),
+          {"I":9,"S":now+3600},None]
+    diag={}
+    assert not c.pick_games(rows,{"Home 7 vs Away 7"},now,10,40,diag)
+    assert diag=={"scanned":10,"beyond_window":1,"already_started":1,"missing_or_invalid_start":3,
+                  "outside_league_scope":1,"already_snapshotted":1,"missing_fixture_id":1,
+                  "missing_teams":1,"malformed_item":1}
+    diag={}
+    assert c.pick_games([game(1,now+10*3600),game(2,now+3600)],set(),now,10,1,diag)==[(1,"Home 1 vs Away 1")]
+    assert diag=={"scanned":2,"eligible":1,"limit_skipped":1}
+
+
+def test_run_detail_diagnostics_distinguish_no_response_no_subgame_parse_zero_and_raw_rows(monkeypatch):
+    import netrattler_prop_sources as ps
+    from types import SimpleNamespace
+    now=1_000_000
+    host="https://example.test"
+    def fixture(i,start):
+        return {"I":i,"O1":f"Home {i}","O2":f"Away {i}","L":"England. Premier League","S":start}
+    items=[fixture(i,now+3600) for i in range(1,6)]+[fixture(6,now+32*3600),fixture(7,now+3600)]
+    def details(i):
+        return {**items[i-1],"SG":[{"CI":100+i,"TG":"Players' stats"}]}
+    e={"G":3217,"T":4416,"PL":{"N":"Test Player","T":1,"I":42},"C":2.1,"P":.5}
+    sub5={**items[4],"TG":"Players' stats","GE":[{"G":3217,"E":[[e]]}],"E":[e]}
+    sub3={**items[2],"TG":"Players' stats","GE":[],"E":[]}
+    responses={1:None,2:{"Value":{**items[1],"SG":[]}},3:{"Value":details(3)},
+               4:{"Value":details(4)},5:{"Value":details(5)},7:{"Value":items[6]},103:{"Value":sub3},
+               104:None,105:{"Value":sub5}}
+    calls=[]
+    def get(url,params,timeout=15):
+        calls.append((url.rsplit("/",1)[-1],params.get("id")))
+        if url.endswith("GetChampsZip"):
+            return {"Value":[{"L":"England. Premier League","LI":1}]}
+        if url.endswith("Get1x2_VZip"):
+            return {"Value":items}
+        return responses[params["id"]]
+    monkeypatch.setattr(c,"SB","https://db.example.test")
+    monkeypatch.setattr(c,"SK","offline-key")
+    monkeypatch.setattr(c,"H",{})
+    monkeypatch.setattr(c,"prune",lambda:{})
+    monkeypatch.setattr(c,"already_snapshotted",lambda:set())
+    monkeypatch.setattr(c,"db_too_full",lambda:False)
+    monkeypatch.setattr(c,"HOURS_AHEAD",10)
+    monkeypatch.setattr(c.time,"time",lambda:now)
+    monkeypatch.setattr(c.time,"sleep",lambda *_:None)
+    monkeypatch.setattr(ps,"_1X_HOSTS",[host])
+    monkeypatch.setattr(ps,"_get_json",get)
+    monkeypatch.setattr(ps,"X1_SNAPSHOT",[])
+    monkeypatch.setattr(ps,"_X1_SNAPSHOT_SEEN",set())
+    posts=[]
+    monkeypatch.setattr(c.requests,"post",lambda *a,**kw: posts.append(kw.get("json")) or SimpleNamespace(status_code=201))
+    stats=c.run()
+    assert stats["listed"]==7 and stats["picked"]==6 and stats["not_selected"]==1
+    assert stats["pick_window_hours"]==10 and stats["pick_diagnostics"]["beyond_window"]==1
+    assert stats["with_player_subgames"]==3 and stats["matches_saved"]==1 and stats["rows"]==1
+    d=stats["detail_diagnostics"]
+    assert d["detail_attempted"]==6 and d["detail_response_ok"]==5 and d["detail_no_response"]==1
+    assert d["detail_subgame_field_missing"]==1
+    assert d["detail_no_player_subgame"]==1 and d["detail_with_player_subgame"]==3
+    assert d["subgame_attempted"]==3 and d["subgame_response_ok"]==2 and d["subgame_no_response"]==1
+    assert d["subgame_decoder_payload"]==2 and d["subgame_decoded_zero"]==1 and d["subgame_decoded_rows"]==1
+    assert d["subgame_no_flat_rows"]==1 and d["subgame_snapshot_zero"]==1 and d["snapshot_rows_emitted"]==1
+    assert d["detail_snapshot_zero"]==3
+    assert not any(id_==6 for _,id_ in calls)
+    assert len(posts)==2  # existing mocked snapshot write and existing diagnostic write, no extra requests
+
+
+def test_snapshot_distinguishes_schema_or_identity_missing_from_decoded_zero(monkeypatch):
+    import netrattler_prop_sources as ps
+    val={"O1":"Home","O2":"Away","SG":[{"TG":"Players' stats","CI":1},{"TG":"Players' stats","CI":2}]}
+    payloads=iter([{"Value":{"E":[]}},{"Value":{"TG":"Players' stats","GE":[],"O1":"Wrong","O2":"Away"}}])
+    monkeypatch.setattr(ps,"X1_SNAPSHOT",[])
+    monkeypatch.setattr(ps,"_X1_SNAPSHOT_SEEN",set())
+    monkeypatch.setattr(ps,"_get_json",lambda *a,**k:next(payloads))
+    diag={}
+    ps._snapshot_x1_player_markets("https://example.test",val,"Home vs Away",diagnostics=diag)
+    assert diag["subgame_response_ok"]==2
+    assert diag["subgame_decoder_schema_missing"]==1 and diag["subgame_decoder_identity_mismatch"]==1
+    assert "subgame_decoded_zero" not in diag and diag["subgame_snapshot_zero"]==2

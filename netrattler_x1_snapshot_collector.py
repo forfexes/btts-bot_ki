@@ -43,21 +43,51 @@ def wanted_league(name: Any) -> bool:
     return any(k in low for k in _LEAGUE_KEYS)
 
 
-def pick_games(items: List[Dict[str, Any]], done: set, now_ts: float, hours_ahead: int, limit: int):
+def pick_games(items: List[Dict[str, Any]], done: set, now_ts: float, hours_ahead: int, limit: int,
+               diagnostics: Optional[Dict[str, int]] = None):
+    """Apply the existing window, recording aggregate rejection reasons only."""
+    import math
+
+    def count(name, n=1):
+        if diagnostics is not None:
+            diagnostics[name] = diagnostics.get(name, 0) + n
+
     out = []
     for g in items or []:
-        o1, o2 = str(g.get("O1") or ""), str(g.get("O2") or "")
-        if not o1 or not o2 or not wanted_league(g.get("L")):
+        count("scanned")
+        if len(out) >= limit:
+            count("limit_skipped")
+            continue
+        if not isinstance(g, dict):
+            count("malformed_item")
+            continue
+        o1, o2 = str(g.get("O1") or "").strip(), str(g.get("O2") or "").strip()
+        if not o1 or not o2:
+            count("missing_teams")
+            continue
+        if not wanted_league(g.get("L")):
+            count("outside_league_scope")
             continue
         name = f"{o1} vs {o2}"
         start = g.get("S")
-        if isinstance(start, (int, float)) and not (now_ts < start <= now_ts + hours_ahead * 3600):
+        if isinstance(start, bool) or not isinstance(start, (int, float)) or not math.isfinite(start):
+            count("missing_or_invalid_start")
+            continue
+        if start <= now_ts:
+            count("already_started")
+            continue
+        if start > now_ts + hours_ahead * 3600:
+            count("beyond_window")
             continue
         if name in done:
+            count("already_snapshotted")
             continue
-        out.append((g.get("I") or g.get("CI"), name))
-        if len(out) >= limit:
-            break
+        gid = g.get("I") or g.get("CI")
+        if isinstance(gid, bool) or not isinstance(gid, (int, str)) or not str(gid).strip():
+            count("missing_fixture_id")
+            continue
+        out.append((gid, name))
+        count("eligible")
     return out
 
 
@@ -180,33 +210,64 @@ def run() -> Dict[str, int]:
                                 params={"sports": 1, "count": 1000, "lng": "en", "mode": 4, "country": 1}, timeout=15))
     stats["listed"] = len(items)
     picked = []
+    pick_diagnostics: Dict[str, int] = {}
+    stats["pick_window_hours"] = HOURS_AHEAD
+    stats["pick_diagnostics"] = pick_diagnostics
     for host, g in items:
-        for gid, name in pick_games([g], done | {n for _, _, n in picked}, now_ts, HOURS_AHEAD, 1):
-            picked.append((host, gid, name))
         if len(picked) >= MAX_NEW:
-            break
+            pick_diagnostics["scanned"] = pick_diagnostics.get("scanned", 0) + 1
+            pick_diagnostics["limit_skipped"] = pick_diagnostics.get("limit_skipped", 0) + 1
+            continue
+        for gid, name in pick_games([g], done | {n for _, _, n in picked}, now_ts, HOURS_AHEAD, 1, pick_diagnostics):
+            picked.append((host, gid, name))
+    stats["picked_before_storage_guard"] = len(picked)
+    stats["not_selected"] = stats["listed"] - len(picked)
     if db_too_full():
+        stats["storage_guard_skipped"] = len(picked)
         picked = []
         stats["skipped_db_full"] = 1
     stats["picked"] = len(picked)
     stats["with_player_subgames"] = 0
+    detail_diag: Dict[str, int] = {}
+    stats["detail_diagnostics"] = detail_diag
+
+    def detail_count(key, n=1):
+        detail_diag[key] = detail_diag.get(key, 0) + n
     for host, gid, name in picked:
         rows = []
         for h in [host]:
+            detail_count("detail_attempted")
             game = ps._get_json(f"{h}/service-api/LineFeed/GetGameZip",
                                 params={"id": gid, "lng": "en", "cfview": 0, "grMode": 4, "country": 1,
                                         "isSubGames": "true"}, timeout=15)
-            val = (game or {}).get("Value") or {}
-            if not val:
-                continue  # id is host-specific only for unrelated brands; try the next mirror
-            titles = [str(sg.get("TG") or sg.get("PN") or "") for sg in (val.get("SG") or [])]
+            if game is None:
+                detail_count("detail_no_response")
+                continue  # includes transport/blocked/no JSON; no further classification
+            val = game.get("Value") if isinstance(game, dict) else None
+            if not isinstance(val, dict) or not val:
+                detail_count("detail_invalid_or_empty_payload")
+                continue
+            detail_count("detail_response_ok")
+            if "SG" not in val:
+                detail_count("detail_subgame_field_missing")
+                continue
+            subgames = val.get("SG")
+            if not isinstance(subgames, list) or any(not isinstance(sg, dict) for sg in subgames):
+                detail_count("detail_invalid_subgames")
+                continue
+            titles = [str(sg.get("TG") or sg.get("PN") or "") for sg in subgames]
             if len(stats.setdefault("sample_subgames", [])) < 3:
                 stats["sample_subgames"].append({"match": name, "n_sg": len(titles), "titles": titles[:25]})
             if any("players' stats" in t.lower() for t in titles):
                 stats["with_player_subgames"] += 1
+                detail_count("detail_with_player_subgame")
+            else:
+                detail_count("detail_no_player_subgame")
             ps.X1_SNAPSHOT.clear()
-            ps._snapshot_x1_player_markets(h, val, name)
+            ps._snapshot_x1_player_markets(h, val, name, diagnostics=detail_diag)
             rows = list(ps.X1_SNAPSHOT)[:MAX_ROWS_PER_MATCH]
+            if not rows:
+                detail_count("detail_snapshot_zero")
             break
         if rows:
             ok = False
