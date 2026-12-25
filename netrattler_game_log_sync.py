@@ -229,7 +229,11 @@ def sync_update(write):
     # home/away side never overwrite a value that was patched earlier.
     groups = {}
     for row in write:
-        groups.setdefault(tuple(sorted(row)), []).append(row)
+        # NULL shots means unobserved, not a measured revision. Keep a
+        # previously recorded value rather than erasing it with a partial
+        # refresh. Preserve explicit measured 0, and group homogeneous keys.
+        payload = {k: v for k, v in row.items() if not (k == "shots" and v is None)}
+        groups.setdefault(tuple(sorted(payload)), []).append(payload)
     batches = [g[i:i + 800] for g in groups.values() for i in range(0, len(g), 800)]
     for part in batches:
         try:

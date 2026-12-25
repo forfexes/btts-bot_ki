@@ -107,3 +107,60 @@ class HomeAwayTests(unittest.TestCase):
         self.assertEqual((b["home_team"], b["away_team"]), ("Leeds", "Bury"))
         c = g.to_log_row({**base, "is_home": None})
         self.assertNotIn("home_team", c)
+
+
+class ApifMeasuredShotsTests(unittest.TestCase):
+    def test_both_native_parsers_and_log_preserve_measured_zero(self):
+        from netrattler_apifootball_players import parse_players
+        from netrattler_apif_history import player_rows
+        fx = {"fixture": {"id": 42, "date": "2025-09-01T15:00:00+00:00"},
+              "league": {"id": 39, "name": "Premier League"},
+              "teams": {"home": {"id": 10, "name": "Home"}, "away": {"id": 20, "name": "Away"}}}
+        for shots, expected in (({"total": 0}, 0), ({"total": "0"}, 0),
+                                ({"total": 2}, 2), ({"total": None}, None),
+                                ({}, None), ({"total": False}, None)):
+            with self.subTest(shots=shots):
+                payload = [{"team": {"id": 10, "name": "Home"}, "players": [
+                    {"player": {"id": 123, "name": "Exact Player"},
+                     "statistics": [{"games": {"minutes": 75}, "shots": shots}]}]}]
+                direct = parse_players(payload, fx)[0]
+                history = player_rows(payload, fx)[0]
+                self.assertEqual(direct["shots"], expected)
+                self.assertEqual(history["shots"], expected)
+                self.assertEqual(g.to_log_row(history)["shots"], expected)
+
+    def test_sync_refresh_omits_unobserved_shots_not_measured_zero(self):
+        from unittest.mock import Mock, patch
+        a = g.to_log_row(fpl(player_name="One Player", source="apif",
+                              match_id="apif:5", shots=None, shots_on=None))
+        b = g.to_log_row(fpl(player_name="Two Player", source="apif",
+                              match_id="apif:5", shots=0, shots_on=0))
+        c = g.to_log_row(fpl(player_name="Three Player", source="apif",
+                              match_id="apif:5", shots=3))
+        store = {a["event_id"]: {"shots": 0}, b["event_id"]: {"shots": 4}}
+        def merge(*args, **kwargs):
+            rows = kwargs["json"]
+            self.assertTrue(all(set(r) == set(rows[0]) for r in rows))
+            self.assertIn("resolution=merge-duplicates", kwargs["headers"]["Prefer"])
+            for row in rows:
+                store.setdefault(row["event_id"], {}).update(row)
+            return Mock(ok=True)
+        with patch.object(g.requests, "post", side_effect=merge) as post:
+            self.assertEqual(g.sync_update([a, b, c]), (3, 0))
+            self.assertEqual(post.call_count, 2)
+            self.assertEqual(sum(len(call.kwargs["json"]) for call in post.call_args_list), 3)
+            self.assertTrue(all("shots" not in r for call in post.call_args_list
+                                for r in call.kwargs["json"] if r["event_id"] == a["event_id"]))
+        self.assertEqual(store[a["event_id"]]["shots"], 0)
+        self.assertEqual(store[b["event_id"]]["shots"], 0)
+        self.assertEqual(store[c["event_id"]]["shots"], 3)
+        self.assertIsNone(a["shots"])  # no mutation of source row or other NULL semantics
+        self.assertIsNone(store[a["event_id"]]["sot"])
+
+    def test_failed_write_stops_without_retry(self):
+        from unittest.mock import Mock, patch
+        a = g.to_log_row(fpl(player_name="Unknown", shots=None))
+        b = g.to_log_row(fpl(player_name="Observed", shots=0))
+        with patch.object(g.requests, "post", return_value=Mock(ok=False, status_code=402, json=lambda: {})) as post:
+            self.assertEqual(g.sync_update([a,b]), (0,75))
+            self.assertEqual(post.call_count,1)
