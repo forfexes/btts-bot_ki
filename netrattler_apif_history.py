@@ -64,19 +64,115 @@ def player_rows(payload, fx):
 
 PLAYER_STATS = ("shots","shots_on","fouls_committed","fouls_drawn","tackles","interceptions",
                 "yellow","red","goals","assists","saves")
+_PLAYER_FIELDS = {
+    "shots": ("total","on"), "fouls": ("committed","drawn"),
+    "tackles": ("total","interceptions"), "cards": ("yellow","red"),
+    "goals": ("total","assists","saves"),
+}
 
-def verified_fixture_player_rows(payload, fx):
-    """Do not mark a partial squad response as an already imported fixture."""
+
+def _fixture_identity_reason(fx, cutoff=None):
+    """Match identity, completed status and explicit source date are required."""
+    if not isinstance(fx,dict):
+        return "fixture_identity"
+    f, league, teams = (fx.get(k) for k in ("fixture","league","teams"))
+    if not all(isinstance(x,dict) for x in (f,league,teams)):
+        return "fixture_identity"
+    h,a=teams.get("home"),teams.get("away")
+    if not all(isinstance(x,dict) for x in (h,a)):
+        return "fixture_identity"
+    if not all(_proof_positive_id(x) for x in (f.get("id"),league.get("id"),h.get("id"),a.get("id"))) or h["id"]==a["id"]:
+        return "fixture_identity"
+    if not all(isinstance(x.get("name"),str) and x["name"].strip() for x in (h,a,league)):
+        return "fixture_identity"
+    if not isinstance(f.get("status"),dict) or f["status"].get("short")!="FT":
+        return "fixture_not_completed"
+    try:
+        kickoff=datetime.fromisoformat(f["date"].replace("Z","+00:00"))
+        if kickoff.tzinfo is None or (cutoff is not None and
+                (kickoff.date().isoformat()>=cutoff or kickoff.astimezone(timezone.utc).date().isoformat()>=cutoff)):
+            return "fixture_date"
+    except (TypeError,ValueError,AttributeError,KeyError):
+        return "fixture_date"
+    return None
+
+
+def verified_fixture_player_rows(payload, fx, rejection=None):
+    """Do not mark a partial squad response as an already imported fixture.
+
+    The optional rejection sink contains a bounded categorical reason, never
+    raw payload data. NULL statistics and explicit observed zero stay distinct.
+    """
+    def reject(reason):
+        if rejection is not None:
+            rejection.append(reason)
+        return []
+
+    reason = _fixture_identity_reason(fx)
+    if reason:
+        return reject(reason)
+    if not isinstance(payload,list):
+        return reject("malformed_squad")
+    if not payload:
+        return reject("empty_squad")
+    if len(payload)==1:
+        return reject("one_side")
+    if len(payload)!=2:
+        return reject("unexpected_team_count")
     expected={fx["teams"][side]["id"] for side in ("home","away")}
-    if len(expected)!=2 or not isinstance(payload,list) or len(payload)!=2:
-        return []
-    provider_teams=[(p.get("team") or {}).get("id") for p in payload if isinstance(p,dict)]
-    if len(provider_teams)!=2 or any(type(t) is not int or t<=0 for t in provider_teams) or any(type(t) is not int or t<=0 for t in expected) or set(provider_teams)!=expected:
-        return []
+    provider_ids=[]
+    for team in payload:
+        if not isinstance(team,dict) or not isinstance(team.get("team"),dict):
+            return reject("malformed_squad")
+        tid=team["team"].get("id")
+        if not _proof_positive_id(tid):
+            return reject("team_id_conflict")
+        provider_ids.append(tid)
+    if set(provider_ids)!=expected:
+        return reject("team_id_conflict")
+    for team in payload:
+        players=team.get("players")
+        if not isinstance(players,list):
+            return reject("malformed_players")
+        if not players:
+            return reject("empty_side")
+        for p in players:
+            if not isinstance(p,dict) or not isinstance(p.get("player"),dict):
+                return reject("malformed_players")
+            stats=p.get("statistics")
+            if not isinstance(stats,list) or len(stats)!=1 or not isinstance(stats[0],dict):
+                return reject("malformed_statistics")
+            s=stats[0]
+            games=s.get("games")
+            if not isinstance(games,dict):
+                return reject("bad_participation")
+            minutes=number(games.get("minutes"))
+            if games.get("minutes") is not None and minutes is None:
+                return reject("bad_participation")
+            if games.get("position") is not None and not isinstance(games["position"],str):
+                return reject("malformed_statistics")
+            if minutes:
+                person=p["player"]
+                if not _proof_positive_id(person.get("id")) or not isinstance(person.get("name"),str) or not person["name"].strip():
+                    return reject("player_id_conflict")
+            for group,fields in _PLAYER_FIELDS.items():
+                data=s.get(group)
+                if data is None:
+                    continue
+                if not isinstance(data,dict):
+                    return reject("malformed_statistics")
+                for field in fields:
+                    value=data.get(field)
+                    if value is not None and number(value) is None:
+                        return reject("malformed_statistics")
+                    if not minutes and number(value):
+                        return reject("bad_participation")
     rows=player_rows(payload,fx)
     ids=[r["player_id"] for r in rows]
-    if any(type(i) is not int or i<=0 for i in ids) or len(ids)!=len(set(ids)) or any(sum(r["is_home"] == side for r in rows)<11 for side in (True, False)):
-        return []
+    if any(not _proof_positive_id(i) for i in ids) or len(ids)!=len(set(ids)):
+        return reject("player_id_conflict")
+    if any(sum(r["is_home"] == side for r in rows)<11 for side in (True,False)):
+        return reject("insufficient_participation")
     return rows
 
 APIF_PROOF_FIELDS = ("apif_team_id", "apif_opponent_team_id", "apif_league_id", "apif_kickoff_utc")
@@ -192,8 +288,8 @@ def corner_row(payload, fx):
 def team_finished_history(payload, tid, lid, cutoff):
     """Keep at most 40 exact completed fixtures, ordered newest first."""
     history, conflicts = {}, set()
-    for fx in payload or ():
-        if not isinstance(fx, dict) or not completed(fx, cutoff):
+    for fx in payload if isinstance(payload,list) else ():
+        if _fixture_identity_reason(fx, cutoff):
             continue
         f = fx.get("fixture") or {}
         teams = fx.get("teams")
@@ -323,6 +419,7 @@ class Importer:
         saved_players = saved_corners = player_calls = corner_calls = 0
         player_budget_full = False
         reviewed_rows, existing_coverage_unknown, rejected_payloads = [], 0, 0
+        rejection_sample, rejection_counts = [], {}
         capture_proof = os.getenv('APIF_CAPTURE_COMPACT_PROOF','0') == '1'
         capture_schema_unavailable = False
         max_rows = min(40000, int(os.getenv('APIF_HISTORY_MAX_PLAYER_ROWS', '2400')))
@@ -345,13 +442,19 @@ class Importer:
                 if existing:
                     existing_coverage_unknown += 1
                 if not existing and not capture_schema_unavailable:
-                    rows = verified_fixture_player_rows(self.api('/fixtures/players', {'fixture':fid}), fx)
+                    reasons=[]
+                    rows = verified_fixture_player_rows(self.api('/fixtures/players', {'fixture':fid}), fx, reasons)
                     if capture_proof and rows:
                         rows = compact_fixture_observations(rows, fx, today.isoformat())
                         if rows and not all(compact_receipt_valid(row) for row in rows):
                             rows = []
                     if not rows:
                         rejected_payloads += 1
+                        reason=reasons[0] if reasons else ("compact_receipt_invalid" if capture_proof else "unclassified")
+                        rejection_counts[reason]=rejection_counts.get(reason,0)+1
+                        if len(rejection_sample)<12:
+                            rejection_sample.append({"fixture_id":fid,"league_id":fx["league"]["id"],
+                                                     "reason":reason})
                     player_calls += 1
                     # Never truncate a match's roster; retry that match in a later run.
                     if rows and saved_players + len(rows) <= max_rows:
@@ -378,6 +481,8 @@ class Importer:
                       inserted_players=saved_players, inserted_corners=saved_corners,
                       before_mb=self.initial_mb, after_mb=self.capacity(), player_row_cap=max_rows,
                       existing_coverage_unknown=existing_coverage_unknown, rejected_squad_payloads=rejected_payloads,
+                      rejected_squad_reason_counts=rejection_counts,
+                      rejected_squad_examples=rejection_sample,
                       newly_inserted_sample_at_least15_by_stat=observed_player_stat_coverage(reviewed_rows),
                       compact_capture_enabled=capture_proof,
                       compact_capture_schema_unavailable=capture_schema_unavailable,
