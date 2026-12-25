@@ -304,7 +304,9 @@ def try_edit_settlement(cards,token,chat,message_id,settled,log=print):
 RECEIPT_FIELDS=("fixture_id","home_id","away_id","player_id","player_team_id",
     "quote_id","quote_observed_at","quote_observed","odds_observed","price_estimated",
     "confirmed_starter","player_photo_source","fixture_provider","kickoff","commence_time",
-    "_kickoff","bookmaker","odds_source","_no_real_odds","synthetic","estimated_odds")
+    "_kickoff","bookmaker","odds_source","_no_real_odds","synthetic","estimated_odds",
+    "player_side","provider_bookmaker_id","provider_market_id","provider_market_name",
+    "provider_player_name","quote_snapshot_source")
 
 def receipt_fields(row):
     return {k:row[k] for k in RECEIPT_FIELDS if k in row and row[k] is not None}

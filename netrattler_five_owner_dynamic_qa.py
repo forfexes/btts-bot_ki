@@ -41,12 +41,51 @@ def _price(value):
     return number
 
 
+def _snapshot_quote_age(row, max_age):
+    """Validate native API-Football scorer snapshot metadata without claiming live odds."""
+    marker = row.get("quote_snapshot_source")
+    if marker is None:
+        return max_age  # Existing sources and historical receipts are unchanged.
+    from netrattler_apif_scorer_quotes import APIF_SCORER_SNAPSHOT_SOURCE, APIF_SCORER_SNAPSHOT_MAX_AGE
+    import unicodedata
+    if marker != APIF_SCORER_SNAPSHOT_SOURCE or row.get("fixture_provider") != "api-football":
+        raise ValueError("Unknown quote snapshot provenance")
+    def name(value):
+        return " ".join(unicodedata.normalize("NFKC", str(value or "")).casefold().split())
+    fixture = str(row.get("fixture_id") or "")
+    bid, mid = row.get("provider_bookmaker_id"), row.get("provider_market_id")
+    player = row.get("provider_player_name")
+    side = row.get("player_side")
+    market = str(row.get("provider_market_name") or "").strip().casefold()
+    if (not fixture.isascii() or not fixture.isdecimal() or int(fixture) <= 0
+            or str(int(fixture)) != fixture
+            or type(bid) is not int or bid <= 0 or type(mid) is not int or mid <= 0
+            or not isinstance(player, str) or not name(player)
+            or side not in ("home", "away")
+            or market != side + " anytime goal scorer"
+            or row.get("quote_id") != ":".join(map(str,(fixture,bid,mid,player)))
+            or row.get("odds_observed") is not True):
+        raise ValueError("Original scorer snapshot receipt is incomplete")
+    names = [name(row[k]) for k in ("player","player_name") if row.get(k)]
+    if not names or not all(value == name(player) for value in names):
+        raise ValueError("Scorer snapshot player identity differs")
+    home, away = row.get("home"), row.get("away")
+    match = str(row.get("match") or "")
+    if (not home or not away) and " vs " in match:
+        home, away = match.split(" vs ", 1)
+    team_name = home if side == "home" else away
+    team_names = [name(row[k]) for k in ("team","player_team") if row.get(k)]
+    if not name(home) or not name(away) or not team_names or not all(value == name(team_name) for value in team_names):
+        raise ValueError("Scorer snapshot team side differs")
+    return min(max_age, APIF_SCORER_SNAPSHOT_MAX_AGE)
+
+
 def _observed(row, now, prefix=""):
     _required(row, ("bookmaker", "quote_id", "quote_observed_at", "kickoff"), prefix)
     if row.get("quote_observed") is not True or row.get("price_estimated") is not False:
         raise ValueError(prefix + "bookmaker quote must be explicitly observed")
     seen, kickoff = _stamp(row["quote_observed_at"]), _stamp(row["kickoff"])
-    if not seen <= now < kickoff or not timedelta(0) <= now-seen <= PREMATCH_MAX_AGE:
+    if not seen <= now < kickoff or not timedelta(0) <= now-seen <= _snapshot_quote_age(row, PREMATCH_MAX_AGE):
         raise ValueError(prefix + "quote must be fresh and strictly pre-match")
     return kickoff
 
