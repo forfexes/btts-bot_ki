@@ -4,7 +4,7 @@ per Vereinsidentitaet gleich, Datum +-1 Tag, genau ein Spiel. Nichts wird gescha
 import os, time, requests
 from datetime import date, timedelta
 from netrattler_crest_identity import identity
-from netrattler_apif_history import corner_row
+from netrattler_apif_history import corner_row, _record_fixture_copy, _native_fixture_id
 
 BASE = "https://v3.football.api-sports.io"
 MAX_CALLS = int(os.getenv("CTB_MAX_CALLS", "1500"))
@@ -19,31 +19,37 @@ def split_match(m):
     return None, None
 
 
-def _same(a, b):
-    """Gleiche Vereinsidentitaet oder ein Name enthaelt alle Woerter des anderen (min. 4 Zeichen)."""
-    if not a or not b:
-        return False
-    if a == b:
-        return True
-    ta, tb = set(a.split()), set(b.split())
-    small, big = (ta, tb) if len(ta) <= len(tb) else (tb, ta)
-    return sum(len(w) for w in small) >= 4 and small <= big
-
-
-def pick_fixture(fixtures, home, away):
+def pick_fixture(fixtures, home, away, *, known_conflicts=()):
     ih, ia = identity(home), identity(away)
-    if not ih or not ia:
+    if not ih or not ia or ih == ia:
         return None
-    done = [f for f in fixtures if f["fixture"]["status"]["short"] in ("FT", "AET", "PEN")]
-    for strict in (True, False):
-        test = (lambda x, y: x == y) if strict else _same
-        hits = {f["fixture"]["id"]: f for f in done
-                if test(identity(f["teams"]["home"]["name"]), ih) and test(identity(f["teams"]["away"]["name"]), ia)}
-        if len(hits) == 1:
-            return next(iter(hits.values()))
-        if len(hits) > 1:
-            return None
-    return None
+
+    # Inventory every native copy before filtering status/team labels. Two
+    # different payloads for the same ID cannot prove one exact fixture.
+    seen, conflicts = {}, set(known_conflicts)
+    for fx in fixtures:
+        _record_fixture_copy(fx, seen, conflicts)
+
+    hits = {}
+    for fx in fixtures:
+        fid = _native_fixture_id(fx)
+        if fid is None:
+            continue
+        try:
+            status = fx["fixture"]["status"]["short"]
+            ordered = (identity(fx["teams"]["home"]["name"]), identity(fx["teams"]["away"]["name"]))
+        except (KeyError, TypeError, AttributeError):
+            continue
+        # AET/PEN competitors still make the ordered fixture ambiguous;
+        # the shared measurement parser supports regulation FT only.
+        if status in ("FT", "AET", "PEN") and ordered == (ih, ia):
+            hits[fid] = fx
+    if len(hits) != 1:
+        return None
+    fid, fx = next(iter(hits.items()))
+    if fid in conflicts or fx["fixture"]["status"]["short"] != "FT":
+        return None
+    return fx
 
 
 def main():
@@ -65,6 +71,7 @@ def main():
     tips = requests.get(sb + "/rest/v1/tips", headers=h, timeout=60, params={
         "select": "date,match", "status": "eq.pending", "market": "eq.corners", "limit": 3000}).json()
     day_cache, rows, nomatch = {}, {}, 0
+    seen_fixtures, fixture_conflicts, attempted = {}, set(), set()
     try:
         for t in tips:
             home, away = split_match(t.get("match"))
@@ -77,13 +84,19 @@ def main():
                     continue
                 if d not in day_cache:
                     day_cache[d] = api("/fixtures", {"date": d.isoformat()})
+                    for item in day_cache[d]:
+                        fid = _record_fixture_copy(item, seen_fixtures, fixture_conflicts)
+                        if fid in fixture_conflicts:
+                            # A later cached day can invalidate an earlier row.
+                            rows.pop(fid, None)
                 pool += day_cache[d]
-            fx = pick_fixture(pool, home, away)
+            fx = pick_fixture(pool, home, away, known_conflicts=fixture_conflicts)
             if not fx:
                 nomatch += 1; continue
             fid = fx["fixture"]["id"]
-            if fid in rows:
+            if fid in attempted:
                 continue
+            attempted.add(fid)
             row = corner_row(api("/fixtures/statistics", {"fixture": fid}), fx)
             if row:
                 rows[fid] = row
@@ -91,10 +104,10 @@ def main():
         print("API-Budget erreicht")
     if rows and not DRY:
         r = requests.post(sb + "/rest/v1/netrattler_api_corner_history", params={"on_conflict": "fixture_id"},
-                          headers={**h, "Content-Type": "application/json", "Prefer": "resolution=merge-duplicates,return=minimal"},
+                          headers={**h, "Content-Type": "application/json", "Prefer": "resolution=ignore-duplicates,return=minimal"},
                           json=list(rows.values()), timeout=120)
         r.raise_for_status()
-    print(f"Offene Ecken-Tipps {len(tips)} | Spiele mit gemessenen Ecken {len(rows)} | ohne eindeutiges Spiel {nomatch} | API-Calls {calls} | dry_run={DRY}")
+    print(f"Offene Ecken-Tipps {len(tips)} | Spiele mit gemessenen Ecken {len(rows)} | ohne eindeutiges Spiel {nomatch} | API-Calls {calls} | dry_run={DRY} | Konflikt-IDs {len(fixture_conflicts)}")
 
 
 if __name__ == "__main__":
