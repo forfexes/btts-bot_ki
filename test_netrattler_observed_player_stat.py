@@ -31,6 +31,15 @@ class ObservedPlayerStat(unittest.TestCase):
         self.assertEqual(self.state({'yellow_cards': 1},'booked'), 'pending')
         self.assertEqual(self.state({'yellow_cards': 0},'yellow_cards'), 'loss')
 
+    def test_explicit_category_does_not_override_generic_booking(self):
+        with patch.object(s, 'find_player_stat', side_effect=lambda leg, rows: next(iter(rows), None)):
+            for market in ('Player To Be Booked', 'Player To Be Carded', 'Player to receive a card', 'to_receive_card'):
+                leg = dict(self.leg, category='yellow_cards', market=market)
+                self.assertEqual(s.settle_player_market(leg, [dict(self.row, yellow_cards=1)], None)[0], 'pending')
+            for market in ('Player to receive a yellow card', 'yellow_cards', 'Yellow cards over 0.5'):
+                leg = dict(self.leg, category='yellow_cards', market=market)
+                self.assertEqual(s.settle_player_market(leg, [dict(self.row, yellow_cards=1)], None)[0], 'win')
+
     def test_void_only_through_separate_existing_review(self):
         reviewed = dict(self.leg, player='Giovanni Reyna', match='USA vs Haiti', date='2026-11-17', team='USA')
         self.assertEqual(s.settle_player_market(reviewed, [], None)[0], 'void')

@@ -2380,6 +2380,16 @@ def category_of(row: Dict[str, Any]) -> str:
         "shots_on_target_total": "match_sot", "sot_total": "match_sot",
     }
     explicit = aliases.get(explicit, explicit)
+    # The normalized category alone is not the bookmaker's card contract.
+    # A generic booking can include red cards; only explicit yellow wording
+    # from the selection/market itself establishes a yellow-only count.
+    native_market = " ".join(str(data.get(key) or "") for key in
+                             ("selection", "pick", "bet", "tip", "market", "type", "bet_type")).lower()
+    native_market = native_market.replace("_", " ").replace("-", " ")
+    generic_booking = bool(re.search(r"\b(?:booked|carded)\b|\breceive[ _-]+(?:a[ _-]+)?card\b", native_market))
+    yellow_wording = bool(re.search(r"\byellow[ _-]+cards?\b", native_market))
+    if explicit == "yellow_cards" and generic_booking and not yellow_wording:
+        return "ambiguous_booking"
     if explicit:
         return explicit
     low = market_text(row).lower()
@@ -2405,7 +2415,7 @@ def category_of(row: Dict[str, Any]) -> str:
         return "saves"
     if "yellow card" in low:
         return "yellow_cards"
-    if "booked" in low or "carded" in low:
+    if generic_booking:
         return "ambiguous_booking"
     if "corner" in low or "ecken" in low:
         return "corners"
