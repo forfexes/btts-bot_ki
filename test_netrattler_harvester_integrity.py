@@ -74,11 +74,12 @@ class Probes(unittest.TestCase):
 
     def test_api_probe_203_transport_not_ok(self):
         response=Mock(status_code=203,headers={})
-        with patch.object(probe,"g",return_value=response):
+        with patch.object(probe,"first",return_value="mock-key"), patch.object(probe,"g",return_value=response):
             self.assertFalse(probe.odds()[0])
             probe.probe("odds",probe.odds)
         row=probe.out["sources"]["odds"]
         self.assertFalse(row["ok"]); self.assertFalse(row["imported_rows_verified"])
+        self.assertEqual(row["http_status"],203); response.json.assert_not_called()
 
     def test_registry_keeps_enabled_status_but_not_row_count(self):
         with patch.object(hub,"source_health_snapshot",return_value=[{"source":"S","repo":"R","role":"role","package_ok":True,"enabled":True,"checked_at":"t"}]), patch.object(hub,"supabase_upsert",return_value=1) as save:
