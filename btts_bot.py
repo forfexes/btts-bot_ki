@@ -132,7 +132,6 @@ TELEGRAM_GROUPS = {
 CALENDAR_YEAR_LEAGUE_IDS = {
     # Amerika/MLS
     253,   # MLS
-    254,   # USL Championship
     # Südamerika
     71,    # Brasileirao Serie A
     72,    # Brasileirao Serie B
@@ -150,7 +149,7 @@ CALENDAR_YEAR_LEAGUE_IDS = {
     339,   # Guatemala Liga
     # Copa Süd/CONCACAF
     13,    # Copa Libertadores
-    14,    # Copa Sudamericana
+    11,    # Copa Sudamericana
     26,    # CONCACAF Champions
     262,   # Liga MX
     263,   # Liga MX Expansion
@@ -159,7 +158,6 @@ CALENDAR_YEAR_LEAGUE_IDS = {
     99,    # J2 League Japan
     100,   # J3 League Japan
     292,   # K League 1
-    293,   # K League 2
     169,   # China Super League
     170,   # China League 1
     323,   # India Super League
