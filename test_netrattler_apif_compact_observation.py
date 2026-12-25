@@ -1,5 +1,6 @@
 from unittest.mock import Mock,patch
 from copy import deepcopy
+from datetime import datetime,timezone
 import unittest
 import netrattler_apif_history as m
 
@@ -26,7 +27,7 @@ class Tests(unittest.TestCase):
     def test_runner_existing_transport_and_insert_only(self):
         for enabled in ("0","1"):
             imp=m.Importer.__new__(m.Importer);imp.calls=0;imp.max_calls=20;imp.initial_mb=100
-            future=deepcopy(FX);future["fixture"]["status"]["short"]="NS"
+            future=deepcopy(FX);future["fixture"]["status"]["short"]="NS";future["fixture"]["date"]=datetime.now(timezone.utc).isoformat()
             def api(path,params):
                 imp.calls+=1
                 if path=="/fixtures":return [FX] if "team" in params else [future]
@@ -44,7 +45,7 @@ class Tests(unittest.TestCase):
             self.assertEqual(result["inserted_valid_compact_observations"],22 if enabled=="1" else 0)
     def test_missing_columns_pauses_before_player_fetch(self):
         imp=m.Importer.__new__(m.Importer);imp.calls=0;imp.max_calls=20;imp.initial_mb=100
-        future=deepcopy(FX);future["fixture"]["status"]["short"]="NS"
+        future=deepcopy(FX);future["fixture"]["status"]["short"]="NS";future["fixture"]["date"]=datetime.now(timezone.utc).isoformat()
         def api(path,params):
             imp.calls+=1
             if path=="/fixtures":return [FX] if "team" in params else [future]
