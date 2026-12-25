@@ -181,6 +181,7 @@ def attach_kambi_receipts(rows, *, get, same_club, get_envelope=None, now=None, 
     alias_memo = {}
     pending_alias = []
     alias_diagnostics = Counter()
+    profile_name_rejections = Counter()
 
     def full_names(tid, lid, season, squad):
         nonlocal calls
@@ -245,11 +246,28 @@ def attach_kambi_receipts(rows, *, get, same_club, get_envelope=None, now=None, 
                     and _id(st["league"].get("season")) == season for st in stats
                 ):
                     return done(None, "profile_team_league_season_unproven")
-                first, last = person.get("firstname"), person.get("lastname")
-                if (not isinstance(first, str) or not isinstance(last, str)
-                        or sum(c.isalpha() for c in first) < 2 or sum(c.isalpha() for c in last) < 2):
+                # Keep the existing full-name gate exactly. Record only the
+                # first failing FIELD/category on this actual profile lookup,
+                # not each quote row that later reuses the memoized failure.
+                name_failure = None
+                for field in ("firstname", "lastname"):
+                    value = person.get(field)
+                    if field not in person:
+                        name_failure = field + "_missing"
+                    elif value is None:
+                        name_failure = field + "_null"
+                    elif not isinstance(value, str):
+                        name_failure = field + "_nontext"
+                    elif not value.strip():
+                        name_failure = field + "_blank"
+                    elif sum(c.isalpha() for c in value) < 2:
+                        name_failure = field + "_insufficient_letters"
+                    if name_failure:
+                        break
+                if name_failure:
+                    profile_name_rejections[name_failure] += 1
                     return done(None, "full_name_unproven")
-                matched[pid] = _name(first + " " + last)
+                matched[pid] = _name(person["firstname"] + " " + person["lastname"])
             page += 1
         if set(matched) != wanted:
             return done(None, "incomplete_current_squad_coverage")
@@ -461,4 +479,6 @@ def attach_kambi_receipts(rows, *, get, same_club, get_envelope=None, now=None, 
         stats["official_lookup_rejected"] = dict(sorted(lookup_rejected.items()))
     if alias_diagnostics:
         stats["official_full_name_alias"] = dict(sorted(alias_diagnostics.items()))
+    if profile_name_rejections:
+        stats["official_profile_name_rejected"] = dict(sorted(profile_name_rejections.items()))
     return stats

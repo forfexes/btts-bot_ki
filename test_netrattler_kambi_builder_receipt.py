@@ -632,6 +632,31 @@ class ExactOfficialAlias(unittest.TestCase):
         self.assertEqual(stats["official_full_name_alias"],{"cross_squad_id_conflict":1})
         self.assertNotIn("quote_id",rows[0])
 
+    def test_profile_name_field_reason_counts_one_real_lookup_not_88_memoized_rows(self):
+        missing=object()
+        for field in ("firstname","lastname"):
+            for reason,value in (("missing",missing),("null",None),("nontext",{"invalid":1}),
+                                 ("blank"," \t\n"),("insufficient_letters","A.")):
+                with self.subTest(field=field,reason=reason):
+                    self.base_calls.clear(); self.profile_calls.clear()
+                    def get(path,params,timeout):
+                        body=self.profiles(path,params,timeout)
+                        person=body["response"][0]["player"]
+                        if value is missing:
+                            del person[field]
+                        else:
+                            person[field]=value
+                        return body
+                    rows,stats=self.run_alias(get,rows=[self.candidate() for _ in range(88)])
+                    self.assertEqual(stats["requests"],4)
+                    self.assertEqual(len(self.base_calls),3)
+                    self.assertEqual(len(self.profile_calls),1)
+                    self.assertEqual(stats["resolved"],0)
+                    self.assertEqual(stats["rejected"],{"official_player_not_found":88})
+                    self.assertEqual(stats["official_full_name_alias"],{"full_name_unproven":88})
+                    self.assertEqual(stats["official_profile_name_rejected"],{field+"_"+reason:1})
+                    self.assertTrue(all("quote_id" not in row for row in rows))
+
     def test_complete_paginated_profile_proof_and_budget_limit(self):
         self.home=[{"id":902+i,"name":f"B. Player{i}"} for i in range(21)]
         def get(path,params,timeout):
