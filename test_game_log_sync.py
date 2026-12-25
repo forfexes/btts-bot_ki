@@ -76,9 +76,9 @@ class T(unittest.TestCase):
         self.assertEqual(max(r["match_date"] for r in out), "2026-10-20")
 
     def test_plan_writes_delta_only_new_and_recent(self):
-        out = [{"event_id": "2026-10-01:a", "match_date": "2026-10-01"},   # unveraendert, alt -> skip
-               {"event_id": "2026-11-30:a", "match_date": "2026-11-30"},   # juengst -> refresh
-               {"event_id": "2026-10-05:b", "match_date": "2026-10-05"}]   # neu -> schreiben
+        out = [{"player_key": "a", "event_id": "2026-10-01:a", "match_date": "2026-10-01"},   # unveraendert, alt -> skip
+               {"player_key": "a", "event_id": "2026-11-30:a", "match_date": "2026-11-30"},   # juengst -> refresh
+               {"player_key": "b", "event_id": "2026-10-05:b", "match_date": "2026-10-05"}]   # neu -> schreiben
         existing = {"2026-10-01:a": ("a", "2026-10-01"), "2026-11-30:a": ("a", "2026-11-30"),
                     "2026-09-01:c": ("c", "2026-09-01"), "legacyc": ("c", "2026-09-01")}
         write, stale = g.plan_writes(out, existing, today="2026-12-03", refresh_days=7)
@@ -164,3 +164,86 @@ class ApifMeasuredShotsTests(unittest.TestCase):
         with patch.object(g.requests, "post", return_value=Mock(ok=False, status_code=402, json=lambda: {})) as post:
             self.assertEqual(g.sync_update([a,b]), (0,75))
             self.assertEqual(post.call_count,1)
+
+
+class BoundedInventoryTests(unittest.TestCase):
+    def setUp(self):
+        from datetime import date
+        self.today = date(2026, 12, 25)
+
+    def row(self, player, day):
+        return {"player_key": player, "event_id": f"{day}:{player}", "match_date": day}
+
+    def test_bounds_follow_key_not_stored_date_and_exact_pair(self):
+        from unittest.mock import Mock, patch
+        old = self.row("alpha", "2026-10-01")
+        other = self.row("beta", "2026-10-02")
+        recent = self.row("recent", "2026-12-20")
+        response = [
+            [{"player_key": "unrelated", "event_id": "2026-10-01:unrelated"}],
+            [{"player_key": "alpha", "event_id": old["event_id"], "match_date": None}],
+            [],
+        ]
+        with patch.object(g.requests, "get", side_effect=[Mock(ok=True, json=lambda rows=r: rows) for r in response]) as get:
+            inventory = g.fetch_existing_keys([old, other, recent], self.today, 7)
+        self.assertEqual(inventory, {old["event_id"]: ("alpha", "2026-10-01")})
+        for i, call in enumerate(get.call_args_list):
+            params = call.kwargs["params"]
+            self.assertEqual(params["select"], "player_key,event_id")
+            self.assertEqual(params["and"], "(event_id.gte.2026-10-01,event_id.lt.2026-10-03)")
+            self.assertNotIn("match_date", params)
+            self.assertEqual(params["order"], "event_id.asc,player_key.asc")
+            self.assertEqual(params["offset"], str(i))
+        write, _ = g.plan_writes([old, other, recent], inventory, today=self.today, refresh_days=7)
+        self.assertEqual(write, [other, recent])
+        collision = {other["event_id"]: ("wrong player", other["match_date"])}
+        with self.assertRaises(ValueError):
+            g.plan_writes([other], collision, today=self.today, refresh_days=7)
+
+    def test_only_recent_no_inventory_network_call(self):
+        from unittest.mock import patch
+        rows = [self.row("today", "2026-12-25"), self.row("cutoff", "2026-12-18")]
+        with patch.object(g.requests, "get") as get:
+            self.assertEqual(g.fetch_existing_keys(rows, self.today, 7), {})
+            get.assert_not_called()
+        self.assertEqual(g.plan_writes(rows, {}, today=self.today, refresh_days=7)[0], rows)
+
+    def test_bad_canonical_identity_no_inventory_request(self):
+        from unittest.mock import patch
+        with patch.object(g.requests, "get") as get:
+            row = dict(self.row("real", "2026-10-01"), event_id="2026-10-01:wrong")
+            self.assertIsNone(g.fetch_existing_keys([row], self.today, 7))
+            get.assert_not_called()
+
+    def test_bad_inventory_and_duplicate_page_fail_closed(self):
+        from unittest.mock import Mock, patch
+        old = self.row("alpha", "2026-10-01")
+        for resp in ([Mock(ok=False, status_code=402)],
+                     [Mock(ok=True, json=lambda: {"error": "not a list"})],
+                     [Mock(ok=True, json=lambda: [dict(old, player_key="wrong identity")])],
+                     [Mock(ok=True, json=lambda: [old]), Mock(ok=True, json=lambda: [old])]):
+            with self.subTest(resp=resp), patch.object(g.requests, "get", side_effect=resp):
+                self.assertIsNone(g.fetch_existing_keys([old], self.today, 7))
+
+    def test_main_actual_bounded_inventory_never_rewrites_known_old_key(self):
+        from datetime import datetime, timedelta, timezone
+        from unittest.mock import Mock, patch
+        day = datetime.now(timezone.utc).date()
+        old_day = (day - timedelta(days=10)).isoformat()
+        recent_day = day.isoformat()
+        raw = [fpl(player_name="Old Alpha", match_date=old_day, match_id="1"),
+               fpl(player_name="Old Alpha", match_date=recent_day, match_id="2", shots=None),
+               fpl(player_name="Old Beta", player_id=356, match_date=old_day, match_id="1"),
+               fpl(player_name="Old Beta", player_id=356, match_date=recent_day, match_id="2")]
+        old = self.row("old alpha", old_day)
+        with patch.multiple(g, SB="https://example.invalid", SK="mock",
+                            fetch_all=Mock(return_value=raw)), patch.dict("os.environ", {"GAME_LOG_REFRESH_DAYS": "7"}), \
+             patch.object(g.requests, "get", side_effect=[Mock(ok=True, json=lambda: [old]), Mock(ok=True, json=lambda: [])]) as get, \
+             patch.object(g.requests, "post", return_value=Mock(ok=True)) as post, patch.object(g.requests, "delete") as delete:
+            self.assertEqual(g.main(), 0)
+        written = [row for call in post.call_args_list for row in call.kwargs["json"]]
+        self.assertEqual({row["event_id"] for row in written}, {f"{old_day}:old beta", f"{recent_day}:old alpha", f"{recent_day}:old beta"})
+        self.assertNotIn("shots", next(row for row in written if row["event_id"] == f"{recent_day}:old alpha"))
+        self.assertEqual(get.call_count, 2)
+        self.assertEqual(get.call_args_list[0].kwargs["params"]["and"], f"(event_id.gte.{old_day},event_id.lt.{(day - timedelta(days=9)).isoformat()})")
+        delete.assert_not_called()
