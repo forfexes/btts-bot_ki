@@ -11,6 +11,21 @@ Abschaltbar mit NETRATTLER_QUOTA_RETRY=0.
 """
 import os
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
+
+# Scoped opt-out for exact NULL-only repairs; default behavior unchanged.
+_NO_RETRIES = ContextVar("netrattler_no_retries", default=False)
+
+
+@contextmanager
+def without_retries():
+    token = _NO_RETRIES.set(True)
+    try:
+        yield
+    finally:
+        _NO_RETRIES.reset(token)
+
 
 _INSTALLED = False
 RETRY_STATUS = (402,)
@@ -66,6 +81,8 @@ def install() -> bool:
         return orig(self, request, **kwargs)
 
     def send(self, request, **kwargs):
+        if _NO_RETRIES.get():
+            return orig(self, request, **kwargs)
         resp = transient(self, request, **kwargs)
         url = str(getattr(request, "url", "") or "")
         global _FAILED_ROUNDS
