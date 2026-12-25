@@ -501,3 +501,88 @@ def test_candidate_rechecks_prematch_clock_before_upload(monkeypatch,phase):
         reserve.assert_called_once()
     confirm.assert_not_called()
     fake._send_photo.assert_not_called()
+
+
+@pytest.mark.parametrize("message_date,chat_id,message_id,expect_issue,expect_message", [
+    (1577836801,-123,99,True,99),   # actual Telegram date; not render time
+    (1577836800,-123,99,True,99),   # same second as render, no false mismatch
+    (1577836799,-123,99,False,99),  # older than this reservation
+    (None,-123,99,False,99),
+    ("1577836801",-123,99,False,99),
+    (True,-123,99,False,99),
+    (10**100,-123,99,False,99),
+    (4102444800,-123,99,False,99),  # future date
+    (1577836801,-999,99,False,None),
+    (1577836801,-123,0,False,None),
+])
+def test_candidate_issue_receipt_uses_only_original_telegram_message_time(
+        monkeypatch,message_date,chat_id,message_id,expect_issue,expect_message):
+    import netrattler_candidate_dispatch as dispatch
+    import netrattler_candidate_production as production
+    from datetime import datetime,timezone
+    from unittest.mock import Mock
+
+    now=datetime(2020,1,1,0,0,0,123456,tzinfo=timezone.utc)
+    record={"ticket_id":"qa","original_marker":"keep",
+            "quote_observed":True,"price_estimated":False,"bookmaker_odds":1.81}
+    state={"version":production.VERSION,"ticket_id":"qa","family":"builder",
+           "chat_id":"-123","rendered_at":now.isoformat(),"original":record}
+    sink=Mock()
+    sink._sb.return_value=("https://offline.invalid/netrattler_match_cards",{"Authorization":"qa"})
+    sink._telegram_card_caption.return_value=""
+    out=BytesIO()
+    Image.new("RGB",(600,600),"blue").save(out,format="PNG")
+    monkeypatch.setattr(production,"render",lambda *a,**k:out.getvalue())
+    monkeypatch.setattr(production,"snapshot",lambda *a,**k:dict(state))
+    monkeypatch.setattr(production,"_verify_prematch_at_send",lambda *a,**k:None)
+    # Use the real send -> ExactTransport -> Ledger.confirm; only I/O mocked.
+    # The original asset and quote record remains unmodified.
+    state["original"].update(home="QA A",away="QA B",kickoff=now.isoformat())
+    cid=dispatch._card_id(state)
+    sent={"message_id":message_id,"chat":{"id":chat_id},"date":message_date}
+    reserve=SimpleNamespace(ok=True,json=lambda:[{"card_id":cid,"message_id":0}])
+    response=SimpleNamespace(ok=True,json=lambda:{"ok":True,"result":sent})
+    confirm=SimpleNamespace(ok=True,json=lambda:[{"card_id":cid,"message_id":99}])
+    with patch.object(dispatch.requests,"post",side_effect=[reserve,response]) as post, \
+         patch.object(dispatch.requests,"patch",return_value=confirm) as patcher:
+        assert dispatch.dispatch(sink,"OFFLINE","-123","builder",record,now=now)==expect_message
+        assert post.call_count==2
+        pending=post.call_args_list[0].kwargs["json"]["entries"][0][1]["state"]
+        assert "telegram_issue_receipt" not in pending
+        if expect_message is None:
+            patcher.assert_not_called()
+            return
+        patcher.assert_called_once()
+        payload=patcher.call_args.kwargs["json"]
+        assert patcher.call_args.kwargs["params"]["message_id"]=="eq.0"
+        saved=payload["entries"][0][1]["state"]
+        assert saved["message_id"]==99 and saved["original"]==record
+        if expect_issue:
+            assert saved["telegram_issue_receipt"]=={
+                "issued_at":datetime.fromtimestamp(message_date,timezone.utc).isoformat(),
+                "source":"telegram.sendPhoto","chat_id":"-123","message_id":99}
+        else:
+            assert "telegram_issue_receipt" not in saved
+
+
+def test_candidate_issue_receipt_does_not_survive_a_second_attempt():
+    from netrattler_candidate_dispatch import ExactTransport
+    from unittest.mock import Mock
+    sink=Mock()
+    sink._telegram_card_caption.return_value=""
+    transport=ExactTransport(sink)
+    out=BytesIO()
+    Image.new("RGB",(600,600),"blue").save(out,format="PNG")
+    replies=[
+        SimpleNamespace(ok=True,json=lambda:{"ok":True,"result":{"message_id":99,"chat":{"id":-123},"date":1577836800}}),
+        SimpleNamespace(ok=True,json=lambda:{"ok":True,"result":{"message_id":100,"chat":{"id":-123}}}),
+        SimpleNamespace(ok=True,json=lambda:{"ok":True,"result":{"message_id":101,"chat":{"id":-999},"date":1577836801}}),
+    ]
+    with patch("netrattler_candidate_dispatch.requests.post",side_effect=replies) as post:
+        assert transport._send_photo("OFFLINE","-123","",out.getvalue(),print)==99
+        assert transport.issue_receipt["message_id"]==99
+        assert transport._send_photo("OFFLINE","-123","",out.getvalue(),print)==100
+        assert transport.issue_receipt is None
+        assert transport._send_photo("OFFLINE","-123","",out.getvalue(),print) is None
+        assert transport.issue_receipt is None
+        assert post.call_count==3

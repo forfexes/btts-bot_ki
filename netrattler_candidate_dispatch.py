@@ -64,7 +64,11 @@ class ExactTransport:
     """Do not retry a POST whose Telegram result is ambiguous."""
     def __init__(self,cards):
         self.cards=cards
+        self.issue_receipt=None
     def _send_photo(self,token,chat,caption,payload,log):
+        # Only this exact upload may supply the issue time; no stale receipt
+        # survives another attempt, even when a response is ambiguous.
+        self.issue_receipt=None
         from netrattler_telegram_safe_zone import append_safe_margin,assert_safe_margin
         png=append_safe_margin(payload)
         assert_safe_margin(payload,png)
@@ -78,6 +82,20 @@ class ExactTransport:
                 or result["message_id"]<=0
                 or str((result.get("chat") or {}).get("id"))!=str(chat)):
                 return None
+            # Telegram Message.date is its original Unix timestamp, not our
+            # render/insert clock. Missing or malformed dates never become a
+            # learning timestamp and do not change the transport outcome.
+            stamp=result.get("date")
+            if type(stamp) is int and stamp>0:
+                try:
+                    issued=datetime.fromtimestamp(stamp,timezone.utc)
+                    if issued<=datetime.now(timezone.utc):
+                        self.issue_receipt={"issued_at":issued.isoformat(),
+                                            "source":"telegram.sendPhoto",
+                                            "chat_id":str(chat),
+                                            "message_id":result["message_id"]}
+                except (OverflowError,OSError,ValueError):
+                    pass
             return result["message_id"]
         except (requests.RequestException,ValueError,TypeError,AttributeError):
             log("CANDIDATE_SEND_UNCONFIRMED: no retry of ambiguous upload")
@@ -85,8 +103,25 @@ class ExactTransport:
 
 def dispatch(cards,token,chat,family,record,log=print,*,now=None):
     ledger=Ledger(cards)
-    return send(ExactTransport(cards),token,chat,family,record,
-                reserve=ledger.reserve,confirm=ledger.confirm,log=log,now=now)
+    transport=ExactTransport(cards)
+
+    def confirm(state):
+        issue=transport.issue_receipt
+        # Bind response metadata to the *same* original atomic reservation.
+        # A successful photo without a trusted date remains a confirmed photo,
+        # but produces no learning timestamp.
+        if (issue is not None and issue["chat_id"]==state.get("chat_id")
+                and issue["message_id"]==state.get("message_id")):
+            try:
+                rendered=_stamp(state.get("rendered_at")).replace(microsecond=0)
+                if _stamp(issue["issued_at"])>=rendered:
+                    state=dict(state,telegram_issue_receipt=dict(issue))
+            except (ValueError,TypeError,AttributeError):
+                pass
+        return ledger.confirm(state)
+
+    return send(transport,token,chat,family,record,
+                reserve=ledger.reserve,confirm=confirm,log=log,now=now)
 
 def _de(v,d=1):
     return f"{float(v):.{d}f}".replace(".",",")
