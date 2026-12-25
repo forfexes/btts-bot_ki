@@ -457,7 +457,12 @@ def render_combo(legs, category="combo", result=None, total=None, total_label="G
         if mark:
             _text(d, (835, mid), mark, 80, 28, {"✔": GREEN, "✖": RED}.get(mark, GOLD))
         _gold(im, (930, y + 12, 1062, y + rh - 20), 16)
-        _text(d, (996, mid), f"{odds:.2f}", 110, 28 if rh > 60 else 24, (14, 10, 0))
+        if category == "cross_mix":
+            from premium_joint_formula import format_observed_leg_odds
+            leg_price = format_observed_leg_odds(odds)
+        else:
+            leg_price = f"{odds:.2f}"
+        _text(d, (996, mid), leg_price, 110, 28 if rh > 60 else 24, (14, 10, 0))
     yb = top + len(legs) * rh + 6
     _glow(im, (45, yb, 1077, yb + 84), GOLD, 26)
     if formula_total is not None:

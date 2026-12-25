@@ -98,7 +98,11 @@ def render_builder_card(pick):
         season_line=season_summary(leg.player,leg.team,leg.category,pick.match_date)
         if season_line:
             draw.text((185,y+119),fit(season_line,14,955),font=font(14),fill='#7899b5')
-        if leg.odds and leg.odds>1: center('@ '+f'{leg.odds:.2f}',1050,y+20,31,'#2EE6C5')
+        if leg.odds and leg.odds>1:
+            from premium_joint_formula import format_observed_leg_odds
+            label = (format_observed_leg_odds(leg.odds) if getattr(leg, "odds_observed", None) is True
+                     else f'{leg.odds:.2f}')
+            center('@ '+label,1050,y+20,31,'#2EE6C5')
     y=430+160*len(pick.legs)
     for level,prob in tiers:
         label=('Basis' if level==0 else f'Alle Linien +{level}') if getattr(pick,'tier_shift',False) else f'{level}+ bei allen Beinen'

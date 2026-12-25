@@ -172,7 +172,7 @@ def test_builder_normalization_retains_actual_provider_evidence():
         assert normalize_prop(dict(row,**bad)) is None
 
 
-def test_actual_builder_source_receipts_reach_existing_candidate_renderer():
+def test_actual_builder_source_receipts_reach_existing_candidate_renderer(monkeypatch):
     from datetime import timedelta
     from types import SimpleNamespace as Pick
     from netrattler_premium_live_bridge import builder_candidate_record, render_builder_candidate_qa
@@ -180,7 +180,7 @@ def test_actual_builder_source_receipts_reach_existing_candidate_renderer():
     from test_netrattler_five_owner_dynamic_qa import NOW,crest
     def raw(i):
         return dict(player="QA Player "+str(i),team="QA HOME",match="QA HOME vs QA AWAY",
-            market="Shots 2+",category="shots",line=2,odds=1.8,source="Pinnacle",
+            market="Shots 2+",category="shots",line=2,odds=1.875 if i == 1 else 1.425,source="Pinnacle",
             probability=0.8,ko=(NOW+timedelta(minutes=30)).isoformat(),
             fixture_id="fixture-123",home_id="home-2",away_id="away-9",
             player_id="p"+str(i),quote_id="receipt-"+str(i),
@@ -197,11 +197,45 @@ def test_actual_builder_source_receipts_reach_existing_candidate_renderer():
     record=builder_candidate_record(pick,crest_provider=badge,player_provider=player,now=NOW)
     assert record["formula_only"] is True and "combined_odds" not in record
     assert [x["quote_id"] for x in record["legs"]]==["receipt-1","receipt-2"]
+    assert [x["bookmaker_odds"] for x in record["legs"]]==[1.875,1.425]
+    from netrattler_builder_engine import BuilderPick, total_odds
+    persisted = BuilderPick(builder_id="QA-original", style="PAIR", variant="2L",
+                            legs=pick.legs,total_odds=total_odds(pick.legs),stake=0.25,
+                            estimated_odds=False,match_date=pick.match_date).to_row()
+    assert [x["odds"] for x in persisted["legs"]] == [1.875,1.425]
+    assert persisted["total_odds"] == round(1.875*1.425,2)
+    from premium_joint_formula import format_observed_leg_odds
+    assert format_observed_leg_odds(1.8) == "1.80"
+    assert format_observed_leg_odds(1.875) == "1.875"
+    import netrattler_five_owner_dynamic_qa as visual
+    texts=[]
+    original_text=visual._text
+    def capture(draw,text,*a,**kw):
+        texts.append(str(text))
+        return original_text(draw,text,*a,**kw)
+    monkeypatch.setattr(visual,"_text",capture)
     assert record["category"]=="builder"
     image=render_builder_candidate_qa(pick,crest_provider=badge,player_provider=player,now=NOW)
     with Image.open(BytesIO(image)) as im:
         assert im.format=="PNG"
         im.verify()
+    assert "@1.875" in texts and "@1.425" in texts
+    # The production Cross-Mix row renderer has a separate formatting path.
+    import netrattler_master_cards as master
+    cross_texts=[]
+    original_master_text=master._text
+    def capture_cross(draw,position,text,*a,**kw):
+        cross_texts.append(str(text))
+        return original_master_text(draw,position,text,*a,**kw)
+    monkeypatch.setattr(master,"_text",capture_cross)
+    cross_rows=[dict(match=f'Example fixture {i}',market="Shots 2+",
+                     odds=r["bookmaker_odds"],home_img=r["home_crest"],away_img=r["away_crest"])
+                for i,r in enumerate(record["legs"])]
+    cross_image=master.render_combo(cross_rows,"cross_mix",formula_total=persisted["total_odds"],
+                                    total_label=visual.FORMULA_QUOTE_LABEL)
+    with Image.open(BytesIO(cross_image)) as im:
+        im.verify()
+    assert "1.875" in cross_texts and "1.425" in cross_texts
     def unexpected(*args):
         pytest.fail("Invalid original source fetched an image")
     for edit in ({"quote_id":""},{"odds_observed":None},{"player_id":""},
