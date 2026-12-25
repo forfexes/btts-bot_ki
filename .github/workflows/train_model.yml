@@ -51,8 +51,10 @@ jobs:
           NETRATTLER_CALIBRATION_FOLDS: "2"
           NETRATTLER_RETRAIN_MIN_NEW_SAMPLES: "30"
           NETRATTLER_RETRAIN_MAX_AGE_DAYS: "3"
+          NETRATTLER_QUOTA_RETRIES: "0" # no retry of denied Supabase quota responses
           NETRATTLER_FORCE_RETRAIN: ${{ github.event.inputs.force || '0' }}
         run: |
+          set -e
           python train_model.py
           python netrattler_autolearn_v36.py --train || true
 

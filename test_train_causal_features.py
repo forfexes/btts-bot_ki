@@ -120,7 +120,11 @@ class CausalFeatures(unittest.TestCase):
             with self.subTest(response=response), patch.object(mod,"SUPABASE_URL","https://example.test"), \
                  patch.object(mod,"SUPABASE_KEY","qa"), patch.object(mod.requests,"get",side_effect=[
                      Mock(ok=True,json=lambda:[row]),response]) as get:
-                self.assertIsNone(mod._safe_rest_get("player_match_stats",{},page_size=1,max_pages=2,recent_day_keys=("id",)))
+                if response.status_code == 402:
+                    with self.assertRaisesRegex(mod.TrainingReadError, "HTTP 402"):
+                        mod._safe_rest_get("player_match_stats",{},page_size=1,max_pages=2,recent_day_keys=("id",))
+                else:
+                    self.assertIsNone(mod._safe_rest_get("player_match_stats",{},page_size=1,max_pages=2,recent_day_keys=("id",)))
                 self.assertEqual(get.call_count,2)
 
     def test_paging_cap_one_day_and_unbounded_elo_fail_closed(self):
@@ -141,6 +145,247 @@ class CausalFeatures(unittest.TestCase):
         self.assertEqual(df["stat_coverage"].tolist(),[0.5,0.5])
         empty = mod.add_market_odds_features(pd.DataFrame({"shots_home":[5]}))
         self.assertEqual(empty["stat_coverage"].tolist(),[0.0])
+
+
+class TrainingInputTransport(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(mod, "SUPABASE_URL", "https://synthetic.invalid"))
+        self.enterContext(patch.object(mod, "SUPABASE_KEY", "offline"))
+        self.enterContext(patch.object(mod, "OPENFOOTBALL_SOURCES", []))
+        self.enterContext(patch.object(mod, "FD_CO_UK_SEASONS", []))
+
+    @staticmethod
+    def response(status=200, body=None, headers=None):
+        return Mock(status_code=status, ok=status < 300,
+                    json=lambda: [] if body is None else body,
+                    headers=headers or {}, text="")
+
+    def test_actual_main_aborts_at_first_quota_probe_even_when_forced(self):
+        import types, sys, os
+        registry = types.SimpleNamespace(training_fingerprint=Mock(), should_retrain=Mock())
+        with patch.dict(sys.modules, {"netrattler_model_registry_v37": registry}), \
+             patch.dict(os.environ, {"NETRATTLER_FORCE_RETRAIN":"1"}), \
+             patch.object(mod.requests, "get", return_value=self.response(402)) as get, \
+             patch.object(mod, "load_all_matches") as load, \
+             patch.object(mod, "save_model_to_supabase") as save:
+            with self.assertRaisesRegex(mod.TrainingReadError, "HTTP 402"):
+                mod.main()
+        get.assert_called_once()
+        self.assertEqual(get.call_args.kwargs["params"]["select"], "match_date,created_at")
+        load.assert_not_called()
+        save.assert_not_called()
+        registry.training_fingerprint.assert_not_called()
+
+    def test_actual_main_never_promotes_partial_odds_after_quota(self):
+        # External sources are synthetic; actual load_all_matches and second-page
+        # REST failure are exercised. No network, feature fitting or model save.
+        seen = []
+        def fetch(url, **kwargs):
+            t = url.split("/")[-1]; seen.append(t)
+            if t == "results.csv":
+                return self.response()
+            if t == "ml_tips":
+                self.assertEqual(kwargs["params"]["select"],
+                                 "id,date,league,home_team,away_team,actual_score,result")
+                self.assertEqual(kwargs["params"]["order"],"id.asc")
+                return self.response(headers={"content-range":"*/0"})
+            if t == "match_results":
+                self.assertNotIn("raw", kwargs["params"]["select"])
+                self.assertNotIn("*", kwargs["params"]["select"])
+                self.assertEqual(kwargs["params"]["order"],"match_date.asc,id.asc")
+                return self.response(body=[dict.fromkeys(kwargs["params"]["select"].split(",")) |
+                                           {"match_date":"2026-12-01","home_team":"A","away_team":"B",
+                                            "home_score":2,"away_score":1,"league":"offline"}])
+            if t == "football_historical_matches":
+                return self.response(404, {"code":"PGRST205"})
+            if t == "odds_history":
+                self.assertNotIn("raw",kwargs["params"]["select"])
+                self.assertEqual(kwargs["params"]["order"],"match_date.asc,captured_date.asc,source.asc,match_id.asc,market.asc,bookmaker.asc,selection.asc")
+                return (self.response(body=[dict.fromkeys(kwargs["params"]["select"].split(","))] * 1000) if kwargs["params"]["offset"] == 0
+                        else self.response(402))
+            self.fail("unexpected extra request")
+        with patch.object(mod, "_quick_input_guard", return_value=(True,"fixture","",0)), \
+             patch.object(mod.requests, "get", side_effect=fetch), \
+             patch.object(mod.requests, "post") as post, \
+             patch.object(mod, "_training_guard") as guard, \
+             patch.object(mod, "compute_elo_ratings") as features, \
+             patch.object(mod, "save_model_to_supabase") as save:
+            with self.assertRaisesRegex(mod.TrainingReadError,"HTTP 402"):
+                mod.main()
+        self.assertEqual(seen,["results.csv","ml_tips","match_results","football_historical_matches",
+                               "odds_history","odds_history"])
+        for action in (post, guard, features, save):
+            action.assert_not_called()
+
+    def test_only_expressly_absent_optional_table_is_allowed(self):
+        for table, body, success in (("football_historical_matches",{"code":"PGRST205"},True),
+                                     ("football_historical_matches",{"code":"other"},False),
+                                     ("match_results",{"code":"PGRST205"},False)):
+            with self.subTest(table=table,body=body), \
+                 patch.object(mod.requests,"get",return_value=self.response(404,body)) as get:
+                if success:
+                    self.assertEqual(mod._fetch_supabase_rows(table),[])
+                    self.assertEqual(mod._supabase_count_state(table)["count"],-1)
+                    self.assertEqual(get.call_count,2)
+                else:
+                    with self.assertRaises(mod.TrainingReadError):
+                        mod._fetch_supabase_rows(table)
+                    get.assert_called_once()
+        with patch.object(mod.requests,"get",side_effect=[self.response(body=[{}]*1000),
+                                                          self.response(404,{"code":"PGRST205"})]):
+            with self.assertRaises(mod.TrainingReadError):
+                mod._fetch_supabase_rows("football_historical_matches")
+
+    def test_malformed_and_inconsistent_short_pages_fail_closed(self):
+        for body, headers in (({},{}),([None],{}),([{}]*1001,{}),
+                              ([{}],{"content-range":"0-0/500"})):
+            with self.subTest(body_type=type(body), headers=headers), \
+                 patch.object(mod.requests,"get",return_value=self.response(body=body,headers=headers)) as get:
+                with self.assertRaises(mod.TrainingReadError):
+                    mod._fetch_supabase_rows("match_results")
+                get.assert_called_once()
+        for failure in (self.response(503), TimeoutError("offline"), self.response(body={"bad":1})):
+            with patch.object(mod.requests,"get",side_effect=[self.response(body=[{}]*1000),failure]) as get:
+                with self.assertRaises(mod.TrainingReadError):
+                    mod._fetch_supabase_rows("odds_history")
+                self.assertEqual(get.call_count,2)
+
+    def test_intentional_cap_and_count_probe_are_bounded(self):
+        with patch.object(mod.requests,"get",side_effect=[self.response(body=[{}]*1000),
+                                                          self.response(body=[{}])]) as get:
+            self.assertEqual(len(mod._fetch_supabase_rows("odds_history",limit_total=1001)),1001)
+            self.assertEqual([c.kwargs["params"]["limit"] for c in get.call_args_list],[1000,1])
+            self.assertEqual([c.kwargs["params"]["offset"] for c in get.call_args_list],[0,1000])
+        with patch.object(mod.requests,"get",return_value=self.response(headers={"content-range":"*/0"})) as get:
+            self.assertEqual(mod._supabase_count_state("player_game_log")["count"],0)
+            self.assertEqual(get.call_args.kwargs["params"]["select"],"match_date")
+        with patch.object(mod.requests,"get",return_value=self.response(body=[{"match_date":"2026-12-01","created_at":None}])):
+            with self.assertRaisesRegex(mod.TrainingReadError,"exact count"):
+                mod._supabase_count_state("match_results")
+
+    def test_player_and_elo_quota_never_becomes_neutral_context(self):
+        with patch.object(mod.requests,"get",return_value=self.response(402)) as get:
+            with self.assertRaisesRegex(mod.TrainingReadError,"HTTP 402"):
+                mod._safe_rest_get("player_game_log",{})
+            get.assert_called_once()
+        with patch.object(mod,"_safe_rest_get",side_effect=[[player("2026-06-01","first")],
+                                                           mod.TrainingReadError("HTTP 402")]) as get:
+            with self.assertRaisesRegex(mod.TrainingReadError,"HTTP 402"):
+                mod.load_player_prop_training_frame()
+            self.assertEqual(get.call_count,2)
+
+    @staticmethod
+    def settled_rows(start, end):
+        return [dict.fromkeys(mod._SETTLED_TIP_SELECT.split(",")) | {"id": i}
+                for i in range(start, end + 1)]
+
+    def test_settled_tips_one_page_now_and_paged_later(self):
+        for total in (255, 1000, 1001, 2503):
+            replies = []
+            for offset in range(0, total, 1000):
+                count = min(1000, total - offset)
+                replies.append(self.response(body=self.settled_rows(offset+1, offset+count),
+                    headers={"content-range":f"{offset}-{offset+count-1}/{total if offset == 0 else '*'}"}))
+            with self.subTest(total=total), patch.object(mod.requests,"get",side_effect=replies) as get:
+                self.assertEqual(len(mod._load_settled_tip_rows()), total)
+                self.assertEqual(get.call_count,len(replies))
+                calls = get.call_args_list
+                self.assertEqual(calls[0].kwargs["headers"]["Prefer"],"count=exact")
+                self.assertTrue(all("Prefer" not in call.kwargs["headers"] for call in calls[1:]))
+                self.assertEqual([int(call.kwargs["params"]["offset"]) for call in calls],
+                                 list(range(0,total,1000)))
+                self.assertTrue(all(call.kwargs["params"]["order"] == "id.asc" for call in calls))
+
+    def test_settled_cohort_intentional_cap_not_lowered_or_scanned_beyond(self):
+        with patch.object(mod.requests,"get",side_effect=[
+                self.response(body=self.settled_rows(1,1000),headers={"content-range":"0-999/5000"}),
+                self.response(body=self.settled_rows(1001,1001),headers={"content-range":"1000-1000/*"})]) as get:
+            self.assertEqual(len(mod._load_settled_tip_rows(limit_total=1001)),1001)
+            self.assertEqual([call.kwargs["params"]["limit"] for call in get.call_args_list],["1000","1"])
+            self.assertEqual(get.call_count,2)
+
+    def test_settled_midpage_denial_or_bad_range_never_returns_partial(self):
+        first=self.response(body=self.settled_rows(1,1000),headers={"content-range":"0-999/1002"})
+        failures=[
+            self.response(402),
+            self.response(body=self.settled_rows(1001,1002),headers={"content-range":"1001-1002/*"}),
+            self.response(body=self.settled_rows(1001,1001),headers={"content-range":"1000-1000/*"}),
+            self.response(body=self.settled_rows(1001,1002),headers={"content-range":"1000-1001/1003"}),
+            self.response(body=self.settled_rows(1000,1001),headers={"content-range":"1000-1001/*"}),
+            self.response(body=self.settled_rows(1001,1002),headers={"content-range":"invalid"}),
+        ]
+        for failure in failures:
+            with self.subTest(failure=failure), patch.object(mod.requests,"get",side_effect=[first,failure]) as get:
+                with self.assertRaises(mod.TrainingReadError):
+                    mod._load_settled_tip_rows()
+                self.assertEqual(get.call_count,2)
+
+    def test_settled_duplicate_id_and_invalid_bigint_are_rejected(self):
+        for invalid in (None, True, -1, 0, 2**63, "001", "1.0", "abc", 1.0):
+            with self.subTest(invalid=invalid), patch.object(mod.requests,"get",return_value=
+                self.response(body=[self.settled_rows(1,1)[0] | {"id":invalid}],
+                              headers={"content-range":"0-0/1"})):
+                with self.assertRaisesRegex(mod.TrainingReadError,"invalid native ID"):
+                    mod._load_settled_tip_rows()
+        with patch.object(mod.requests,"get",return_value=self.response(
+            body=[self.settled_rows(1,1)[0],self.settled_rows(1,1)[0] | {"id":"1"}],
+            headers={"content-range":"0-1/2"})):
+            with self.assertRaisesRegex(mod.TrainingReadError,"duplicate or unordered"):
+                mod._load_settled_tip_rows()
+
+    def test_actual_main_settled_midpage_denial_aborts_before_match_reads(self):
+        with patch.object(mod, "_quick_input_guard", return_value=(True,"fixture","",0)), \
+             patch.object(mod.requests, "get", side_effect=[
+                 self.response(), self.response(body=self.settled_rows(1,1000),
+                     headers={"content-range":"0-999/1001"}), self.response(402)]) as get, \
+             patch.object(mod.requests,"post") as post, \
+             patch.object(mod, "save_model_to_supabase") as save:
+            with self.assertRaisesRegex(mod.TrainingReadError,"HTTP 402"):
+                mod.main()
+        self.assertEqual([c.args[0].split("/")[-1] for c in get.call_args_list],
+                         ["results.csv","ml_tips","ml_tips"])
+        post.assert_not_called()
+        save.assert_not_called()
+
+    def test_truncated_settled_tip_page_blocks_actual_main(self):
+        with patch.object(mod, "_quick_input_guard", return_value=(True,"fixture","",0)), \
+             patch.object(mod.requests, "get", side_effect=[
+                 self.response(), self.response(body=[dict.fromkeys(
+                     ("id","date","league","home_team","away_team","actual_score","result"))],
+                     headers={"content-range":"0-0/2"})]) as get, \
+             patch.object(mod, "save_model_to_supabase") as save:
+            with self.assertRaisesRegex(mod.TrainingReadError,"incomplete exact-count"):
+                mod.main()
+        self.assertEqual(get.call_count,2)
+        save.assert_not_called()
+
+    def test_quota_during_existing_model_metadata_or_save_aborts(self):
+        with patch.object(mod.requests, "get", return_value=self.response(402)) as get:
+            with self.assertRaisesRegex(mod.TrainingReadError,"HTTP 402"):
+                mod._existing_model_meta("offline")
+            get.assert_called_once()
+        with patch.object(mod, "_keep_existing_model", return_value=False), \
+             patch.object(mod.requests, "post", return_value=self.response(402)) as post:
+            with self.assertRaisesRegex(mod.TrainingReadError,"HTTP 402"):
+                mod.save_model_to_supabase(object(), {"model_name":"offline"})
+            post.assert_called_once()
+
+    def test_global_quota_retry_zero_yields_one_transport_request(self):
+        import netrattler_quota_retry as retry
+        import os
+        # sitecustomize normally installs this wrapper at startup. Exercise
+        # exactly its actual Session.send closure with a synthetic transport.
+        sess = mod.requests.Session()
+        req = mod.requests.Request("GET","https://synthetic.invalid/rest/v1/match_results").prepare()
+        with patch.dict(os.environ,{"NETRATTLER_QUOTA_RETRIES":"0","NETRATTLER_QUOTA_RETRY":"1"}), \
+             patch.object(retry,"_INSTALLED",False),patch.object(retry,"_FAILED_ROUNDS",0), \
+             patch.object(retry.time,"sleep") as sleep, \
+             patch.object(mod.requests.sessions.Session,"send",return_value=self.response(402)) as transport:
+            self.assertEqual(retry._delays(),[])
+            self.assertTrue(retry.install())
+            self.assertEqual(sess.send(req).status_code,402)
+            transport.assert_called_once()
+            sleep.assert_not_called()
 
 
 if __name__ == "__main__":
