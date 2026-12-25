@@ -101,6 +101,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -117,7 +118,6 @@ jobs:
       - name: Check exact owner stadium PNG (no credentials)
         id: stadium-master
         run: |
-          python -m pytest -q -rs test_netrattler_stadium_portrait.py test_netrattler_card_team_form.py
           python - <<'PY'
           import os
           from netrattler_stadium_portrait import master_ready, MASTER
@@ -126,6 +126,12 @@ jobs:
               out.write('ready='+str(ready).lower()+'\n')
           print('MASTER_READY' if ready else 'MASTER_UPLOAD_REQUIRED: '+str(MASTER))
           PY
+      # Scheduled approved main runs execute this exact suite on the runtime runner,
+      # before any send, so repeating it here costs two minutes without adding coverage.
+      # All non-production, push and manual paths keep the independent offline QA.
+      - name: Strict stadium and team-form offline QA on non-production paths
+        if: ${{ github.event_name != 'schedule' || github.ref != 'refs/heads/main' || steps.stadium-master.outputs.ready != 'true' || !(vars.NETRATTLER_TG_PRODUCTION_APPROVED == 'true' || (vars.NETRATTLER_TG_PRODUCTION_APPROVED == '' && steps.owner-release.outputs.approved == 'true')) }}
+        run: python -m pytest -q -rs test_netrattler_stadium_portrait.py test_netrattler_card_team_form.py
       - name: Verify no send capability was granted
         run: echo 'NETRATTLER_OWNER_CARD_QA_PASS - NO TELEGRAM OR DATABASE WRITES'
 
@@ -143,6 +149,8 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
 
       - name: Setup Python 3.11
         uses: actions/setup-python@v5

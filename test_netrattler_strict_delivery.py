@@ -349,3 +349,83 @@ def test_builder_dedup_conflicting_fixture_or_card_terms_declined():
     assert picked in deduplicate_props([identical,booked])
     assert (picked.quote_id,picked.source,picked.odds) in {
         ("q1","Pinnacle",1.8),("q3","kambi_ub",2.2)}
+
+
+def test_card_history_empty_or_complete_candidates_skip_loaders():
+    from copy import deepcopy
+    from unittest.mock import patch
+    import netrattler_stats_match_cards as cards
+    complete = {"match":"QA Home vs QA Away", "homeForm":"WDL"}
+    for tips in ({}, {"btts":[], "over25":None, "1x2":()},
+                 {"btts":[complete, None, {"match":"invalid"}]}):
+        original = deepcopy(tips)
+        with patch.dict(cards.os.environ, {"ENABLE_CARD_HISTORY":"true"}), \
+             patch.dict(cards.STATS, {"history_ctx":99}), \
+             patch.object(cards, "_load_results") as results, \
+             patch.object(cards, "_load_github_matches") as github, \
+             patch.object(cards, "_load_history_from_supabase") as supabase:
+            log = Mock()
+            assert cards.attach_history_context(tips, log=log) == 0
+            assert cards.STATS["history_ctx"] == 0
+            log.assert_called_once()
+            results.assert_not_called()
+            github.assert_not_called()
+            supabase.assert_not_called()
+        assert tips == original
+
+
+def test_card_history_eligible_rows_preserve_history_fields_and_single_enrichment():
+    from unittest.mock import patch
+    import netrattler_stats_match_cards as cards
+    row = {"match":"QA Home vs QA Away", "exp_goals_home":2.75}
+    already = {"match":"QA Home vs QA Away", "homeForm":"DDD"}
+    original = dict(already)
+    # Same dict in more than one market must not be enriched twice.
+    tips = {"btts":[row], "over25":[row, already]}
+    rows = [{"match_date":f"2026-12-{day:02d}", "home_team":"QA Home",
+             "away_team":"QA Away", "home_score":2, "away_score":1}
+            for day in (1, 2, 3)]
+    other = {"match_date":"2026-12-03", "home_team":"Other Home",
+             "away_team":"Other Away", "home_score":2, "away_score":3}
+    with patch.dict(cards.os.environ, {"ENABLE_CARD_HISTORY":"true"}), \
+         patch.dict(cards.STATS, {}), \
+         patch.object(cards, "_load_results", return_value=rows) as results, \
+         patch.object(cards, "_load_github_matches", return_value=[other]) as github, \
+         patch.object(cards, "_load_history_from_supabase", return_value=[]) as supabase:
+        assert cards.attach_history_context(tips, log=Mock()) == 1
+        results.assert_called_once_with()
+        github.assert_called_once()
+        supabase.assert_called_once()
+        assert cards.STATS["history_ctx"] == 1
+    assert row["homeForm"] == "WWW" and row["awayForm"] == "LLL"
+    assert row["h2h_matches"] == 3 and row["h2h_btts"] == "3/3"
+    assert row["exp_goals_home"] == 2.75 and already == original
+
+
+def test_card_history_opaque_iterable_not_consumed_by_prefilter():
+    from unittest.mock import patch
+    import netrattler_stats_match_cards as cards
+    row = {"match":"QA Home vs QA Away"}
+    rows = [{"match_date":f"2026-12-{day:02d}", "home_team":"QA Home",
+             "away_team":"QA Away", "home_score":1, "away_score":0}
+            for day in (1, 2, 3)]
+    with patch.dict(cards.os.environ, {"ENABLE_CARD_HISTORY":"true"}), \
+         patch.dict(cards.STATS, {}), \
+         patch.object(cards, "_load_results", return_value=rows), \
+         patch.object(cards, "_load_github_matches", return_value=[]), \
+         patch.object(cards, "_load_history_from_supabase", return_value=[]):
+        assert cards.attach_history_context({"btts":iter([row])}, log=Mock()) == 1
+    assert row["homeForm"] == "WWW"
+
+
+def test_card_history_disabled_preserves_no_load():
+    from unittest.mock import patch
+    import netrattler_stats_match_cards as cards
+    with patch.dict(cards.os.environ, {"ENABLE_CARD_HISTORY":"false"}), \
+         patch.object(cards, "_load_results") as results, \
+         patch.object(cards, "_load_github_matches") as github, \
+         patch.object(cards, "_load_history_from_supabase") as supabase:
+        assert cards.attach_history_context({"btts":[{"match":"QA Home vs QA Away"}]}, log=Mock()) == 0
+        results.assert_not_called()
+        github.assert_not_called()
+        supabase.assert_not_called()
