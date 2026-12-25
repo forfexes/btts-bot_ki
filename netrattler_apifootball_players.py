@@ -21,6 +21,54 @@ def _i(v):
         return 0
 
 
+def _native_id(value):
+    return type(value) is int and value > 0
+
+
+def _daily_identity(fx, day):
+    """Exact provider fixture identity for UTC day and regular-time finished games."""
+    if not isinstance(fx, dict):
+        return None
+    f, league, teams = fx.get("fixture"), fx.get("league"), fx.get("teams")
+    if not all(isinstance(x, dict) for x in (f, league, teams)):
+        return None
+    h, a = teams.get("home"), teams.get("away")
+    status = f.get("status")
+    if not all(isinstance(x, dict) for x in (h, a, status)) or status.get("short") != "FT":
+        return None
+    fid, lid, hid, aid = f.get("id"), league.get("id"), h.get("id"), a.get("id")
+    if not all(_native_id(x) for x in (fid, lid, hid, aid)) or hid == aid:
+        return None
+    if any(not isinstance(team.get("name"), str) or not team["name"].strip() for team in (h, a)):
+        return None
+    try:
+        kickoff = dt.datetime.fromisoformat(f["date"].replace("Z", "+00:00"))
+        if kickoff.utcoffset() != dt.timedelta(0) or kickoff.date().isoformat() != day:
+            return None
+    except (KeyError, AttributeError, TypeError, ValueError):
+        return None
+    return fid, lid, kickoff.isoformat(), hid, aid, h["name"], a["name"]
+
+
+def verified_daily_fixtures(payload, day):
+    """Deduplicate exact native fixture copies; contradictory copies invalidate the ID."""
+    accepted, conflicts = {}, set()
+    for fx in payload if isinstance(payload, list) else []:
+        f = fx.get("fixture") if isinstance(fx, dict) else None
+        fid = f.get("id") if isinstance(f, dict) else None
+        if not _native_id(fid):
+            continue
+        identity = _daily_identity(fx, day)
+        if identity is None:
+            conflicts.add(fid)
+            continue
+        if fid in accepted and accepted[fid][0] != identity:
+            conflicts.add(fid)
+        else:
+            accepted[fid] = (identity, fx)
+    return [fx for fid, (_, fx) in accepted.items() if fid not in conflicts]
+
+
 def pick_fixtures(resp, known, limit):
     known_ids = {str(fid) for fid in known}
     ft = [x for x in resp if (x.get("fixture") or {}).get("status", {}).get("short") == "FT"
@@ -42,15 +90,21 @@ def parse_players(resp, fx):
     fid = fx["fixture"]["id"]
     for t in resp or []:
         for p in t.get("players") or []:
-            s = (p.get("statistics") or [{}])[0]
+            stats = p.get("statistics") or []
+            if not isinstance(stats, list) or len(stats) != 1 or not isinstance(stats[0], dict):
+                continue
+            s = stats[0]
             g = s.get("games") or {}
-            if not _i(g.get("minutes")):
+            if not isinstance(g, dict):
+                continue
+            minutes = _stat(g.get("minutes"))
+            if not minutes:
                 continue
             rows.append({
                 "fixture_id": fid, "player_id": p["player"]["id"], "player_name": p["player"].get("name"),
                 "team": (t.get("team") or {}).get("name"), "league_id": (fx.get("league") or {}).get("id"),
                 "match_date": (fx["fixture"].get("date") or "")[:10] or None,
-                "minutes": _i(g.get("minutes")), "position": g.get("position"),
+                "minutes": minutes, "position": g.get("position"),
                 "shots": _stat((s.get("shots") or {}).get("total")), "shots_on": _stat((s.get("shots") or {}).get("on")),
                 "fouls_committed": _stat((s.get("fouls") or {}).get("committed")),
                 "fouls_drawn": _stat((s.get("fouls") or {}).get("drawn")),
@@ -58,6 +112,67 @@ def parse_players(resp, fx):
                 "tackles": _stat((s.get("tackles") or {}).get("total")), "passes": _stat((s.get("passes") or {}).get("total")),
             })
     return rows
+
+
+def verified_daily_player_rows(payload, fx, day):
+    """Only import independently identified two-sided participation blocks.
+
+    A missing metric on an observed positive-minute player remains unknown.
+    A fixture with an incomplete/contradictory squad must not become known
+    merely because a few rows could be parsed.
+    """
+    if _daily_identity(fx, day) is None or not isinstance(payload, list) or len(payload) != 2:
+        return []
+    expected = {fx["teams"][side]["id"]: fx["teams"][side]["name"] for side in ("home", "away")}
+    seen_teams, seen_players, normalized = set(), set(), []
+    # Only known numeric fields used by parse_players; invalid/missing values
+    # are not rendered as zero. Positive cells with unknown participation
+    # contradict the absence of positive-minute evidence.
+    groups = {"shots": ("total", "on"), "fouls": ("committed", "drawn"),
+              "cards": ("yellow", "red"), "tackles": ("total",), "passes": ("total",)}
+    for block in payload:
+        if not isinstance(block, dict) or not isinstance(block.get("team"), dict):
+            return []
+        tid = block["team"].get("id")
+        players = block.get("players")
+        if not _native_id(tid) or tid not in expected or tid in seen_teams or not isinstance(players, list):
+            return []
+        seen_teams.add(tid)
+        played = []
+        for p in players:
+            if not isinstance(p, dict) or not isinstance(p.get("player"), dict):
+                return []
+            person, stats = p["player"], p.get("statistics")
+            pid, name = person.get("id"), person.get("name")
+            if (not _native_id(pid) or pid in seen_players
+                    or not isinstance(name, str) or not name.strip()
+                    or not isinstance(stats, list) or len(stats) != 1 or not isinstance(stats[0], dict)):
+                return []
+            seen_players.add(pid)
+            s, g = stats[0], stats[0].get("games")
+            if not isinstance(g, dict) or "minutes" not in g:
+                return []
+            raw_minutes = g["minutes"]
+            minutes = _stat(raw_minutes)
+            if raw_minutes is not None and minutes is None:
+                return []
+            for group, fields in groups.items():
+                metric = s.get(group)
+                if metric is not None and not isinstance(metric, dict):
+                    return []
+                if not minutes and metric and any((_stat(metric.get(f)) or 0) > 0 for f in fields):
+                    return []
+            if minutes:
+                played.append(p)
+        if len(played) < 11:
+            return []
+        # Bind the team name to the exact native fixture ID, never use a
+        # missing or conflicting display name from the player block.
+        normalized.append({"team": {"id": tid, "name": expected[tid]}, "players": played})
+    if seen_teams != set(expected):
+        return []
+    rows = parse_players(normalized, fx)
+    return rows if len(rows) == sum(len(block["players"]) for block in normalized) else []
 
 
 def post_with_retry(url, rows, headers, tries=4, pause=3.0):
@@ -133,7 +248,16 @@ def fetch_players(H, fixture_id, wait=65):
     for attempt in (0, 1):
         r = requests.get(B + "/fixtures/players", headers=H, params={"fixture": fixture_id}, timeout=30)
         try:
-            return checked_response(r)
+            rows = checked_response(r)
+            body = r.json()  # same response; no extra request
+            params = body.get("parameters")
+            if isinstance(params, dict) and "fixture" in params:
+                echoed = params["fixture"]
+                if isinstance(echoed, bool) or str(echoed) != str(fixture_id):
+                    return []
+            if "results" in body and (isinstance(body["results"], bool) or str(body["results"]) != str(len(rows))):
+                return []
+            return rows
         except RuntimeError as e:
             if attempt == 0 and is_rate_limited(e):
                 time.sleep(wait)
@@ -161,9 +285,9 @@ def run():
         print(f"PAUSED: DB >= {BULK_PAUSE_MB:.0f} MB, Spieler-Import ausgesetzt (Reserve fuer Tipps/Settlement)")
         return 0
     H = {"x-apisports-key": KEYS[0]}
-    d = (dt.date.today() - dt.timedelta(days=1)).isoformat()
+    d = (dt.datetime.now(dt.timezone.utc).date() - dt.timedelta(days=1)).isoformat()
     try:
-        resp = checked_response(requests.get(B + "/fixtures", headers=H, params={"date": d}, timeout=30))
+        resp = checked_response(requests.get(B + "/fixtures", headers=H, params={"date": d, "timezone": "UTC"}, timeout=30))
     except RuntimeError as e:
         if is_quota_exhausted(e):
             print("QUOTA: API-Football-Tageskontingent erschoepft, Spieler-Import ausgesetzt (rows=0)")
@@ -172,16 +296,20 @@ def run():
             report_suspended()
             return 0
         raise
-    ids = [str(x["fixture"]["id"]) for x in resp]
+    candidates = verified_daily_fixtures(resp, d)
+    ids = [str(x["fixture"]["id"]) for x in candidates]
     k = get_with_retry(f"{SB}/rest/v1/apif_player_match?select=fixture_id&fixture_id=in.({','.join(ids)})",
                        _sb()) if ids else None
     if k is not None:
         k.raise_for_status()
     known = {x["fixture_id"] for x in k.json()} if k is not None else set()
     saved = 0
-    for fx in pick_fixtures(resp, known, MAX_REQ - 1):
+    partial = 0
+    selected = pick_fixtures(candidates, known, MAX_REQ - 1)
+    print(f"daily eligible fixtures={len(candidates)} selected={len(selected)} existing_markers={len(known)}; existing fixture IDs are skipped, historical completeness unverified")
+    for fx in selected:
         try:
-            rows = parse_players(fetch_players(H, fx["fixture"]["id"]), fx)
+            rows = verified_daily_player_rows(fetch_players(H, fx["fixture"]["id"]), fx, d)
         except RuntimeError as e:
             if is_rate_limited(e):
                 # Minutenlimit trotz Wartezeit: bereits gespeicherte Spiele bleiben, Rest folgt im naechsten Lauf.
@@ -191,12 +319,15 @@ def run():
                 print(f"QUOTA: API-Football-Tageskontingent erschoepft, stop early with rows={saved}")
                 break
             raise
+        if not rows:
+            partial += 1
+            print(f"::warning::API-Football fixture {fx['fixture']['id']} incomplete or invalid player blocks; not written")
         if rows:
             p = post_with_retry(f"{SB}/rest/v1/apif_player_match", rows,
                                 _sb({"Prefer": "resolution=ignore-duplicates"}))
             p.raise_for_status()
             saved += len(rows)
-    print("rows", saved)
+    print("rows", saved, "submitted and acknowledged (not independently counted inserts); partial_or_invalid_fixtures", partial)
     return saved
 
 
