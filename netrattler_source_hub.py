@@ -173,6 +173,8 @@ def source_health_snapshot() -> List[Dict[str, Any]]:
             "enabled": src.enabled,
             "package": src.package,
             "package_ok": package_ok,
+            "evidence_scope": "registry_only",
+            "imported_rows_verified": False,
             "requires_playwright": src.requires_playwright,
             "license_note": src.license_note,
             "checked_at": datetime.now(timezone.utc).isoformat(),
@@ -379,8 +381,8 @@ def persist_source_health(url: str = "", key: str = "") -> int:
         rows.append({
             "component": "source_hub:" + row["source"],
             "status": "enabled" if row["enabled"] else "disabled",
-            "row_count": 1 if row.get("package_ok") else 0,
-            "message": f"{row['repo']} | {row['role']} | package_ok={row.get('package_ok')}",
+            "row_count": 0,  # configuration/package check is not imported data
+            "message": f"{row['repo']} | {row['role']} | package_ok={row.get('package_ok')} | registry_only; imported_rows_unverified",
             "checked_at": row["checked_at"],
         })
     return supabase_upsert("best_database_status", rows, conflict="component", url=url, key=key)

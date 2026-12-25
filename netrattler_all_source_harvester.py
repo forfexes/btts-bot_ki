@@ -17,7 +17,7 @@ SUPABASE_SERVICE_ROLE_KEY  empfohlen
 SUPABASE_KEY               fallback
 GITHUB_TOKEN               optional, höhere Rate Limits
 THESPORTSDB_API_KEY        optional
-ENABLE_SOCCERDATA=1        standard, nutzt soccerdata wenn installiert
+ENABLE_SOCCERDATA=0        dieser Harvester nutzt keine blockierten/veralteten Adapter
 MAX_STATSBOMB_MATCHES=40
 MAX_OPENFOOTBALL_FILES=80
 MAX_FOOTBALL_DATA_ROWS_PER_CSV=800
@@ -43,6 +43,8 @@ import requests
 SUPABASE_URL = (os.getenv("SUPABASE_URL") or "").rstrip("/")
 SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_KEY") or ""
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN") or ""
+
+COLLECTION_STATUS: Dict[str, Dict[str, Any]] = {}
 
 NOW = datetime.now(timezone.utc).isoformat()
 TODAY = datetime.now(timezone.utc).date().isoformat()
@@ -216,22 +218,24 @@ def lake_insert_pg(dsn: str, rows: List[Dict[str, Any]], keep_days: int) -> Tupl
     return ok, len(rows) - ok
 
 
-def push_lake(rows: List[Dict[str, Any]]) -> None:
+def push_lake(rows: List[Dict[str, Any]]) -> Tuple[int, int]:
+    """Report acknowledged archive payloads, not newly inserted rows."""
     dsn = os.getenv("DATA_LAKE_DSN", "")
     if dsn.startswith("postgres"):
         try:
             ok, fail = lake_insert_pg(dsn, rows, int(os.getenv("DATA_LAKE_KEEP_DAYS", "0")))
             log(f"data_lake (archive): {ok} ok / {fail} fail")
-            return
+            return ok, fail
         except Exception as e:
             # never fall back to main: the main project is at its size limit
             log(f"data_lake archive write failed, rows dropped: {str(e)[:160]}", "WARN")
-            return
+            return 0, len(rows)
     if os.getenv("DATA_LAKE_MAIN_FALLBACK", "0") != "1":
         log(f"data_lake: no archive DSN — {len(rows)} rows not stored (main project protected)", "WARN")
-        return
+        return 0, len(rows)
     ok, fail = sb_insert("netrattler_data_lake_raw", rows, on_conflict="data_hash")
     log(f"data_lake: {ok} ok / {fail} fail")
+    return ok, fail
 
 
 # ─────────────────────────────────────────────────────────────
@@ -443,7 +447,10 @@ def collect_github_discovery() -> None:
     rows = list(uniq.values())
     ok, fail = sb_insert("netrattler_source_discovery", rows, on_conflict="data_hash")
     log(f"github discovery: {len(rows)} repos | {ok} ok / {fail} fail")
-    push_lake(lake)
+    archive_ok, archive_fail = push_lake(lake)
+    COLLECTION_STATUS["github_discovery"] = {"kind": "registry_only", "discovered": len(rows),
+        "registry_acknowledged": ok, "registry_failed": fail, "archive_acknowledged": archive_ok,
+        "archive_failed": archive_fail, "normalized_imported": 0}
 
 
 # ─────────────────────────────────────────────────────────────
@@ -585,12 +592,27 @@ def avg_rows_from_match_stats(rows: List[Dict[str, Any]], source: str) -> List[D
     return out
 
 
+# Verified V2 column projection. V2 id is mandatory BIGINT with no default,
+# identity or trigger; there is no safe allocation namespace in this importer.
+# Do not send these candidates to either V2 or V1 until ID allocation is solved.
+_STATSBOMB_V2_COLS = (
+    "player", "team", "match", "league", "date", "source", "match_id",
+    "shots", "shots_on_target", "fouls_committed", "fouls_won", "tackles",
+    "yellow_cards", "data_hash", "collected_at",
+)
+
+
+def statsbomb_v2_projection(row):
+    return {key: row[key] for key in _STATSBOMB_V2_COLS if key in row}
+
+
 def collect_statsbomb_open_data() -> None:
     max_matches = int(os.getenv("MAX_STATSBOMB_MATCHES", "40"))
     try:
         comps = http_get(f"{SB_BASE}/competitions.json")
     except Exception as e:
         log(f"StatsBomb competitions: {str(e)[:160]}", "WARN")
+        COLLECTION_STATUS["statsbomb_open_data"] = {"state": "source_failed", "normalized_imported": 0}
         return
 
     # latest/relevant competitions first
@@ -647,17 +669,24 @@ def collect_statsbomb_open_data() -> None:
             match_stat_rows.extend(statbomb_event_to_player_stats(events, mi))
             used_matches += 1
 
-    log(f"StatsBomb: matches={used_matches}, player_match_rows={len(match_stat_rows)}")
-    push_lake(lake_rows)
-    ok, fail = sb_insert("player_match_stats", match_stat_rows, on_conflict="data_hash")
-    log(f"player_match_stats StatsBomb: {ok} ok / {fail} fail")
+    candidates = [statsbomb_v2_projection(row) for row in match_stat_rows]
+    log(f"StatsBomb: matches={used_matches}, player_match_candidates={len(candidates)}")
+    archive_ok, archive_fail = push_lake(lake_rows)
+    state = "archive_only_id_allocation_blocked" if archive_ok and not archive_fail else "archive_unconfirmed"
+    COLLECTION_STATUS["statsbomb_open_data"] = {
+        "state": state, "matches": used_matches, "normalized_candidates": len(candidates),
+        "normalized_imported": 0, "normalized_deferred": len(candidates),
+        "archive_acknowledged": archive_ok, "archive_failed": archive_fail,
+        "archive_evidence": "match metadata, provider URL, event count and first 20 events only",
+    }
+    log(f"StatsBomb V2 normalized import deferred: {len(candidates)} candidates, 0 imported; "
+        "raw column absent and mandatory id has no allocation rule", "WARN")
 
     # player_avg_stats is a Supabase VIEW in this repo, not a writable table.
     # The view recalculates averages from player_match_stats automatically.
     # Do not insert here, otherwise Supabase returns PGRST204 if the view schema
     # does not contain legacy columns such as "avg".
-    avg_rows = avg_rows_from_match_stats(match_stat_rows, "StatsBombOpenData")
-    log(f"player_avg_stats StatsBomb: view-only — {len(avg_rows)} averages skipped, calculated by DB view")
+    log("player_avg_stats StatsBomb: view-only; no new normalized data, no new averages imported")
 
 
 # ─────────────────────────────────────────────────────────────
@@ -893,60 +922,17 @@ def df_to_records(df: Any, limit: int = 2500) -> List[Dict[str, Any]]:
 
 
 def collect_soccerdata_optional() -> None:
-    if os.getenv("ENABLE_SOCCERDATA", "1") != "1":
-        log("soccerdata optional: ENABLE_SOCCERDATA=0 — nur registriert, nicht ausgeführt")
-        return
-
-    try:
-        import soccerdata as sd  # type: ignore
-    except Exception as e:
-        log(f"soccerdata nicht installiert/importierbar: {e}", "WARN")
-        return
-
-    leagues = [x.strip() for x in os.getenv("SOCCERDATA_LEAGUES", "ENG-Premier League,ESP-La Liga,ITA-Serie A,GER-Bundesliga,FRA-Ligue 1").split(",") if x.strip()]
-    seasons = [x.strip() for x in os.getenv("SOCCERDATA_SEASONS", "2025-2026,2024-2025").split(",") if x.strip()]
-    rows = []
-
-    # FootballData via soccerdata
-    try:
-        fd = sd.FootballData(leagues=leagues, seasons=seasons)
-        games = fd.read_games()
-        recs = df_to_records(games, 3000)
-        rows.append(data_lake_row("soccerdata.FootballData", "python_package", "games", {"rows": recs}, category="games"))
-        log(f"soccerdata FootballData rows={len(recs)}")
-    except Exception as e:
-        log(f"soccerdata FootballData: {str(e)[:140]}", "WARN")
-
-    # FBref player stats
-    try:
-        fb = sd.FBref(leagues=leagues, seasons=seasons)
-        for stat_type in ["standard", "shooting", "misc", "defense", "passing", "playing_time"]:
-            try:
-                df = fb.read_player_season_stats(stat_type=stat_type)
-                recs = df_to_records(df, 3000)
-                rows.append(data_lake_row("soccerdata.FBref", "python_package", "player_season_stats", {"stat_type": stat_type, "rows": recs}, category=stat_type))
-                log(f"soccerdata FBref {stat_type} rows={len(recs)}")
-            except Exception as e:
-                log(f"soccerdata FBref {stat_type}: {str(e)[:120]}", "WARN")
-    except Exception as e:
-        log(f"soccerdata FBref init: {str(e)[:140]}", "WARN")
-
-    # Understat where available
-    try:
-        us = sd.Understat(leagues=leagues, seasons=seasons)
-        for method in ["read_team_match_stats", "read_player_season_stats", "read_schedule"]:
-            if hasattr(us, method):
-                try:
-                    df = getattr(us, method)()
-                    recs = df_to_records(df, 3000)
-                    rows.append(data_lake_row("soccerdata.Understat", "python_package", method, {"rows": recs}, category=method))
-                    log(f"soccerdata Understat {method} rows={len(recs)}")
-                except Exception as e:
-                    log(f"soccerdata Understat {method}: {str(e)[:120]}", "WARN")
-    except Exception as e:
-        log(f"soccerdata Understat init: {str(e)[:140]}", "WARN")
-
-    push_lake(rows)
+    # No callable adapter in this routine was healthy. FootballData is not a
+    # soccerdata class (and the direct Football-Data importer already runs).
+    # FBref returned CAPTCHA/access errors and Understat invalid JSON; no
+    # initialization/retries/browser fallbacks until separately verified.
+    COLLECTION_STATUS["soccerdata_all_adapters"] = {
+        "state": "skipped_unverified", "normalized_imported": 0,
+        "football_data": "unsupported_class_direct_importer_available",
+        "fbref": "access_blocked", "understat": "invalid_response",
+    }
+    log("soccerdata skipped: FootballData class unavailable; FBref/Understat blocked; "
+        "direct Football-Data collector remains independent", "WARN")
 
 
 
@@ -975,8 +961,10 @@ def write_local_summary() -> None:
             "SUPABASE_URL": bool(SUPABASE_URL),
             "SUPABASE_KEY": bool(SUPABASE_KEY),
             "GITHUB_TOKEN": bool(GITHUB_TOKEN),
-            "ENABLE_SOCCERDATA": os.getenv("ENABLE_SOCCERDATA", "1"),
+            "ENABLE_SOCCERDATA": os.getenv("ENABLE_SOCCERDATA", "0"),
         },
+        "source_registry_only": True,
+        "collection_status": COLLECTION_STATUS,
         "sources": KNOWN_SOURCES,
         "github_queries": GITHUB_QUERIES,
     }
@@ -1003,6 +991,7 @@ def run_source_hub_v30() -> None:
 # ─────────────────────────────────────────────────────────────
 
 def main() -> int:
+    COLLECTION_STATUS.clear()
     log("=" * 70)
     log("NETRATTLER ALL SOURCE HARVESTER startet")
     log("=" * 70)
@@ -1039,6 +1028,8 @@ def main() -> int:
                 fut.result()
             except Exception as e:
                 log(f"{name} HARD FAIL: {str(e)[:240]}", "ERROR")
+                if name == "statsbomb_open_data":
+                    COLLECTION_STATUS[name] = {"state": "source_failed", "normalized_imported": 0}
 
     # soccerdata is optional/heavy and can have process/global caches: keep it isolated.
     log("--- soccerdata_all_adapters ---")
@@ -1060,8 +1051,8 @@ def main() -> int:
 
     write_local_summary()
     run_source_hub_v30()
-    log("Fertig.")
-    return 0
+    log("Fertig: registrierte Quellen sind kein Nachweis importierter Daten.")
+    return 1 if COLLECTION_STATUS.get("statsbomb_open_data", {}).get("state") in ("source_failed", "archive_unconfirmed") else 0
 
 
 if __name__ == "__main__":
