@@ -2293,11 +2293,11 @@ def _log_complete_receipt_funnel(raw_props, normalized, logger):
     """Count only structural receipts; never infer eligibility or emit raw identifiers."""
     from collections import Counter
     # An exact normalized row may represent several duplicate source rows.
-    retained = {json.dumps(asdict(leg), sort_keys=True, ensure_ascii=True)
-                for leg in normalized}
     counts = Counter()
     previous_reject = _LAST_REJECT[0]
     try:
+        retained = {json.dumps(asdict(leg), sort_keys=True, ensure_ascii=True)
+                    for leg in normalized}
         for row in raw_props:
             if not isinstance(row, dict) or not builder_pool_quote_counts([row])["receipt_fields_present"]:
                 continue
@@ -2311,13 +2311,29 @@ def _log_complete_receipt_funnel(raw_props, normalized, logger):
                            "g_implied", "g_no_history", "g_min_edge", "g_max_edge",
                            "g_model_ratio", "g_unmodelled"}
                 counts["normalize_" + (gate if gate in allowed else "other")] += 1
+            # PropLeg collapses quote/odds observation to one flag and
+            # denotes estimated prices in one field. Check the equivalent
+            # structural receipt projection before attributing dedup outcomes.
+            elif not (math.isfinite(leg.odds) and leg.odds > 1
+                      and is_bookmaker_source(leg.source)
+                      and leg.estimated is False and leg.odds_observed is True
+                      and all(str(getattr(leg, k) or "").strip() for k in (
+                          "fixture_id", "home_id", "away_id", "player_id",
+                          "player_team_id", "quote_id", "quote_observed_at"))
+                      and str(leg.home_id).strip() != str(leg.away_id).strip()):
+                counts["normalized_receipt_fields_missing"] += 1
             elif json.dumps(asdict(leg), sort_keys=True, ensure_ascii=True) in retained:
                 counts["normalized_identity_present"] += 1
             else:
                 counts["normalized_identity_absent"] += 1
+    except Exception:
+        # Diagnostics are not a new availability gate, even for unexpected
+        # normalization/serialization failures. Never log the exception payload.
+        counts = Counter({"unavailable": 1})
     finally:
         _LAST_REJECT[0] = previous_reject
-    counts.setdefault("input_rows", 0)
+    if "unavailable" not in counts:
+        counts.setdefault("input_rows", 0)
     logger("MASTER BUILDER structural receipt funnel: "
            + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
 
