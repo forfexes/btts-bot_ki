@@ -117,13 +117,14 @@ def lineup_from_api_football(fixture, provider_lineups, *, observed_at):
         "confirmed_at": when.isoformat(),
     }
     found = set()
+    player_ids = set()
     for entry in provider_lineups:
         if not isinstance(entry, dict):
             raise ValueError("malformed_provider_lineup")
         team = entry.get("team") or {}
         if not isinstance(team, dict):
             raise ValueError("malformed_provider_team")
-        tid = team.get("id")
+        tid = _ident(team.get("id"), "provider_team_id")
         side = "home" if tid == hid else "away" if tid == aid else None
         if side is None or tid in found:
             raise ValueError("provider_team_does_not_match_fixture")
@@ -132,16 +133,188 @@ def lineup_from_api_football(fixture, provider_lineups, *, observed_at):
         if not isinstance(raw, list) or len(raw) != 11:
             raise ValueError("incomplete_starting_eleven")
         names = []
+        starters_by_id = {}
         for item in raw:
             if not isinstance(item, dict) or not isinstance(item.get("player"), dict):
                 raise ValueError("invalid_provider_starter")
             player = item["player"]
             if type(player.get("id")) is not int or player["id"] < 1:
                 raise ValueError("missing_provider_player_identity")
-            names.append(str(player.get("name") or "").strip())
-        result[side] = {"team_id": tid, "starters": names}
+            pid = player["id"]
+            if pid in player_ids:
+                raise ValueError("duplicate_provider_player_identity")
+            player_ids.add(pid)
+            name = str(player.get("name") or "").strip()
+            names.append(name)
+            starters_by_id[str(pid)] = name
+        result[side] = {"team_id": tid, "starters": names, "starters_by_id": starters_by_id}
     _lineup(fixture, result, when)
     return result
+
+
+def _starter_name(value):
+    """Exact Unicode identity; do not erase accents or punctuation."""
+    return " ".join(unicodedata.normalize("NFKC", str(value or "")).casefold().split())
+
+
+def _lineup_provenance_matches(row, lineup):
+    if "confirmed_starter" in row and row["confirmed_starter"] is not True:
+        return False
+    if "lineup_source" in row and row["lineup_source"] != lineup["source"]:
+        return False
+    if "lineup_confirmed_at" in row and _time(row["lineup_confirmed_at"]) != _time(lineup["confirmed_at"]):
+        return False
+    return True
+
+
+def confirmed_api_football_starter(row, fixture, lineup, *, now):
+    """Check a native quote row against a fresh exact API-Football XI.
+
+    Pure evidence adapter: no network, no guess from names alone, no mutation
+    or publication. Other providers need an independent ID crosswalk first.
+    """
+    def identifier(value):
+        if type(value) is int:
+            return _ident(value, "row_id")
+        if type(value) is str and value.isascii() and value.isdecimal():
+            number = int(value)
+            if str(number) == value:
+                return _ident(number, "row_id")
+        raise ValueError("row_id_invalid")
+
+    try:
+        clock = _time(now)
+        if not isinstance(row, dict) or row.get("fixture_provider") not in ("api-football", "apifootball"):
+            return False
+        if not isinstance(lineup, dict) or lineup.get("source") != "api_football":
+            return False
+        _lineup(fixture, lineup, clock)
+        if not _lineup_provenance_matches(row, lineup):
+            return False
+        event, hid, aid, home, away, kickoff = _fixture(fixture, clock)
+        if type(lineup.get("fixture_id")) is not int:
+            return False
+        if (identifier(row.get("fixture_id")) != event
+                or identifier(row.get("home_id")) != hid
+                or identifier(row.get("away_id")) != aid
+                or _time(row.get("kickoff")) != kickoff):
+            return False
+        team_id = identifier(row.get("player_team_id"))
+        player_id = str(identifier(row.get("player_id")))
+        side = "home" if team_id == hid else "away" if team_id == aid else None
+        if side is None:
+            return False
+        if ((row.get("team") and _starter_name(row["team"]) != _starter_name(fixture[side]))
+                or (row.get("home") and _starter_name(row["home"]) != _starter_name(home))
+                or (row.get("away") and _starter_name(row["away"]) != _starter_name(away))):
+            return False
+        rosters = {}
+        observed_ids = set()
+        for name in ("home", "away"):
+            roster = lineup[name]
+            if type(roster.get("team_id")) is not int:
+                return False
+            by_id = roster.get("starters_by_id")
+            if not isinstance(by_id, dict) or len(by_id) != 11:
+                return False
+            ids = {str(identifier(pid)) for pid in by_id}
+            if len(ids) != 11 or ids & observed_ids:
+                return False
+            observed_ids.update(ids)
+            if {_starter_name(x) for x in by_id.values()} != {_starter_name(x) for x in roster["starters"]}:
+                return False
+            rosters[name] = by_id
+        player = rosters[side].get(player_id)
+        names = [_starter_name(row[k]) for k in ("player", "player_name") if k in row]
+        return bool(player and names and all(name == _starter_name(player) for name in names))
+    except (TypeError, ValueError, KeyError, OverflowError):
+        return False
+
+
+
+def bind_api_football_scorer_starter(row, fixture, lineup, *, now, max_quote_age):
+    """Bind a side-scoped provider scorer selection to one exact current XI ID.
+
+    Only parser-emitted identities are accepted; no initial/surname matching,
+    new price, network, mutation, or send. Caller keeps the existing freshness
+    ceiling. Return None for incomplete or conflicting evidence.
+    """
+    try:
+        clock = _time(now)
+        if (not isinstance(row, dict) or row.get("fixture_provider") != "api-football"
+                or row.get("market") != "Anytime Goalscorer (goals)"
+                or row.get("category") != "score"
+                or row.get("quote_observed") is not True
+                or row.get("odds_observed") is not True
+                or row.get("price_estimated") is not False):
+            return None
+        if not isinstance(max_quote_age, timedelta) or max_quote_age <= timedelta(0):
+            return None
+        from netrattler_clean_card_renderer import PREMATCH_MAX_AGE
+        from netrattler_apif_scorer_quotes import APIF_SCORER_SNAPSHOT_MAX_AGE, APIF_SCORER_SNAPSHOT_SOURCE
+        if row.get("quote_snapshot_source") != APIF_SCORER_SNAPSHOT_SOURCE or row.get("provider_player_name") != row.get("player"):
+            return None
+        max_quote_age = min(max_quote_age, PREMATCH_MAX_AGE, APIF_SCORER_SNAPSHOT_MAX_AGE)
+        if not isinstance(lineup, dict) or lineup.get("source") != "api_football":
+            return None
+        _lineup(fixture, lineup, clock)
+        if not _lineup_provenance_matches(row, lineup):
+            return None
+        event, hid, aid, home, away, kickoff = _fixture(fixture, clock)
+        side = row.get("player_side")
+        declared_market = row.get("provider_market_name")
+        allowed = {"home anytime goal scorer": "home", "away anytime goal scorer": "away"}
+        if not isinstance(declared_market, str) or allowed.get(declared_market.strip().casefold()) != side:
+            return None
+        if side not in ("home", "away"):
+            return None
+        team_id = hid if side == "home" else aid
+        team_name = home if side == "home" else away
+        if (_starter_name(row.get("team")) != _starter_name(team_name)
+                or _starter_name(row.get("home")) != _starter_name(home) or _starter_name(row.get("away")) != _starter_name(away)
+                or row.get("fixture_id") != str(event) or row.get("home_id") != str(hid)
+                or row.get("away_id") != str(aid) or _time(row.get("kickoff")) != kickoff):
+            return None
+        bookmaker_id = _ident(row.get("provider_bookmaker_id"), "provider_bookmaker_id")
+        market_id = _ident(row.get("provider_market_id"), "provider_market_id")
+        player_name = row.get("player")
+        if not isinstance(player_name, str):
+            return None
+        normalized = _starter_name(player_name)
+        parts = normalized.split()
+        if len(parts) < 2 or any(sum(c.isalpha() for c in part) < 2 for part in parts):
+            return None
+        if row.get("quote_id") != ":".join(map(str,(event,bookmaker_id,market_id,player_name))):
+            return None
+        seen = _time(row.get("quote_observed_at"))
+        if not seen <= clock < kickoff or clock - seen > max_quote_age:
+            return None
+        price = row.get("odds")
+        if (type(price) not in (int,float) or not math.isfinite(price) or not 1.2 < price <= 10
+                or row.get("bookmaker_odds") != price
+                or not row.get("bookmaker") or row.get("bookmaker") != row.get("_source")):
+            return None
+        roster = lineup[side].get("starters_by_id")
+        if not isinstance(roster, dict):
+            return None
+        ids = [pid for pid,name in roster.items() if _starter_name(name) == normalized]
+        if len(ids) != 1:
+            return None
+        player_id = ids[0]
+        for field, expected in (("player_id",player_id),("player_team_id",str(team_id))):
+            actual = row.get(field)
+            if actual is not None and actual != "" and (type(actual) not in (int,str) or str(actual) != expected):
+                return None
+        candidate = dict(row, player_id=player_id, player_team_id=str(team_id))
+        if not confirmed_api_football_starter(candidate,fixture,lineup,now=clock):
+            return None
+        candidate["confirmed_starter"] = True
+        candidate["lineup_source"] = lineup["source"]
+        candidate["lineup_confirmed_at"] = _time(lineup["confirmed_at"]).isoformat()
+        return candidate
+    except (TypeError, ValueError, KeyError, OverflowError):
+        return None
+
 
 def _history(profile, market, threshold):
     if not isinstance(profile, dict) or profile.get("source") != "foul_profile":

@@ -53,6 +53,15 @@ def yellow_card_selection(record):
     })
 
 
+def quote_stand_title(record):
+    # Only newly marked provider snapshots show the original recorded quote time.
+    # Historical card receipts without this marker remain visually unchanged.
+    if record.get("quote_snapshot_source") != "api-football-prematch-scorer":
+        return "QUOTE"
+    stamp = _stamp(record["quote_observed_at"]).astimezone(ZoneInfo("Europe/Zurich"))
+    return "QUOTE-STAND " + stamp.strftime("%d.%m. %H:%M")
+
+
 def render_goal_hunter(record, now, settlement, *, booking=False):
     from netrattler_five_owner_dynamic_qa import _fixture, _observed, _price, _required
 
@@ -112,7 +121,7 @@ def render_goal_hunter(record, now, settlement, *, booking=False):
     label(player.upper(),561,828,794,50)
 
     for i,(title,value) in enumerate((
-            ("QUOTE",f"{price:.2f}".replace(".",",")),("MODELL",model),
+            (quote_stand_title(record),f"{price:.2f}".replace(".",",")),("MODELL",model),
             (("MIT GELB" if booking else "MIT TOR")+(window or ""),scored),
             (("GELBE/SPIEL" if booking else "TORE/SPIEL")+(window or ""),average))):
         x=32+i*267
@@ -191,7 +200,7 @@ def _render_neon_goal(record, kickoff, player, price, model, form, window, state
     scored = f"{form[0]}/{suffix[4:]}" if form else "–"
     average = f"{form[1]:.2f}".replace(".", ",") if form else "–"
     for i,(title,value) in enumerate((
-        ("QUOTE",f"{price:.2f}".replace(".",",")),("MODELL",model),
+        (quote_stand_title(record),f"{price:.2f}".replace(".",",")),("MODELL",model),
         ("MIT TOR"+suffix,scored),("TORE/SPIEL"+suffix,average),
     )):
         x=31+i*267
