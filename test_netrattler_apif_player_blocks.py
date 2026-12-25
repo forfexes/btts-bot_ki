@@ -1,6 +1,7 @@
 import unittest
 from unittest.mock import Mock,patch
 from copy import deepcopy
+from datetime import datetime,timezone
 import netrattler_apif_history as m
 
 FX={"fixture":{"id":7,"date":"2025-06-01T10:00:00Z","status":{"short":"FT"}},"teams":{"home":{"id":10,"name":"Home"},"away":{"id":20,"name":"Away"}},"league":{"id":39,"name":"League","season":2024}}
@@ -33,7 +34,7 @@ class PlayerBlocks(unittest.TestCase):
             self.assertEqual(imp._last_api_outcome,"transport_budget_exhausted")
     def test_existing_marker_no_repeat_request(self):
         imp=m.Importer.__new__(m.Importer);imp.calls=0;imp.max_calls=20;imp.initial_mb=100
-        future=deepcopy(FX);future["fixture"]["status"]["short"]="NS"
+        future=deepcopy(FX);future["fixture"]["status"]["short"]="NS";future["fixture"]["date"]=datetime.now(timezone.utc).isoformat()
         def api(path,params):
             imp.calls+=1
             if path=="/fixtures":return [FX] if "team" in params else [future]
@@ -51,7 +52,7 @@ class PlayerBlocks(unittest.TestCase):
         wrong=sample();wrong[0]["players"]=[];cases.append((wrong,"empty_side"))
         wrong=sample();wrong[0]["players"].pop();cases.append((wrong,"insufficient_participation"))
         wrong=sample();wrong[0]["players"][0]["statistics"]=[4];cases.append((wrong,"malformed_statistics"))
-        wrong=sample();wrong[0]["players"][0]["statistics"][0]["shots"]={"total":"bad"};cases.append((wrong,"malformed_statistics"))
+        wrong=sample();wrong[0]["players"][0]["statistics"][0]["shots"]="bad";cases.append((wrong,"malformed_statistics"))
         wrong=sample();wrong[0]["players"][0]["statistics"][0]["games"]["minutes"]=-4;cases.append((wrong,"bad_participation"))
         wrong=sample();wrong[0]["players"][0]["statistics"][0]["games"]["minutes"]=None
         wrong[0]["players"][0]["statistics"][0]["shots"]["total"]=2
@@ -69,28 +70,60 @@ class PlayerBlocks(unittest.TestCase):
         rows=m.verified_fixture_player_rows(valid, FX, reason)
         self.assertEqual(len(rows),22);self.assertEqual(reason,[])
         self.assertTrue(all(r["shots"]==0 and r["shots_on"] is None for r in rows))
+        valid[0]["players"][0]["statistics"][0]["shots"]={"total":"bad","on":0}
+        invalid={};reason=[]
+        rows=m.verified_fixture_player_rows(valid,FX,reason,invalid)
+        self.assertEqual(len(rows),22);self.assertEqual(reason,[])
+        self.assertIsNone(rows[0]["shots"]);self.assertEqual(rows[0]["shots_on"],0)
+        self.assertEqual(invalid,{"shots.total":1})
 
     def test_native_completed_identity_rejected_before_detail_calls(self):
         bad=[]
         f=deepcopy(FX);f["fixture"]["id"]=True;bad.append(f)
-        f=deepcopy(FX);f["teams"]["away"]["id"]=10;bad.append(f)
-        f=deepcopy(FX);f["teams"]["home"]["name"]="   ";bad.append(f)
-        f=deepcopy(FX);f["fixture"]["date"]="2025-06-01T10:00:00";bad.append(f)
-        f=deepcopy(FX);f["fixture"]["status"]["short"]="NS";bad.append(f)
-        f=deepcopy(FX);f["fixture"]["date"]="2025-06-01T23:00:00-02:00";bad.append(f)
+        f=deepcopy(FX);f["fixture"]["id"]=8;f["teams"]["away"]["id"]=10;bad.append(f)
+        f=deepcopy(FX);f["fixture"]["id"]=9;f["teams"]["home"]["name"]="   ";bad.append(f)
+        f=deepcopy(FX);f["fixture"]["id"]=10;f["fixture"]["date"]="2025-06-01T10:00:00";bad.append(f)
+        f=deepcopy(FX);f["fixture"]["id"]=11;f["fixture"]["status"]["short"]="NS";bad.append(f)
+        f=deepcopy(FX);f["fixture"]["id"]=12;f["fixture"]["date"]="2025-06-01T23:00:00-02:00";bad.append(f)
         self.assertEqual(m.team_finished_history(bad+[FX],10,39,"2025-06-02"),[FX])
         self.assertEqual(m.team_finished_history(5,10,39,"2025-06-02"),[])
 
+    def test_conflicting_native_id_including_invalid_duplicate(self):
+        for other in (
+                {"fixture":dict(FX["fixture"],status={"short":"NS"}),"teams":FX["teams"],"league":FX["league"]},
+                {"fixture":dict(FX["fixture"],date="2025-06-04T10:00:00Z"),"teams":FX["teams"],"league":FX["league"]},
+                dict(FX,teams={"home":{"id":10.0,"name":"Home"},"away":FX["teams"]["away"]})):
+            self.assertEqual(m.team_finished_history([FX,other],10,39,"2025-06-02"),[])
+            self.assertEqual(m.team_finished_history([other,FX],10,39,"2025-06-02"),[])
+            seen={};conflicts=set()
+            self.assertEqual(m.team_finished_history([FX],10,39,"2025-06-02",seen,conflicts),[FX])
+            self.assertEqual(m.team_finished_history([other],20,39,"2025-06-02",seen,conflicts),[])
+            self.assertEqual(conflicts,{7})
+        self.assertEqual(m.team_finished_history([FX,deepcopy(FX)],10,39,"2025-06-02"),[FX])
+
     def test_targeted_run_reason_sample_is_bounded_and_keeps_corner_path(self):
         imp=m.Importer.__new__(m.Importer);imp.calls=0;imp.max_calls=80;imp.initial_mb=100
-        future=deepcopy(FX);future["fixture"]["status"]["short"]="NS"
+        future=deepcopy(FX);future["fixture"]["status"]["short"]="NS";future["fixture"]["date"]=datetime.now(timezone.utc).isoformat()
         history=[]
         for fid in range(7,21):
             f=deepcopy(FX);f["fixture"]["id"]=fid;history.append(f)
         def api(path,params):
             imp.calls+=1
-            if path=="/fixtures":return history if "team" in params else [future]
-            if path=="/fixtures/players":return sample() if params["fixture"]==7 else []
+            if path=="/fixtures":
+                if "team" in params:
+                    self.assertIn(params["team"],(10,20))
+                    return history
+                bad=deepcopy(future);bad["fixture"]["id"]=100;bad["teams"]={}
+                bad_date=deepcopy(future);bad_date["fixture"]["id"]=101
+                bad_date["fixture"]["date"]="2024-01-01T10:00:00Z"
+                bad_date["teams"]["away"]["id"]=99
+                conflict=deepcopy(future);conflict["fixture"]["id"]=102;conflict["teams"]["away"]["id"]=88
+                wrong_copy=deepcopy(conflict);wrong_copy["fixture"]["status"]["short"]="FT"
+                return [None, future,bad,bad_date,conflict,wrong_copy]
+            if path=="/fixtures/players":
+                if params["fixture"]!=7:return []
+                payload=sample();payload[0]["players"][0]["statistics"][0]["shots"]["total"]="bad"
+                return payload
             if path=="/fixtures/statistics":
                 return [{"team":{"id":10},"statistics":[{"type":"Corner Kicks","value":0}]},
                         {"team":{"id":20},"statistics":[{"type":"Corner Kicks","value":4}]}]
@@ -113,6 +146,7 @@ class PlayerBlocks(unittest.TestCase):
         self.assertEqual(result["inserted_corners"],1)
         self.assertEqual(result["rejected_squad_payloads"],13)
         self.assertEqual(result["rejected_squad_reason_counts"],{"empty_squad":13})
+        self.assertEqual(result["verified_squad_invalid_measurement_counts"],{"shots.total":1})
         examples=result["rejected_squad_examples"]
         self.assertEqual(len(examples),12)
         self.assertEqual(examples[0],{"fixture_id":20,"league_id":39,"reason":"empty_squad"})
@@ -123,7 +157,7 @@ class PlayerBlocks(unittest.TestCase):
 
     def test_transport_failure_is_not_provider_empty_squad(self):
         imp=m.Importer.__new__(m.Importer);imp.calls=0;imp.max_calls=20;imp.initial_mb=100;imp.api_key="test"
-        future=deepcopy(FX);future["fixture"]["status"]["short"]="NS"
+        future=deepcopy(FX);future["fixture"]["status"]["short"]="NS";future["fixture"]["date"]=datetime.now(timezone.utc).isoformat()
         def get(url,headers,params,timeout):
             if url.endswith("/fixtures/players"):
                 raise m.requests.exceptions.ConnectionError()
