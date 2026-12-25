@@ -2,7 +2,7 @@
 olbauday/FPL-Core-Insights (Premier League + Europacup-Spiele englischer Teams; wird 2x taeglich aktualisiert;
 Wunsch des Autors: Quellenlink behalten) in Supabase `fplci_player_match`.
 Nur rohe GET-Requests auf raw.githubusercontent.com, kein Key. Idempotent (Upsert auf match_id+player_id)."""
-import csv, io, os, sys, requests
+import csv, io, os, re, sys, unicodedata, requests
 from datetime import date
 
 SB = (os.getenv("SUPABASE_URL") or "").rstrip("/")
@@ -45,6 +45,97 @@ def league_of(match_id):
     return "Other"
 
 
+# FPL-Core-Insights README describes matches.home_team/away_team as teams.id,
+# but its actual GW CSV export also contains FPL team codes. Do not blindly
+# prefer either namespace: confirm both independently against the ordered
+# native match-id club names. The date suffix is only a scheduling label.
+# Exact alias triples below come from the same source's 2025-2026 GW16
+# teams.csv (code, name, fotmob_name); later exports omit fotmob_name.
+# Apply a historic alias only if the current code AND name still match.
+_KNOWN_FOTMOB_NAMES = {
+    (91, "Bournemouth"): "AFC Bournemouth",
+    (36, "Brighton"): "Brighton & Hove Albion",
+    (21, "West Ham"): "West Ham United",
+    (39, "Wolves"): "Wolverhampton Wanderers",
+    (2, "Leeds"): "Leeds United",
+    (43, "Man City"): "Manchester City",
+    (1, "Man Utd"): "Manchester United",
+    (4, "Newcastle"): "Newcastle United",
+    (17, "Nott'm Forest"): "Nottingham Forest",
+    (6, "Spurs"): "Tottenham Hotspur",
+}
+_MATCH_TOURNAMENTS = ("prem", "champions-league", "europa-league",
+                      "conference-league", "efl-cup", "fa-cup")
+
+
+def _native_id(value):
+    # Integral decimal representations occur in the CSV; never round an ID.
+    raw = str(value).strip()
+    if not re.fullmatch(r"[1-9][0-9]*(?:\.0+)?", raw):
+        return None
+    return int(raw.split(".", 1)[0])
+
+
+def _unique_index(rows, field):
+    out = {}
+    for row in rows:
+        key = _native_id(row.get(field))
+        if key is not None:
+            out[key] = row if key not in out else None
+    return out
+
+
+def _club_slug(value):
+    # Exact punctuation/spacing comparison; no partial/fuzzy matches.
+    return re.sub(r"[^\w]+", "-", unicodedata.normalize("NFC", str(value or "")).casefold()).strip("-")
+
+
+def _ordered_slug(match_id, season):
+    if not isinstance(match_id, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{4}", season):
+        return None
+    prefix = season[2:4] + "-" + season[7:9] + "-"
+    if not match_id.startswith(prefix):
+        return None
+    body = match_id[len(prefix):]
+    tournament = next((key for key in _MATCH_TOURNAMENTS if body.startswith(key + "-")), None)
+    if not tournament:
+        return None
+    names = body[len(tournament) + 1:]
+    names = re.sub(r"-[0-9]{4}-[0-9]{2}-[0-9]{2}$", "", names)
+    parts = names.split("-vs-")
+    if len(parts) != 2 or not all(parts):
+        return None
+    sides = tuple(_club_slug(part) for part in parts)
+    return sides if all(sides) and sides[0] != sides[1] else None
+
+
+def _team_aliases(team):
+    name = team.get("name")
+    verified_alias = team.get("fotmob_name") or _KNOWN_FOTMOB_NAMES.get((_native_id(team.get("code")), name))
+    return {_club_slug(v) for v in (name, verified_alias) if v}
+
+
+def _resolve_side(raw_id, slug, ids, codes):
+    key = _native_id(raw_id)
+    if key is None or not slug:
+        return None
+    if any(key in index and index[key] is None for index in (ids, codes)):
+        return None
+    # The native club name must also be unique across all current team rows.
+    if sum(1 for team in codes.values() if team and slug in _team_aliases(team)) != 1:
+        return None
+    candidates = {}
+    for index in (ids, codes):
+        team = index.get(key)
+        if not team or not team.get("name") or slug not in _team_aliases(team):
+            continue
+        code = _native_id(team.get("code"))
+        # Require a unique identity in the source team-code namespace too.
+        if code is not None and codes.get(code) is team:
+            candidates[code] = team
+    return next(iter(candidates)) if len(candidates) == 1 else None
+
+
 def rows_for(season, gw):
     base = f"{RAW}/{season}/By%20Gameweek/GW{gw}"
     matches = fetch_csv(f"{base}/matches.csv")
@@ -53,49 +144,71 @@ def rows_for(season, gw):
         return []
     teams = fetch_csv(f"{base}/teams.csv") or []
     players = fetch_csv(f"{base}/players.csv") or []
-    tname = {}
-    tcode = {}
-    for t in teams:
-        tname[str(inum(t.get("id")))] = t.get("name")
-        tcode[str(inum(t.get("code")))] = t.get("name")
+    ids, codes = _unique_index(teams, "id"), _unique_index(teams, "code")
     pinfo = {}
-    for p in players:
-        pinfo[str(inum(p.get("player_id")))] = {
+    for player_id, p in _unique_index(players, "player_id").items():
+        if not p:
+            continue
+        code = _native_id(p.get("team_code"))
+        team = codes.get(code)
+        pinfo[player_id] = {
             "name": p.get("web_name") or " ".join(x for x in (p.get("first_name"), p.get("second_name")) if x),
-            "team": tcode.get(str(inum(p.get("team_code")))),
+            "team": team.get("name") if team else None,
+            "code": code if team else None,
             "pos": p.get("position"),
         }
     mi = {}
+    conflicting = set()
     today = date.today().isoformat()
     for m in matches:
         if str(m.get("finished")).lower() != "true":
             continue
         match_day = str(m.get("kickoff_time") or "")[:10]
+        try:
+            date.fromisoformat(match_day)
+        except ValueError:
+            continue
         # Some upstream rows claim 'finished' while kickoff is in the future.
         # Never import future results as observed player history.
         if not match_day or match_day > today:
             continue
-        mi[m["match_id"]] = {
-            "date": match_day,
-            "home": tname.get(str(inum(m.get("home_team")))),
-            "away": tname.get(str(inum(m.get("away_team")))),
-        }
+        match_id = m.get("match_id")
+        if not match_id:
+            continue
+        slug = _ordered_slug(match_id, season)
+        home = _resolve_side(m.get("home_team"), slug[0], ids, codes) if slug else None
+        away = _resolve_side(m.get("away_team"), slug[1], ids, codes) if slug else None
+        if home == away:
+            home = away = None
+        verified = {"date": match_day, "home": home, "away": away}
+        # A contradictory repeated native match ID must not pick the last row.
+        if match_id in mi and mi[match_id] != verified:
+            conflicting.add(match_id)
+        mi[match_id] = verified
     out = []
     for s in stats:
         m = mi.get(s.get("match_id"))
-        if not m or not m["date"]:
+        if not m or not m["date"] or s.get("match_id") in conflicting:
             continue
         minutes = inum(s.get("minutes_played")) or 0
         if minutes <= 0:
             continue
-        pi = pinfo.get(str(inum(s.get("player_id"))))
+        player_id = _native_id(s.get("player_id"))
+        pi = pinfo.get(player_id)
         if not pi or not pi["name"]:
             continue
         team = pi["team"]
-        opp = m["away"] if team and team == m["home"] else (m["home"] if team and team == m["away"] else None)
+        # Both ordered club identities must be verified before emitting a side.
+        is_home = None
+        opp = None
+        if m["home"] is not None and m["away"] is not None:
+            if pi["code"] in (m["home"], m["away"]):
+                is_home = pi["code"] == m["home"]
+                other = codes[m["away"] if is_home else m["home"]]
+                opp = other["name"]
         out.append({
-            "match_id": s["match_id"], "player_id": inum(s.get("player_id")), "player_name": pi["name"], "team": team,
-            "opponent": opp, "league": league_of(s["match_id"]), "match_date": m["date"], "minutes": minutes,
+            "match_id": s["match_id"], "player_id": player_id, "player_name": pi["name"], "team": team,
+            "opponent": opp, "is_home": is_home, "league": league_of(s["match_id"]), "match_date": m["date"], "minutes": minutes,
             "position": pi["pos"], "shots": inum(s.get("total_shots")), "shots_on": inum(s.get("shots_on_target")),
             "tackles": inum(s.get("tackles")), "tackles_won": inum(s.get("tackles_won")),
             "fouls_committed": inum(s.get("fouls_committed")), "fouls_drawn": inum(s.get("was_fouled")),
