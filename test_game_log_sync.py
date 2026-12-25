@@ -180,7 +180,7 @@ class BoundedInventoryTests(unittest.TestCase):
         other = self.row("beta", "2026-10-02")
         recent = self.row("recent", "2026-12-20")
         response = [
-            [{"player_key": "wrong player", "event_id": other["event_id"]}],
+            [{"player_key": "unrelated", "event_id": "2026-10-01:unrelated"}],
             [{"player_key": "alpha", "event_id": old["event_id"], "match_date": None}],
             [],
         ]
@@ -197,7 +197,8 @@ class BoundedInventoryTests(unittest.TestCase):
         write, _ = g.plan_writes([old, other, recent], inventory, today=self.today, refresh_days=7)
         self.assertEqual(write, [other, recent])
         collision = {other["event_id"]: ("wrong player", other["match_date"])}
-        self.assertEqual(g.plan_writes([other], collision, today=self.today, refresh_days=7)[0], [other])
+        with self.assertRaises(ValueError):
+            g.plan_writes([other], collision, today=self.today, refresh_days=7)
 
     def test_only_recent_no_inventory_network_call(self):
         from unittest.mock import patch
@@ -219,6 +220,7 @@ class BoundedInventoryTests(unittest.TestCase):
         old = self.row("alpha", "2026-10-01")
         for resp in ([Mock(ok=False, status_code=402)],
                      [Mock(ok=True, json=lambda: {"error": "not a list"})],
+                     [Mock(ok=True, json=lambda: [dict(old, player_key="wrong identity")])],
                      [Mock(ok=True, json=lambda: [old]), Mock(ok=True, json=lambda: [old])]):
             with self.subTest(resp=resp), patch.object(g.requests, "get", side_effect=resp):
                 self.assertIsNone(g.fetch_existing_keys([old], self.today, 7))
@@ -231,8 +233,8 @@ class BoundedInventoryTests(unittest.TestCase):
         recent_day = day.isoformat()
         raw = [fpl(player_name="Old Alpha", match_date=old_day, match_id="1"),
                fpl(player_name="Old Alpha", match_date=recent_day, match_id="2", shots=None),
-               fpl(player_name="Old Beta", match_date=old_day, match_id="3"),
-               fpl(player_name="Old Beta", match_date=recent_day, match_id="4")]
+               fpl(player_name="Old Beta", player_id=356, match_date=old_day, match_id="1"),
+               fpl(player_name="Old Beta", player_id=356, match_date=recent_day, match_id="2")]
         old = self.row("old alpha", old_day)
         with patch.multiple(g, SB="https://example.invalid", SK="mock",
                             fetch_all=Mock(return_value=raw)), patch.dict("os.environ", {"GAME_LOG_REFRESH_DAYS": "7"}), \
