@@ -205,7 +205,11 @@ def main():
                      ("allsports",allsp),("sportdb",sdb),("thestatsapi",tsa),("the_odds_api",odds),
                      ("pinnacle",pin),("fotmob",fm),("martj42",m42),("fpl",fpl),("forebet",forebet)):
         probe(name, fn)
-    result = save_diagnostic()
+    # Explicit artifact-only diagnostics (e.g. manual CI) need no DB credentials.
+    # Never report a database write as acknowledged when intentionally skipped.
+    artifact_only = os.getenv("NETRATTLER_SOURCE_PROBE_ARTIFACT_ONLY", "0") == "1"
+    result = ({"status": "not_requested", "acknowledged": False, "http_status": None}
+              if artifact_only else save_diagnostic())
     report = {**out, "diagnostic_write": result}
     print(json.dumps(report, ensure_ascii=False))
     try:
@@ -213,6 +217,8 @@ def main():
     except OSError:
         print("::warning::SOURCE_PROBE_ARTIFACT_WRITE_FAILED")
         return 1
+    if artifact_only:
+        return 0
     if not result["acknowledged"]:
         print(f"::warning::SOURCE_PROBE_DIAGNOSTIC_WRITE_FAILED {result['status']} HTTP={result['http_status']}")
         return 1
