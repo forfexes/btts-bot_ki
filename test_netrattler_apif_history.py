@@ -546,3 +546,53 @@ def test_empty_detail_envelope_actual_transport_counts_exclusive_cause_without_a
     assert imp._empty_detail_envelopes=={"fixtures/players":{reason:1 for reason,_,_ in cases},
                                         "fixtures/statistics":{"explicit_empty_proof":1}}
     assert imp.calls==len(cases)+4
+
+def test_full_importer_reuses_restored_proofs_during_cyclic_overflow():
+    from datetime import timedelta
+    import netrattler_apif_history as h
+    now = [100.]
+    clock = lambda: now[0]
+    today = datetime.now(timezone.utc)
+    upcoming = [_extension_fixture(9000+i, today, 100+i*2, 101+i*2, "NS")
+                for i in range(6)]
+    histories = {team: [_extension_fixture(team*100+i, today-timedelta(days=i+2), team, 90000+team)
+                       for i in range(40)] for team in range(100,112)}
+    def cycle(cache):
+        imp = Importer.__new__(Importer)
+        imp.calls=0; imp.max_calls=2000; imp.initial_mb=100
+        imp.api_key="test-key"; imp.empty_cache=cache
+        imp.capacity=Mock(return_value=100)
+        imp.rest=Mock(return_value=[])
+        imp.save=Mock(side_effect=AssertionError("empty is not a measurement"))
+        def api(path, params):
+            if path=="/fixtures":
+                imp.calls+=1
+                return histories[params["team"]] if "team" in params else upcoming
+            return Importer.api(imp,path,params)
+        imp.api=api
+        def response(url, params, **kwargs):
+            now[0]+=0.1
+            return _empty_envelope(url.replace(h.BASE,""),fid=params["fixture"])
+        with patch.object(cache,"persist"), patch.object(h.requests,"get",side_effect=response) as get, \
+             patch.dict(os.environ,{"APIF_CAPTURE_COMPACT_PROOF":"0","APIF_HISTORY_MAX_TEAMS":"12",
+                                    "APIF_HISTORY_PLAYER_EXTENSION":"0"}):
+            report=imp.run()
+        imp.save.assert_not_called()
+        assert report["inserted_players"]==report["inserted_corners"]==0
+        return report,get.call_count,imp.rest.call_count
+    with patch("netrattler_apif_history.os.path.isfile",return_value=False):
+        first_cache=h.EmptyHistoryCache("cache.json","test-key",clock=clock)
+    first,calls,reads=cycle(first_cache)
+    assert calls==660 and len(first_cache.entries)==512
+    data=_cache_bytes(first_cache)
+    restored=_load_cache(data,clock)
+    snapshot=dict(restored.entries)
+    second,second_calls,second_reads=cycle(restored)
+    assert second_calls==148
+    assert sum(second["explicitly_empty_deferred"].values())==512
+    assert second_reads==reads
+    assert restored._restored==snapshot and len(restored.entries)==512
+    assert len(_cache_bytes(restored))<=h.EMPTY_HISTORY_MAX_BYTES
+    now[0]+=h.EMPTY_HISTORY_TTL
+    third,third_calls,third_reads=cycle(restored)
+    assert third_calls==calls and third_reads==reads
