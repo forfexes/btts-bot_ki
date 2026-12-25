@@ -471,13 +471,14 @@ PLAYER_EXTENSION_MAX_ATTEMPTS = 20
 PLAYER_EXTENSION_MAX_FIXTURES = 20
 
 
-def bounded_player_extension(team_windows, upcoming_by_team, markers, primary_ids, conflicts):
+def bounded_player_extension(team_windows, upcoming_by_team, markers, primary_ids, conflicts, *, cache=None, cache_excluded=None):
     """Prioritise proven upcoming teams with incomplete recent fixture markers.
 
     The existing /fixtures response already supplies positions 16-25; no new
     list request, identity alias, or measured coverage inference is needed.
     """
     ranked=[]
+    eligible_teams=0
     for target, recent in team_windows.items():
         upcoming=upcoming_by_team.get(target, [])
         if len(upcoming)!=1 or upcoming[0]["fixture"]["status"]["short"]!="NS":
@@ -494,10 +495,22 @@ def bounded_player_extension(team_windows, upcoming_by_team, markers, primary_id
         marker_count=sum(fid in markers for fid in primary)
         if marker_count>=15:
             continue
-        extras=[fx["fixture"]["id"] for fx in recent[15:25]
-                if not _fixture_identity_reason(fx) and fx["league"]["id"]==lid
-                and tid in (fx["teams"]["home"]["id"],fx["teams"]["away"]["id"])
-                and fx["fixture"]["id"] not in conflicts and fx["fixture"]["id"] not in primary_ids]
+        candidates=[fx for fx in recent[15:25]
+                    if not _fixture_identity_reason(fx) and fx["league"]["id"]==lid
+                    and tid in (fx["teams"]["home"]["id"],fx["teams"]["away"]["id"])
+                    and fx["fixture"]["id"] not in conflicts and fx["fixture"]["id"] not in primary_ids]
+        if candidates:
+            eligible_teams+=1
+        extras=[]
+        for fx in candidates:
+            fid=fx["fixture"]["id"]
+            # A current exact empty response defers this OPTIONAL candidate;
+            # it is not a measured marker and must not use a nomination slot.
+            if cache is not None and cache.hit("/fixtures/players",fx):
+                if cache_excluded is not None:
+                    cache_excluded.add(fid)
+                continue
+            extras.append(fid)
         if extras:
             kickoff=datetime.fromisoformat(fixture["fixture"]["date"].replace("Z","+00:00"))
             ranked.append((marker_count,kickoff,fixture["fixture"]["id"],tid,extras))
@@ -509,8 +522,8 @@ def bounded_player_extension(team_windows, upcoming_by_team, markers, primary_id
                 seen.add(extras[i])
                 out.append(extras[i])
                 if len(out)>=PLAYER_EXTENSION_MAX_FIXTURES:
-                    return out,len(ranked)
-    return out,len(ranked)
+                    return out,eligible_teams
+    return out,eligible_teams
 
 
 class Importer:
@@ -655,14 +668,16 @@ class Importer:
         max_rows = min(40000, int(os.getenv('APIF_HISTORY_MAX_PLAYER_ROWS', '2400')))
         primary_markers=set()
         extension_ids=[]
-        extension_teams=extension_calls=extension_attempts=extension_inserted=0
+        extension_cached_excluded=set()
+        extension_teams=extension_calls=extension_attempts=extension_inserted=extension_known=0
         def work_items():
             nonlocal extension_ids,extension_teams
             for fid, fx in history.items():
                 yield fid,fx,False
             # Use only spare capacity AFTER all normal player/corner work.
             if extension_enabled and not player_budget_full and saved_players<max_rows:
-                extension_ids,extension_teams=bounded_player_extension(team_windows,upcoming_by_team,primary_markers,set(player_history),conflicts)
+                extension_ids,extension_teams=bounded_player_extension(team_windows,upcoming_by_team,primary_markers,set(player_history),conflicts,
+                    cache=cache, cache_excluded=extension_cached_excluded)
                 for fid in extension_ids:
                     yield fid,history[fid],True
         for fid, fx, extended in work_items():
@@ -683,6 +698,8 @@ class Importer:
                     existing=[]
                 if existing:
                     existing_coverage_unknown += 1
+                    if extended:
+                        extension_known += 1
                     if fid in player_history:
                         primary_markers.add(fid)
                 if not existing and not capture_schema_unavailable and not deferred("/fixtures/players",fx,"players"):
@@ -749,6 +766,8 @@ class Importer:
                       explicitly_empty_deferred=empty_deferred,
                       player_extension_enabled=extension_enabled,
                       player_extension_candidate_fixtures=len(extension_ids or ()),
+                      player_extension_cached_candidates_excluded=len(extension_cached_excluded),
+                      player_extension_existing_markers_skipped=extension_known,
                       player_extension_teams_with_incomplete_markers=extension_teams,
                       player_extension_provider_calls=extension_calls,
                       player_extension_actual_attempts=extension_attempts,
