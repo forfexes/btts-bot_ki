@@ -933,6 +933,35 @@ def settlement_as_tip(row: Mapping[str, Any]) -> Dict[str, Any]:
         "market": tip.get("market") or row.get("market_group"),
         "legs_payload": row.get("legs_payload") or tip.get("legs_payload") or [],
     })
+    # Keep the original UI leg payload untouched. Only learning receives small
+    # native result proof already emitted by the exact settlement path.
+    raw = row.get("raw")
+    if not isinstance(raw, Mapping):
+        return tip
+    from netrattler_learning_receipts import valid_learning_leg
+    keys = ("fixture_provider", "fixture_id", "home_id", "away_id", "kickoff", "quote_id", "quote_observed_at")
+    def same_original(original, proof):
+        return isinstance(original, Mapping) and all(str(original.get(k) or "") == str(proof.get(k) or "") for k in keys)
+    legs = tip.get("legs_payload")
+    if not legs and row.get("leg_count") == 1:
+        evidence = raw.get("learning_result_leg")
+        if (valid_learning_leg(evidence) and evidence.get("status") == row.get("status")
+                and same_original(tip, evidence["leg"])):
+            tip["legs_payload"] = [dict(evidence)]
+    elif isinstance(legs, list) and isinstance(raw.get("learning_result_legs"), list):
+        copied = [dict(item) if isinstance(item, Mapping) else item for item in legs]
+        indexes = [item.get("index") for item in raw["learning_result_legs"] if isinstance(item, Mapping)]
+        for item in raw["learning_result_legs"]:
+            if not isinstance(item, Mapping):
+                continue
+            i, evidence = item.get("index"), item.get("receipt")
+            if type(i) is not int or i < 0 or i >= len(copied) or indexes.count(i) != 1 or not valid_learning_leg(evidence):
+                continue
+            target = copied[i]
+            if (isinstance(target, Mapping) and same_original(target.get("leg"), evidence["leg"])
+                    and all(target.get(k) == evidence.get(k) for k in ("status", "result_source", "result_fixture_id"))):
+                target.update({k:evidence[k] for k in ("result_native_receipt", "result_evidence_kind")})
+        tip["legs_payload"] = copied
     return tip
 
 def _event_content_hash(event: Mapping[str, Any]) -> str:
