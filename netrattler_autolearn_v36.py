@@ -23,13 +23,13 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from netrattler_learning_engine import SupabaseRest, clamp, norm, to_float
-from netrattler_learning_receipts import valid_learning_leg
+from netrattler_learning_receipts import valid_learning_leg, observed_single_price
 
 MODEL_FILE = Path(os.getenv("NETRATTLER_AUTOML_MODEL_FILE", "netrattler_autolearn_registry.json"))
 REPORT_FILE = Path(os.getenv("NETRATTLER_AUTOML_REPORT_FILE", "netrattler_autolearn_report.json"))
 MIN_GLOBAL = int(os.getenv("NETRATTLER_AUTOML_MIN_GLOBAL", "80"))
 MIN_GROUP = int(os.getenv("NETRATTLER_AUTOML_MIN_GROUP", "60"))
-PROMOTION_EVALUATION = "fixture_day_later_holdout_v1"
+PROMOTION_EVALUATION = "fixture_day_later_holdout_exact_single_v2"
 N_HASH = 32
 NUMERIC_FEATURES = (
     "raw_probability", "implied_probability", "log_odds", "edge",
@@ -132,8 +132,13 @@ def _promotion_receipt(event, payload, y, legs):
     event_id = event.get("event_id")
     if not isinstance(event_id, str) or not re.fullmatch(r"[a-f0-9]{40}", event_id):
         return None
-    # Use the original tip's timestamp, never the learning import's created_at.
-    issued = _aware_time(payload.get("issued_at") or payload.get("created_at"))
+    # Creation/import time is not issuance evidence. Restrict promotions to
+    # fully observed single prices until a native combined quote contract exists.
+    if (type(event.get("legs")) is not int or event["legs"] != 1 or legs != 1
+            or event.get("builder_type") != "single"
+            or any(payload.get(k) for k in ("formula_only","estimated","estimated_odds","price_calculated","model_only"))):
+        return None
+    issued = _aware_time(payload.get("issued_at"))
     settled = _aware_time(payload.get("settled_at"))
     top_settled = _aware_time(event.get("settled_at"))
     if not issued or not settled or (event.get("settled_at") and top_settled != settled):
@@ -147,6 +152,15 @@ def _promotion_receipt(event, payload, y, legs):
             return None
         leg = item.get("leg")
         if not isinstance(leg, Mapping):
+            return None
+        leg_price = observed_single_price(leg)
+        stored_price = event.get("odds")
+        try:
+            price = float(stored_price)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if (leg_price is None or isinstance(stored_price, bool) or not math.isfinite(price)
+                or round(leg_price, 4) != price):
             return None
         fixture = leg.get("fixture_id")
         result = item.get("result_fixture_id")
@@ -217,7 +231,7 @@ def _canonical_event(event: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
         "book_consensus": to_float(_first(event, payload, "book_consensus", "consensus_prob"), 0.0),
         "consensus_sources": to_float(_first(event, payload, "consensus_sources"), 0.0),
         "line_dispersion": to_float(_first(event, payload, "line_dispersion"), 0.0),
-        "closing_move": to_float(_first(event, payload, "line_move", "closing_move"), 0.0),
+        "closing_move": 0.0,  # post-issue/closing values are unavailable to runtime
     }
 
 
@@ -244,7 +258,7 @@ def load_training_rows(db: Optional[SupabaseRest] = None, limit: int = 100000) -
 
 
 def _vector(row: Mapping[str, Any]) -> List[float]:
-    vec = [float(row.get(name, 0.0) or 0.0) for name in NUMERIC_FEATURES] + [0.0] * N_HASH
+    vec = [0.0 if name == "closing_move" else float(row.get(name, 0.0) or 0.0) for name in NUMERIC_FEATURES] + [0.0] * N_HASH
     tokens = (
         f"market={row.get('market_group')}", f"league={row.get('league')}",
         f"source={row.get('source')}", f"player={row.get('player')}",
@@ -611,7 +625,7 @@ def _runtime_row(data: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
         "book_consensus": to_float(data.get("book_consensus"), 0.0),
         "consensus_sources": to_float(data.get("consensus_sources"), 0.0),
         "line_dispersion": to_float(data.get("line_dispersion"), 0.0),
-        "closing_move": to_float(data.get("closing_move"), 0.0),
+        "closing_move": 0.0,  # same feature contract as training
     }
 
 
@@ -659,6 +673,9 @@ def predict_probability(data: Mapping[str, Any]) -> Optional[float]:
         model = models.get(key)
         if not isinstance(model, Mapping):
             continue
+        metrics = model.get("metrics") or {}
+        if metrics.get("evaluation_scheme") == PROMOTION_EVALUATION and (row.get("legs") != 1 or row.get("builder_type") != "single"):
+            continue  # newly certified single-only models cannot adjust combination picks
         prediction = _predict_model(model, _vector(row))
         if prediction is not None:
             predictions.append((prediction, 4.0 - rank))
