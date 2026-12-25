@@ -28788,20 +28788,26 @@ def main():
                     log("   🏗️ Builder nicht gesendet: Originalkarte unvollständig; kein Text-Fallback", "WARN")
                     return None
 
+                from netrattler_builder_engine import select_builder_window_cohort
+                _builder_day, _builder_rows, _builder_day_contexts = select_builder_window_cohort(
+                    _builder_prop_pool, _builder_contexts, target_date, _win_start_utc, _win_end_utc,
+                    now=datetime.now(timezone.utc))
+                if _builder_day != str(target_date):
+                    log(f"   🏗️ Builder Fenster: {_builder_day} ({len(_builder_rows)} Legs mit Quotenbeleg)")
                 _card_gate_stats = {}
                 try:
                     from netrattler_visual_gate import builder_leg_filter
-                    _card_leg_filter = builder_leg_filter(str(target_date), _card_gate_stats)
+                    _card_leg_filter = builder_leg_filter(_builder_day, _card_gate_stats)
                 except Exception as _gate_exc:
                     log(f"   🏗️ Karten-Vorfilter nicht verfuegbar: {type(_gate_exc).__name__}", "WARN")
                     _card_leg_filter = None
                 _sent_n, _picks = run_builder_engine(
-                    raw_props=_builder_prop_pool,
+                    raw_props=_builder_rows,
                     leg_filter=_card_leg_filter,
                     send_message=_send_builder,
                     send_pick=_send_builder_pick,
-                    match_date=str(target_date),
-                    match_contexts=_builder_contexts,
+                    match_date=_builder_day,
+                    match_contexts=_builder_day_contexts,
                     supabase_url=SUPABASE_URL,
                     supabase_key=SUPABASE_KEY,
                     logger=lambda m: log(f"   🏗️ {m}"),
