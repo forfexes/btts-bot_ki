@@ -1,6 +1,8 @@
 """Bounded API-Football history for upcoming teams. No Telegram, raw dumps or invented zeros."""
 import os
 import json
+import hashlib
+import re
 from datetime import datetime, timezone, timedelta
 import requests
 from netrattler_apif_response import PlanLimitError, checked_response, number
@@ -69,13 +71,100 @@ def verified_fixture_player_rows(payload, fx):
     if len(expected)!=2 or not isinstance(payload,list) or len(payload)!=2:
         return []
     provider_teams=[(p.get("team") or {}).get("id") for p in payload if isinstance(p,dict)]
-    if len(provider_teams)!=2 or set(provider_teams)!=expected:
+    if len(provider_teams)!=2 or any(type(t) is not int or t<=0 for t in provider_teams) or any(type(t) is not int or t<=0 for t in expected) or set(provider_teams)!=expected:
         return []
     rows=player_rows(payload,fx)
     ids=[r["player_id"] for r in rows]
     if any(type(i) is not int or i<=0 for i in ids) or len(ids)!=len(set(ids)) or any(sum(r["is_home"] == side for r in rows)<11 for side in (True, False)):
         return []
     return rows
+
+APIF_PROOF_FIELDS = ("apif_team_id", "apif_opponent_team_id", "apif_league_id", "apif_kickoff_utc")
+APIF_PROOF_VALUES = ("match_id", "player_id", "source", "is_home", "minutes", "match_date", "fetched_at") + APIF_PROOF_FIELDS + PLAYER_STATS
+
+
+def _proof_positive_id(value):
+    return type(value) is int and value > 0
+
+
+def compact_observation_sha(row):
+    """Checksum binds retained normalized evidence, not a provider signature."""
+    values = {key: row.get(key) for key in APIF_PROOF_VALUES}
+    if values["source"] != "apif" or not re.fullmatch(r"apif:[1-9][0-9]*", str(values["match_id"] or "")):
+        return None
+    if not all(_proof_positive_id(values[key]) for key in ("player_id", "minutes", "apif_team_id", "apif_opponent_team_id", "apif_league_id")):
+        return None
+    if values["apif_team_id"] == values["apif_opponent_team_id"] or type(values["is_home"]) is not bool:
+        return None
+    try:
+        # Existing UTC date column is part of the bound observed selection.
+        if datetime.fromisoformat(values["match_date"]).date().isoformat()!=values["match_date"]:
+            return None
+        kickoff = datetime.fromisoformat(values["apif_kickoff_utc"].replace("Z", "+00:00"))
+        fetched = datetime.fromisoformat(values["fetched_at"].replace("Z", "+00:00"))
+        if kickoff.tzinfo is None or fetched.tzinfo is None or fetched<=kickoff:
+            return None
+        values["fetched_at"] = fetched.astimezone(timezone.utc).isoformat()
+        # Normalize PostgREST's timestamptz representation on readback.
+        values["apif_kickoff_utc"] = kickoff.astimezone(timezone.utc).isoformat()
+    except (TypeError, ValueError, AttributeError):
+        return None
+    if any(values[key] is not None and (type(values[key]) is not int or values[key]<0) for key in PLAYER_STATS):
+        return None
+    raw=json.dumps(values,sort_keys=True,separators=(",",":"),ensure_ascii=False)
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def compact_fixture_observations(rows, fx, cutoff, observed_at=None):
+    """Retain minimal IDs from the already authenticated provider fixture, never names as IDs."""
+    f=fx["fixture"]; league=fx["league"]; teams=fx["teams"]
+    h,a=teams["home"],teams["away"]
+    fid,lid=f["id"],league["id"]
+    if (not all(_proof_positive_id(x) for x in (fid,lid,h["id"],a["id"]))
+            or h["id"]==a["id"] or not completed(fx,cutoff)):
+        return []
+    kickoff=datetime.fromisoformat(f["date"].replace("Z","+00:00"))
+    if kickoff.tzinfo is None or kickoff.astimezone(timezone.utc).date().isoformat()>=cutoff:
+        return []
+    observed_at=observed_at or datetime.now(timezone.utc)
+    if observed_at.tzinfo is None or observed_at<=kickoff:
+        return []
+    result=[]
+    for row in rows:
+        home_side=row.get("is_home")
+        if type(home_side) is not bool or row.get("match_id")!="apif:"+str(fid) or row.get("match_date")!=f["date"][:10]:
+            return []
+        own,opp=(h,a) if home_side else (a,h)
+        if row.get("team")!=own["name"] or row.get("opponent")!=opp["name"]:
+            return []
+        proof=dict(row,apif_team_id=own["id"],apif_opponent_team_id=opp["id"],
+                   apif_league_id=lid,apif_kickoff_utc=kickoff.astimezone(timezone.utc).isoformat(),
+                   fetched_at=observed_at.astimezone(timezone.utc).isoformat())
+        checksum=compact_observation_sha(proof)
+        if not checksum:return []
+        proof["apif_observation_sha256"]=checksum
+        result.append(proof)
+    return result
+
+
+def compact_columns_missing(exc):
+    """Only a specific expected-column schema failure may pause optional proof writes."""
+    response=getattr(exc,"response",None)
+    if response is None or response.status_code!=400:
+        return False
+    try:
+        data=response.json()
+        fields=APIF_PROOF_FIELDS+("apif_observation_sha256",)
+        return data.get("code") in {"42703","PGRST204"} and any(
+            field in str(data.get("message") or "") for field in fields)
+    except (TypeError, ValueError, AttributeError):
+        return False
+
+
+def compact_receipt_valid(row):
+    digest=compact_observation_sha(row)
+    return bool(digest and digest==row.get("apif_observation_sha256"))
+
 
 def observed_player_stat_coverage(rows):
     """Count unique measured positive-participation samples, never team matches."""
@@ -234,16 +323,33 @@ class Importer:
         saved_players = saved_corners = player_calls = corner_calls = 0
         player_budget_full = False
         reviewed_rows, existing_coverage_unknown, rejected_payloads = [], 0, 0
+        capture_proof = os.getenv('APIF_CAPTURE_COMPACT_PROOF','0') == '1'
+        capture_schema_unavailable = False
         max_rows = min(40000, int(os.getenv('APIF_HISTORY_MAX_PLAYER_ROWS', '2400')))
         for fid, fx in history.items():
             if self.calls + 2 > self.max_calls:
                 break
             if fid in player_history and not player_budget_full and saved_players < max_rows:
-                existing = self.rest('fplci_player_match', {'select':'player_id', 'match_id':'eq.apif:' + str(fid), 'limit':'1'})
+                fields='player_id' + (',' + ','.join(APIF_PROOF_FIELDS+('apif_observation_sha256',)) if capture_proof else '')
+                try:
+                    existing = self.rest('fplci_player_match', {'select':fields, 'match_id':'eq.apif:' + str(fid), 'limit':'1'})
+                except requests.HTTPError as exc:
+                    if not capture_proof or not compact_columns_missing(exc):
+                        raise
+                    # Existing cheap lookup doubles as schema check, no extra fetch.
+                    # Never silently downgrade an explicitly enabled proof capture.
+                    print('Compact proof columns unavailable; player inserts paused for run')
+                    capture_schema_unavailable=True
+                    player_budget_full=True
+                    existing=[]
                 if existing:
                     existing_coverage_unknown += 1
-                if not existing:
+                if not existing and not capture_schema_unavailable:
                     rows = verified_fixture_player_rows(self.api('/fixtures/players', {'fixture':fid}), fx)
+                    if capture_proof and rows:
+                        rows = compact_fixture_observations(rows, fx, today.isoformat())
+                        if rows and not all(compact_receipt_valid(row) for row in rows):
+                            rows = []
                     if not rows:
                         rejected_payloads += 1
                     player_calls += 1
@@ -272,7 +378,10 @@ class Importer:
                       inserted_players=saved_players, inserted_corners=saved_corners,
                       before_mb=self.initial_mb, after_mb=self.capacity(), player_row_cap=max_rows,
                       existing_coverage_unknown=existing_coverage_unknown, rejected_squad_payloads=rejected_payloads,
-                      newly_inserted_sample_at_least15_by_stat=observed_player_stat_coverage(reviewed_rows))
+                      newly_inserted_sample_at_least15_by_stat=observed_player_stat_coverage(reviewed_rows),
+                      compact_capture_enabled=capture_proof,
+                      compact_capture_schema_unavailable=capture_schema_unavailable,
+                      inserted_valid_compact_observations=sum(compact_receipt_valid(r) for r in reviewed_rows) if capture_proof else 0)
         print(json.dumps(report))
         return report
 
