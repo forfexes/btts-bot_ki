@@ -70,7 +70,7 @@ jobs:
       - name: FPLCI source-native team identity and import capacity offline
         run: python -m pytest -q test_fplci_import.py test_netrattler_fplci_import_capacity.py
       - name: ESPN and World Cup source fixture identity offline
-        run: python -m pytest -q test_netrattler_espn_daily_results.py test_settlement_lenient_match.py
+        run: python -m pytest -q test_netrattler_espn_daily_results.py test_settlement_lenient_match.py test_netrattler_corner_tip_backfill.py
       - name: Harvester source health and archive integrity offline
         run: python -m unittest -v test_netrattler_harvester_integrity test_lake_archive_write
       - name: Model metadata and runtime player loader finite gate offline
