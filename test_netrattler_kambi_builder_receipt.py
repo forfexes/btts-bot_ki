@@ -772,12 +772,15 @@ class ExactOfficialAlias(unittest.TestCase):
         from unittest.mock import Mock
         tree=ast.parse(Path(__file__).with_name("btts_bot.py").read_text())
         node=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=="_prepare_extra_prop_receipts")
+        self.home.append({"id":903,"name":"C. Example"})
         def transport(path,params,timeout,**flags):
             self.assertEqual(flags,{"return_envelope":True,"single_attempt":True})
             self.assertLessEqual(timeout,4)
             if path=="/players/profiles":
-                self.assertEqual(params,{"player":"902"})
-                return self.envelope(path,params,[{"player":{"id":902,"firstname":"Boris","lastname":"Petrov"}}])
+                pid=params["player"]
+                self.assertIn(pid,("902","903"))
+                first,last=("Boris","Petrov") if pid=="902" else ("Charlie","Example")
+                return self.envelope(path,params,[{"player":{"id":int(pid),"firstname":first,"lastname":last}}])
             if path=="/players":
                 body=self.profiles(path,params,timeout)
                 if params["team"]=="802":
@@ -793,7 +796,54 @@ class ExactOfficialAlias(unittest.TestCase):
         row=self.candidate()
         ns["_prepare_extra_prop_receipts"]([row])
         self.assertEqual(row["player_id"],"901")
-        self.assertEqual(ns["_af_request"].call_count,6)
+        self.assertEqual(ns["_af_request"].call_count,7)
+
+
+    def test_absent_stats_members_only_enrich_ambiguity_census(self):
+        for mode in ("resolve", "collision", "target_missing", "conflict", "bad_echo", "budget", "deadline"):
+            with self.subTest(mode=mode):
+                self.home=[{"id":902,"name":"B. Petrov"},{"id":903,"name":"C. Example"}]
+                self.away=[{"id":901,"name":"S. Kerjota"}]
+                if mode=="target_missing":
+                    self.away.append({"id":904,"name":"D. Other"})
+                if mode=="conflict":
+                    self.home[1]["lastname"]="Conflict"
+                calls=[]
+                def get(path,params,timeout):
+                    if path=="/players/profiles":
+                        calls.append(params["player"])
+                        pid=int(params["player"])
+                        first,last=("Sabah","Kerjota") if mode=="collision" or pid==901 else ("Charlie","Example")
+                        body=self.envelope(path,params,[{"player":{"id":pid,"firstname":first,"lastname":last}}])
+                        if mode=="bad_echo":
+                            body["parameters"]["player"]="999"
+                        if mode=="deadline":
+                            raise TimeoutError()
+                        return body
+                    body=self.profiles(path,params,timeout)
+                    if mode=="target_missing" and params["team"]=="803":
+                        body["response"]=[self.profile(904,"David","Other",803)]
+                    return body
+                rows,stats=self.run_alias(get,max_calls=4 if mode=="budget" else 13,
+                                          rows=[self.candidate() for _ in range(88)])
+                self.assertLessEqual(stats["requests"],13)
+                self.assertEqual(stats["official_profile_enrichment"]["current_squad_ids_absent_from_stats"],
+                                 2 if mode=="target_missing" else 1)
+                if mode=="resolve":
+                    self.assertEqual(stats["resolved"],88)
+                    self.assertEqual(calls,["903"])
+                    self.assertEqual(stats["requests"],6)
+                    self.assertTrue(all(r["player_id"]=="901" for r in rows))
+                else:
+                    self.assertEqual(stats["resolved"],0)
+                    self.assertTrue(all("quote_id" not in r for r in rows))
+                    if mode in ("collision","target_missing"):
+                        self.assertEqual(stats["official_full_name_alias"],
+                                         {"full_name_ambiguous" if mode=="collision" else "target_season_stats_unproven":88})
+                    if mode=="budget":
+                        self.assertEqual(calls,[])
+                    else:
+                        self.assertEqual(len(calls),2 if mode=="target_missing" else 1)
 
     def test_native_conflict_gate_still_prevents_all_profile_lookups(self):
         rows=[self.candidate(),dict(ROW,player="Boris Petrov",**receipt(player="Boris Petrov",
