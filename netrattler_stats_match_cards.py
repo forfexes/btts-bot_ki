@@ -2701,10 +2701,23 @@ def _load_github_matches(log=print):
 
 def attach_history_context(tips_by_market, log=print):
     """Real recent form / goals / BTTS-rate / H2H from stored match results (display-only)."""
-    from netrattler_pumas_history import dedupe_pumas_history, pumas_identity
-
     if os.getenv("ENABLE_CARD_HISTORY", "true").lower() not in ("1", "true", "yes", "on"):
         return 0
+    # The history loaders can download/index hundreds of thousands of rows.
+    # In normal production tips_by_market contains materialized lists; use
+    # the same eligibility predicate as the enrichment loop before any I/O.
+    # Leave other iterable types on the existing path rather than consume them.
+    if (isinstance(tips_by_market, dict)
+            and all(tips is None or isinstance(tips, (list, tuple))
+                    for tips in tips_by_market.values())
+            and not any(isinstance(t, dict) and " vs " in str(t.get("match", ""))
+                        and not t.get("homeForm")
+                        for tips in tips_by_market.values() for t in tips or [])):
+        STATS["history_ctx"] = 0
+        log("Card-Historie: keine ergänzbaren Tipps; Historienabfragen übersprungen")
+        return 0
+    from netrattler_pumas_history import dedupe_pumas_history, pumas_identity
+
     try:
         rows = _load_results()
     except Exception as exc:
