@@ -67,6 +67,8 @@ _HEADERS = {
 # actually delivered each JSON response (per host). Written to
 # netrattler_card_diag at the end of collect_extra_player_props.
 FETCH_PATHS: Dict[str, Dict[str, int]] = {}
+import threading as _fetch_threads
+_FETCH_PATH_LOCK = _fetch_threads.Lock()
 
 
 def _count_path(url: str, path: str) -> None:
@@ -75,8 +77,9 @@ def _count_path(url: str, path: str) -> None:
         host = (_up(url).hostname or "?")[:60]
     except Exception:
         host = "?"
-    bucket = FETCH_PATHS.setdefault(host, {})
-    bucket[path] = bucket.get(path, 0) + 1
+    with _FETCH_PATH_LOCK:
+        bucket = FETCH_PATHS.setdefault(host, {})
+        bucket[path] = bucket.get(path, 0) + 1
 
 
 # Circuit breaker: a host that answered N times in a row with a hard
@@ -335,7 +338,7 @@ def kambi_player_from_criterion(crit: str) -> str:
     return flip_comma_name(head)
 
 
-def _select_kambi_prop_event(data, home, away):
+def _select_kambi_prop_event(data, home, away, *, count=None):
     """Prefer one exact ordered match over any loose candidates; ambiguity fails closed."""
     from netrattler_identity_hub import normalize_team_name
     h, a = map(normalize_team_name, (home, away))
@@ -351,6 +354,8 @@ def _select_kambi_prop_event(data, home, away):
         ch, ca = map(normalize_team_name, (e.get("homeName"), e.get("awayName")))
         (exact if (ch, ca) == (h, a) else loose).append(e)
     candidates = exact or loose
+    if count:
+        count("event_exact" if len(exact) == 1 else "event_loose" if not exact and len(loose) == 1 else "event_ambiguous" if candidates else "event_missing")
     return candidates[0] if len(candidates) == 1 else None
 
 
@@ -369,9 +374,17 @@ def fetch_kambi_player_props(home: str, away: str, brand: str = "ub") -> List[Di
                 params={"lang": "en_GB", "market": "GB"},
             )
         data = _KAMBI_LIST_CACHE.get(_lk)
+        count = lambda stage: _count_path(host, "kambi_prop_" + stage)
         if not data:
+            count("list_unavailable")
             continue
-        selected_event = _select_kambi_prop_event(data, home, away)
+        if not isinstance(data, dict) or not isinstance(data.get("events"), list):
+            count("list_shape_invalid")
+            continue
+        if not data["events"]:
+            count("list_empty")
+            continue
+        selected_event = _select_kambi_prop_event(data, home, away, count=count)
         if selected_event:
             event_id = selected_event["id"]
             host_used = host
@@ -382,13 +395,24 @@ def fetch_kambi_player_props(home: str, away: str, brand: str = "ub") -> List[Di
 
     _ok = (host_used, brand, str(event_id))
     offer, observed_at = _kambi_prop_offer(_ok, refresh_stale=True)
+    count = lambda stage: _count_path(host_used, "kambi_prop_" + stage)
     if isinstance(offer, dict) and _kambi_event_live(offer):
-        return {}
-    if not offer:
+        count("detail_live")
         return []
+    if not offer:
+        count("detail_unavailable")
+        return []
+    if not isinstance(offer, dict) or not isinstance(offer.get("betOffers"), list):
+        count("detail_shape_invalid")
+        return []
+    if not offer["betOffers"]:
+        count("detail_empty")
+        return []
+    count("detail_with_offers")
 
     match_name = f"{home} vs {away}"
     for bo in offer.get("betOffers") or []:
+        count("offer_seen")
         crit = (bo.get("criterion") or {}).get("label", "")
         offer_type = str((bo.get("betOfferType") or {}).get("name") or "")
         cat = map_category(crit)
@@ -399,17 +423,23 @@ def fetch_kambi_player_props(home: str, away: str, brand: str = "ub") -> List[Di
             descriptor = f"{crit} {offer_type}".lower()
             if re.search(r"\b(first|last|next|opening|2nd|second|third|3rd|half|period|assist)\b|"
                          r"(two or more|three or more|2\+|3\+|hat.trick|own goal)", descriptor):
+                count("offer_scorer_scope_rejected")
                 continue
             if not re.search(r"any\s*time|to score(?: a goal)?\b", descriptor):
                 # Only explicitly identified anytime scorer offers go to live
                 # player props. Ambiguous "Goalscorer" stays unavailable.
+                count("offer_scorer_scope_rejected")
                 continue
         if cat == "other":
+            count("offer_unsupported")
             continue
+        count("offer_category_mapped")
         for oc in bo.get("outcomes") or []:
+            count("outcome_seen")
             _label = str(oc.get("label") or "")
             _llow = _label.lower().strip()
             if _llow in {"under", "no"} or _llow.startswith("under "):
+                count("outcome_wrong_side")
                 continue
             if oc.get("participant"):
                 player = flip_comma_name(oc.get("participant"))
@@ -420,24 +450,30 @@ def fetch_kambi_player_props(home: str, away: str, brand: str = "ub") -> List[Di
             else:
                 player = flip_comma_name(_label)
             if not player:
+                count("outcome_missing_player")
                 continue
             try:
                 odds = float(oc.get("odds", 0)) / 1000.0  # Kambi: millidds
             except (TypeError, ValueError):
+                count("outcome_price_invalid")
                 continue
             if odds <= 1.20:
+                count("outcome_price_below_minimum")
                 continue
             line = oc.get("line")
             line = float(line) / 1000.0 if line else _line_from(oc.get("label", ""), 0.5)
             if not _valid_player_candidate(player, home, away):
+                count("outcome_invalid_player")
                 continue
             market = f"{crit} | {offer_type}" if cat == "score" and offer_type else crit
+            evidence = native_quote(selected_event, bo, oc, detail=offer, brand=brand, observed_at=observed_at,
+                                    category=cat, market=market, player=player, line=line, odds=odds)
+            count("row_parsed")
+            count("row_native_evidence" if evidence.get("_kambi_observation") else "row_no_native_evidence")
             props.append({
                 "player": player, "team": "", "match": match_name, "league": "",
                 "market": market, "category": cat, "line": line, "odds": odds,
-                "source": f"kambi_{brand}",
-                **native_quote(selected_event, bo, oc, detail=offer, brand=brand, observed_at=observed_at,
-                               category=cat, market=market, player=player, line=line, odds=odds),
+                "source": f"kambi_{brand}", **evidence,
             })
     return props
 

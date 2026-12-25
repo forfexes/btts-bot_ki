@@ -338,5 +338,36 @@ class KambiBuilderReceipt(unittest.TestCase):
             self.assertIsNone(sources._kambi_prop_offer(key)[1])
 
 
+    def test_kambi_prop_stage_counts_preserve_matching_and_quote_rows(self):
+        host = "https://example.test"
+        unsupported = dict(OFFER, criterion={"label":"Match Winner"})
+        for parser in (sources.fetch_kambi_player_props, fetch_kambi_player_props_rich):
+            for events, detail, expected, calls in [
+                ([], None, "list_empty", 1),
+                ([{"event": dict(EVENT, homeName="Different team")}], None, "event_missing", 1),
+                ([{"event": EVENT}, {"event": dict(EVENT,id=202)}], None, "event_ambiguous", 1),
+                ([{"event": EVENT}], {"betOffers":[]}, "detail_empty", 2),
+                ([{"event": EVENT}], {"events":[EVENT],"betOffers":[unsupported]}, "offer_unsupported", 2),
+                ([{"event": EVENT}], {"events":[EVENT],"betOffers":[OFFER]}, "row_parsed", 2),
+            ]:
+                with self.subTest(expected=expected), \
+                     patch.object(sources, "_KAMBI_HOSTS", [host]), \
+                     patch.object(sources, "_KAMBI_LIST_CACHE", {}), \
+                     patch.object(sources, "_KAMBI_OFFER_CACHE", {}), \
+                     patch.object(sources, "_KAMBI_OFFER_OBSERVATIONS", {}), \
+                     patch.object(sources, "FETCH_PATHS", {}), \
+                     patch.object(sources, "_get_json", side_effect=[{"events":events}, detail]) as get:
+                    rows = parser("Pafos FC","Hearts")
+                    counts = sources.FETCH_PATHS["example.test"]
+                    self.assertEqual(counts["kambi_prop_" + expected], 1)
+                    self.assertEqual(get.call_count, calls)
+                    self.assertEqual(len(rows), int(expected == "row_parsed"))
+                    if rows:
+                        self.assertEqual(rows[0]["odds"], 2.6)
+                        self.assertEqual(rows[0]["player"], "Sabah Kerjota")
+                        self.assertEqual(sum(counts.get("kambi_prop_" + k, 0)
+                                             for k in ("row_native_evidence","row_no_native_evidence")), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
