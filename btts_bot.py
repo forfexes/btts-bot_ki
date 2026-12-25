@@ -13802,6 +13802,7 @@ def fetch_odds_api(league_name, target_date):
 # ============================================================
 _ODDS_API_PROPS_CACHE = {}
 # Documented soccer markets (The Odds API v4, soccer section).
+from netrattler_odds_api_budget import reserve_player_prop_cost as _odds_api_reserve_player_prop_cost
 _ODDS_API_PLAYER_PROPS_MARKETS = [
     "player_goal_scorer_anytime", "player_shots", "player_shots_on_target",
     "player_to_receive_card", "player_assists",
@@ -13810,6 +13811,31 @@ _ODDS_API_SOCCER_PROP_SPORTS = {
     "soccer_epl", "soccer_france_ligue_one", "soccer_germany_bundesliga",
     "soccer_italy_serie_a", "soccer_spain_la_liga", "soccer_usa_mls",
 }
+# Explicit per-process credit allowance; default off until quota is allocated.
+_ODDS_API_PROPS_CREDITS_USED = 0
+_ODDS_API_PROPS_RATE_LIMITED = False
+_ODDS_API_PROPS_MAX_EVENT_COST = len(_ODDS_API_PLAYER_PROPS_MARKETS) * 2  # eu,uk
+
+
+def _odds_api_parse_timestamp(value):
+    from datetime import datetime as _dt
+    if not isinstance(value, str):
+        return None
+    try:
+        stamp = _dt.fromisoformat(value.replace("Z", "+00:00"))
+        return stamp if stamp.tzinfo is not None else None
+    except ValueError:
+        return None
+
+
+def _odds_api_nonnegative_int(value):
+    if isinstance(value, bool):
+        return None
+    try:
+        n = int(str(value))
+        return n if n >= 0 else None
+    except (TypeError, ValueError):
+        return None
 
 
 def _odds_api_parse_soccer_props(event, payload, league_name, observed_at):
@@ -13820,18 +13846,8 @@ def _odds_api_parse_soccer_props(event, payload, league_name, observed_at):
     prices remain diagnostics until a separate exact identity proof is available.
     """
     import math
-    from datetime import datetime as _dt
-
     def _timestamp(value):
-        if not isinstance(value, str):
-            return None
-        try:
-            stamp = _dt.fromisoformat(value.replace("Z", "+00:00"))
-            if stamp.tzinfo is None:
-                return None
-            return value
-        except ValueError:
-            return None
+        return value if _odds_api_parse_timestamp(value) is not None else None
 
     if not isinstance(event, dict) or not isinstance(payload, dict):
         return []
@@ -13840,8 +13856,13 @@ def _odds_api_parse_soccer_props(event, payload, league_name, observed_at):
     kickoff = _timestamp(event.get("commence_time"))
     if not all(isinstance(x, str) and x.strip() for x in (event_id, home, away, kickoff)):
         return []
+    capture_stamp = _odds_api_parse_timestamp(observed_at)
+    kickoff_stamp = _odds_api_parse_timestamp(kickoff)
+    if capture_stamp is None or kickoff_stamp <= capture_stamp:
+        return []
     if (payload.get("id") != event_id or payload.get("home_team") != home
-            or payload.get("away_team") != away or payload.get("commence_time") != kickoff):
+            or payload.get("away_team") != away
+            or _odds_api_parse_timestamp(payload.get("commence_time")) != kickoff_stamp):
         return []
     if not isinstance(payload.get("bookmakers"), list):
         return []
@@ -13907,7 +13928,10 @@ def _odds_api_parse_soccer_props(event, payload, league_name, observed_at):
 
 
 def fetch_odds_api_player_props(league_name: str, target_date) -> list:
-    """Bounded diagnostic soccer player-price feed; not a native quote receipt."""
+    """Bounded, explicit-credit diagnostic soccer price feed; not a native receipt."""
+    import os
+    from zoneinfo import ZoneInfo
+    global _ODDS_API_PROPS_CREDITS_USED, _ODDS_API_PROPS_RATE_LIMITED
     sport_key = LEAGUE_KEYS.get(league_name)
     if sport_key not in _ODDS_API_SOCCER_PROP_SPORTS or not ODDS_API_KEYS:
         return []
@@ -13915,33 +13939,70 @@ def fetch_odds_api_player_props(league_name: str, target_date) -> list:
     cache_key = (sport_key, date_str)
     if cache_key in _ODDS_API_PROPS_CACHE:
         return _ODDS_API_PROPS_CACHE[cache_key]
+    credit_cap = _odds_api_nonnegative_int(os.getenv("NETRATTLER_ODDS_API_PROP_CREDIT_BUDGET", "0"))
+    if (_ODDS_API_PROPS_RATE_LIMITED or credit_cap is None
+            or credit_cap - _ODDS_API_PROPS_CREDITS_USED < _ODDS_API_PROPS_MAX_EVENT_COST):
+        log(f"OddsAPI Props: {league_name} skipped (credit budget/rate limit)")
+        return []
 
     props = []
     for key in ODDS_API_KEYS:
         try:
+            # The documented event catalogue has no odds-credit cost.
             r_ev = requests.get(
                 f"https://api.the-odds-api.com/v4/sports/{sport_key}/events",
                 params={"apiKey": key, "dateFormat": "iso"}, timeout=12)
+            if r_ev.status_code == 429:
+                _ODDS_API_PROPS_RATE_LIMITED = True
+                break
             if not r_ev.ok:
                 log(f"OddsAPI Props: event catalogue {league_name} HTTP {r_ev.status_code}", "WARN")
                 continue
             event_payload = r_ev.json()
             if not isinstance(event_payload, list):
                 continue
-            today_events = [
-                e for e in event_payload if isinstance(e, dict)
-                and isinstance(e.get("id"), str) and e["id"]
-                and str(e.get("commence_time", "")).startswith(date_str)
-            ]
+            now = datetime.now(timezone.utc)
+            swiss_zone = ZoneInfo("Europe/Zurich")
+            today_events = []
+            for e in event_payload:
+                if not isinstance(e, dict) or not isinstance(e.get("id"), str) or not e["id"]:
+                    continue
+                kickoff = _odds_api_parse_timestamp(e.get("commence_time"))
+                if kickoff is not None and kickoff > now and kickoff.astimezone(swiss_zone).date().isoformat() == date_str:
+                    today_events.append(e)
             requests_used = rejected = 0
-            for ev in today_events[:5]:  # Existing maximum: five quotes per league.
+            remaining = _odds_api_nonnegative_int(r_ev.headers.get("x-requests-remaining"))
+            for ev in today_events[:5]:  # Existing maximum: five event quotes per league.
+                if (remaining is None or remaining < _ODDS_API_PROPS_MAX_EVENT_COST
+                        or credit_cap - _ODDS_API_PROPS_CREDITS_USED < _ODDS_API_PROPS_MAX_EVENT_COST):
+                    break
+                if _odds_api_parse_timestamp(ev["commence_time"]) <= datetime.now(timezone.utc):
+                    continue
+                # Check the shared persisted daily ledger before reserving
+                # this source's per-process budget; an unavailable ledger rejects.
+                if not _odds_api_reserve_player_prop_cost(_ODDS_API_PROPS_MAX_EVENT_COST, remaining):
+                    break
+                # Reserve maximum charge before the request. An exception/unknown
+                # cost never refunds the reservation or rotates credentials.
+                _ODDS_API_PROPS_CREDITS_USED += _ODDS_API_PROPS_MAX_EVENT_COST
                 try:
+                    requests_used += 1
                     r_p = requests.get(
                         f"https://api.the-odds-api.com/v4/sports/{sport_key}/events/{ev['id']}/odds",
                         params={"apiKey": key, "regions": "eu,uk",
                                 "markets": ",".join(_ODDS_API_PLAYER_PROPS_MARKETS),
                                 "oddsFormat": "decimal"}, timeout=12)
-                    requests_used += 1
+                    actual_cost = _odds_api_nonnegative_int(r_p.headers.get("x-requests-last"))
+                    remaining = _odds_api_nonnegative_int(r_p.headers.get("x-requests-remaining"))
+                    if actual_cost is not None and 0 <= actual_cost <= _ODDS_API_PROPS_MAX_EVENT_COST:
+                        _ODDS_API_PROPS_CREDITS_USED -= _ODDS_API_PROPS_MAX_EVENT_COST - actual_cost
+                    else:
+                        # Unknown billing: retain max reservation and do not make another call.
+                        remaining = None
+                    if r_p.status_code == 429:
+                        rejected += 1
+                        _ODDS_API_PROPS_RATE_LIMITED = True
+                        break
                     if not r_p.ok:
                         rejected += 1
                         continue
@@ -13949,14 +14010,15 @@ def fetch_odds_api_player_props(league_name: str, target_date) -> list:
                     props.extend(_odds_api_parse_soccer_props(ev, r_p.json(), league_name, captured_at))
                 except Exception:
                     rejected += 1
-            remaining = r_ev.headers.get("x-requests-remaining", "?")
+                    remaining = None
+                    break
             log(f"OddsAPI Props: {league_name} events={len(today_events)} requests={requests_used} "
                 f"errors={rejected} price_observations={len(props)} verified_receipts=0 "
-                f"remaining={remaining}")
+                f"credits_used={_ODDS_API_PROPS_CREDITS_USED}/{credit_cap} remaining={remaining}")
             break  # No retry against other keys after a successful event catalogue.
         except Exception as exc:
             log(f"OddsAPI Props: {league_name} error={type(exc).__name__}", "WARN")
-            continue
+            break
     _ODDS_API_PROPS_CACHE[cache_key] = props
     return props
 
