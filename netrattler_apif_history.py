@@ -465,6 +465,54 @@ class EmptyHistoryCache:
                     pass
 
 
+# Only extend a small number of already-listed native historical fixtures.
+# A team fixture marker does NOT prove an individual player's L15 coverage.
+PLAYER_EXTENSION_MAX_ATTEMPTS = 20
+PLAYER_EXTENSION_MAX_FIXTURES = 20
+
+
+def bounded_player_extension(team_windows, upcoming_by_team, markers, primary_ids, conflicts):
+    """Prioritise proven upcoming teams with incomplete recent fixture markers.
+
+    The existing /fixtures response already supplies positions 16-25; no new
+    list request, identity alias, or measured coverage inference is needed.
+    """
+    ranked=[]
+    for target, recent in team_windows.items():
+        upcoming=upcoming_by_team.get(target, [])
+        if len(upcoming)!=1 or upcoming[0]["fixture"]["status"]["short"]!="NS":
+            continue
+        fixture=upcoming[0]
+        # This exact native fixture is already conflict-free in the caller.
+        # Verify team/league/season relation again; do not use display aliases.
+        tid,lid,season=target
+        if (_fixture_identity_reason(fixture,statuses=("NS",))
+                or fixture["league"]["id"]!=lid or fixture["league"].get("season")!=season
+                or tid not in (fixture["teams"]["home"]["id"],fixture["teams"]["away"]["id"])):
+            continue
+        primary=[fx["fixture"]["id"] for fx in recent[:15] if fx["fixture"]["id"] not in conflicts]
+        marker_count=sum(fid in markers for fid in primary)
+        if marker_count>=15:
+            continue
+        extras=[fx["fixture"]["id"] for fx in recent[15:25]
+                if not _fixture_identity_reason(fx) and fx["league"]["id"]==lid
+                and tid in (fx["teams"]["home"]["id"],fx["teams"]["away"]["id"])
+                and fx["fixture"]["id"] not in conflicts and fx["fixture"]["id"] not in primary_ids]
+        if extras:
+            kickoff=datetime.fromisoformat(fixture["fixture"]["date"].replace("Z","+00:00"))
+            ranked.append((marker_count,kickoff,fixture["fixture"]["id"],tid,extras))
+    ranked.sort(key=lambda item:item[:4])
+    out=[]; seen=set()
+    for i in range(10):
+        for _,_,_,_,extras in ranked:
+            if i<len(extras) and extras[i] not in seen:
+                seen.add(extras[i])
+                out.append(extras[i])
+                if len(out)>=PLAYER_EXTENSION_MAX_FIXTURES:
+                    return out,len(ranked)
+    return out,len(ranked)
+
+
 class Importer:
     def __init__(self):
         self.sb = os.environ['SUPABASE_URL'].rstrip('/')
@@ -552,22 +600,30 @@ class Importer:
         fixtures = [grouped[lid][i] for i in range(max((len(v) for v in grouped.values()), default=0))
                     for lid in PRIORITY if len(grouped[lid]) > i]
         targets, teams = [], set()
+        upcoming_by_team = {}
         for fx in fixtures:
             for side in ('home', 'away'):
                 tid = fx['teams'][side]['id']
+                target=(tid,fx['league']['id'],fx['league']['season'])
+                upcoming_by_team.setdefault(target,[]).append(fx)
                 if tid not in teams:
                     targets.append((tid, fx['league']['id'], fx['league']['season']))
                     teams.add(tid)
         targets = targets[:min(200, int(os.getenv('APIF_HISTORY_MAX_TEAMS', '16')))]
         player_history, corner_history, conflicts, history_seen = {}, {}, set(), {}
+        team_windows={}
+        extension_enabled=os.getenv("APIF_HISTORY_PLAYER_EXTENSION","0")=="1"
         for tid, lid, season in targets:
             if self.calls >= self.max_calls:
                 break
             # 15 overall games cannot reliably establish 10/15 games at a venue.
-            # Expand corners only: keep the original 15-fixture player window.
+            # Primary player window stays 15; optional bounded extension uses
+            # positions 16-25 only after primary coverage markers are observed.
             recent = team_finished_history(
                 self.api('/fixtures', {'team': tid, 'league': lid, 'last': 40, 'status': 'FT'}),
                 tid, lid, today.isoformat(), history_seen, conflicts)
+            if extension_enabled:
+                team_windows[(tid,lid,season)]=recent
             for fx in recent[:15]:
                 player_history[fx['fixture']['id']] = fx
             for fx in recent:
@@ -597,10 +653,22 @@ class Importer:
         capture_proof = os.getenv('APIF_CAPTURE_COMPACT_PROOF','0') == '1'
         capture_schema_unavailable = False
         max_rows = min(40000, int(os.getenv('APIF_HISTORY_MAX_PLAYER_ROWS', '2400')))
-        for fid, fx in history.items():
-            if self.calls + 2 > self.max_calls:
+        primary_markers=set()
+        extension_ids=[]
+        extension_teams=extension_calls=extension_attempts=extension_inserted=0
+        def work_items():
+            nonlocal extension_ids,extension_teams
+            for fid, fx in history.items():
+                yield fid,fx,False
+            # Use only spare capacity AFTER all normal player/corner work.
+            if extension_enabled and not player_budget_full and saved_players<max_rows:
+                extension_ids,extension_teams=bounded_player_extension(team_windows,upcoming_by_team,primary_markers,set(player_history),conflicts)
+                for fid in extension_ids:
+                    yield fid,history[fid],True
+        for fid, fx, extended in work_items():
+            if self.calls + 2 > self.max_calls or (extended and extension_attempts+2>PLAYER_EXTENSION_MAX_ATTEMPTS):
                 break
-            if fid in player_history and not player_budget_full and saved_players < max_rows:
+            if (fid in player_history or extended) and not player_budget_full and saved_players < max_rows:
                 fields='player_id' + (',' + ','.join(APIF_PROOF_FIELDS+('apif_observation_sha256',)) if capture_proof else '')
                 try:
                     existing = self.rest('fplci_player_match', {'select':fields, 'match_id':'eq.apif:' + str(fid), 'limit':'1'})
@@ -615,10 +683,16 @@ class Importer:
                     existing=[]
                 if existing:
                     existing_coverage_unknown += 1
+                    if fid in player_history:
+                        primary_markers.add(fid)
                 if not existing and not capture_schema_unavailable and not deferred("/fixtures/players",fx,"players"):
                     reasons=[]; invalid={}
                     self._last_api_outcome = None
+                    before_calls=self.calls
                     payload = self.api('/fixtures/players', {'fixture':fid})
+                    if extended:
+                        extension_calls+=1
+                        extension_attempts+=self.calls-before_calls
                     if cache is not None and self._last_api_outcome == 'explicit_empty':
                         cache.remember('/fixtures/players',fx)
                     if self._last_api_outcome in ("transport_budget_exhausted","transport_unavailable"):
@@ -645,13 +719,19 @@ class Importer:
                     if rows and saved_players + len(rows) <= max_rows:
                         inserted = self.save('fplci_player_match', rows, 'match_id,player_id')
                         saved_players += inserted
+                        if extended:
+                            extension_inserted+=inserted
                         if inserted == len(rows):
+                            if fid in player_history:
+                                primary_markers.add(fid)
                             reviewed_rows.extend(rows)
                         from netrattler_game_log_sync import to_log_row
                         logs = [to_log_row(r) for r in rows]
                         self.save('player_game_log', [r for r in logs if r], 'player_key,event_id')
                     elif rows:
                         player_budget_full = True
+            if extended:
+                continue  # original corner work was already completed
             if self.calls >= self.max_calls:
                 break
             existing = self.rest('netrattler_api_corner_history', {'select':'fixture_id', 'fixture_id':'eq.' + str(fid)})
@@ -667,6 +747,12 @@ class Importer:
                       available_player_fixtures=len(player_history), available_corner_fixtures=len(corner_history),
                       api_calls=self.calls, player_calls=player_calls, corner_calls=corner_calls,
                       explicitly_empty_deferred=empty_deferred,
+                      player_extension_enabled=extension_enabled,
+                      player_extension_candidate_fixtures=len(extension_ids or ()),
+                      player_extension_teams_with_incomplete_markers=extension_teams,
+                      player_extension_provider_calls=extension_calls,
+                      player_extension_actual_attempts=extension_attempts,
+                      player_extension_inserted_rows=extension_inserted,
                       inserted_players=saved_players, inserted_corners=saved_corners,
                       before_mb=self.initial_mb, after_mb=self.capacity(), player_row_cap=max_rows,
                       existing_coverage_unknown=existing_coverage_unknown, rejected_squad_payloads=rejected_payloads,

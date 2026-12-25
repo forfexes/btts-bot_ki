@@ -306,3 +306,136 @@ def test_workflow_cache_guard_is_schedule_only_and_bounded():
     assert "actions/cache/restore@v4" in text and "actions/cache/save@v4" in text
     assert "size <= 65536" in text
     assert 'if: ${{ steps.empty-cache-save-check.outputs.allowed == \'true\' }}' in text
+
+
+def _extension_fixture(fid, day, home, away, status="FT"):
+    return {"fixture":{"id":fid,"date":day.isoformat(),"status":{"short":status}},
+            "league":{"id":39,"name":"Premier League","season":2026},
+            "teams":{"home":{"id":home,"name":f"Team {home}"},"away":{"id":away,"name":f"Team {away}"}},
+            "goals":{"home":1,"away":0}}
+
+
+def _extension_history():
+    from datetime import timedelta
+    today=datetime.now(timezone.utc)
+    upcoming=_extension_fixture(500,today,10,20,"NS")
+    home=[_extension_fixture(101+i,today-timedelta(days=i+2),10,30) for i in range(30)]
+    away=[_extension_fixture(201+i,today-timedelta(days=i+2),40,20) for i in range(30)]
+    return upcoming,home,away
+
+
+def test_extension_only_exact_unique_upcoming_undercovered_teams_16_to_25():
+    from netrattler_apif_history import bounded_player_extension
+    upcoming,home,away=_extension_history()
+    h=(10,39,2026); a=(20,39,2026)
+    windows={h:home,a:away}; native={h:[upcoming],a:[upcoming]}
+    primary={fx["fixture"]["id"] for fx in home[:15]+away[:15]}
+    markers={fx["fixture"]["id"] for fx in home[:3]+away[:5]}
+    ids,teams=bounded_player_extension(windows,native,markers,primary,set())
+    assert teams==2 and len(ids)==20
+    assert ids[:4]==[116,216,117,217]
+    assert set(ids)==set(range(116,126))|set(range(216,226))
+    # Markers, not player-level measured coverage: don't extend a fully
+    # marked primary window under this conservative strategy.
+    ids,teams=bounded_player_extension(windows,native,markers|{fx["fixture"]["id"] for fx in home[:15]},primary,{216})
+    assert teams==1 and len(ids)==9 and 216 not in ids and all(fid>=217 for fid in ids)
+    # Exact upcoming uniqueness mandatory, no fuzzy team fallback.
+    ids,teams=bounded_player_extension(windows,{h:[upcoming,upcoming],a:[]},markers,primary,set())
+    assert ids==[] and teams==0
+    from copy import deepcopy
+    bad=deepcopy(upcoming);bad["teams"]["home"]["id"]=999
+    ids,teams=bounded_player_extension(windows,{h:[bad]},markers,primary,set())
+    assert ids==[] and teams==0
+    tbd=deepcopy(upcoming);tbd["fixture"]["status"]["short"]="TBD"
+    ids,teams=bounded_player_extension(windows,{h:[tbd]},markers,primary,set())
+    assert ids==[] and teams==0
+
+
+def test_actual_extension_uses_only_spare_budget_and_preserves_baseline_calls():
+    from netrattler_apif_history import Importer
+    upcoming,home,away=_extension_history()
+    def cycle(enabled, cap=400, retry=False, all_known=False):
+        imp=Importer.__new__(Importer);imp.calls=0;imp.max_calls=cap;imp.initial_mb=100
+        imp.capacity=Mock(return_value=100);imp.save=Mock(side_effect=lambda t,r,c:len(r))
+        calls=[]
+        def api(path,params):
+            calls.append((path,dict(params)))
+            fid=params.get("fixture",0)
+            added=path=="/fixtures/players" and (116<=fid<=125 or 216<=fid<=225)
+            imp.calls+=2 if added and retry else 1
+            imp._last_api_outcome="provider_response"
+            if path=="/fixtures":
+                return (home if params["team"]==10 else away) if "team" in params else [upcoming]
+            return []
+        imp.api=api
+        known=set(range(101,104))|set(range(201,206))
+        if all_known: known=set(range(101,116))|set(range(201,216))
+        def rest(table,params):
+            if table=="fplci_player_match":
+                fid=int(params["match_id"].split(":")[-1])
+                return [{"player_id":1}] if fid in known else []
+            return []
+        imp.rest=rest
+        with patch.dict(os.environ,{"APIF_HISTORY_PLAYER_EXTENSION":"1" if enabled else "0",
+                                     "APIF_HISTORY_MAX_TEAMS":"2","APIF_CAPTURE_COMPACT_PROOF":"0"}):
+            report=imp.run()
+        imp.save.assert_not_called()
+        return report,calls
+    baseline,calls=cycle(False)
+    extended,more=cycle(True,retry=True)
+    assert more[:len(calls)]==calls
+    extra=more[len(calls):]
+    assert len(extra)==10 and all(path=="/fixtures/players" for path,_ in extra)
+    assert extended["player_extension_actual_attempts"]==20
+    assert extended["player_extension_provider_calls"]==10
+    assert extended["corner_calls"]==baseline["corner_calls"]==60
+    assert extended["api_calls"]-baseline["api_calls"]==20
+    # Tight budget leaves normal path identical; no added provider attempts.
+    tight,tight_calls=cycle(True,cap=baseline["api_calls"])
+    assert tight_calls==calls[:len(tight_calls)]
+    assert tight["player_extension_actual_attempts"]==0
+    full,full_calls=cycle(True,all_known=True)
+    assert full["player_extension_actual_attempts"]==0
+
+
+def test_actual_extension_respects_existing_and_empty_ttl_markers():
+    from netrattler_apif_history import Importer
+    upcoming,home,away=_extension_history()
+    imp=Importer.__new__(Importer);imp.calls=0;imp.max_calls=400;imp.initial_mb=100
+    imp.capacity=Mock(return_value=100)
+    imp.save=Mock(side_effect=lambda table,rows,conflict:len(rows))
+    imp.empty_cache=Mock()
+    imp.empty_cache.hit.side_effect=lambda path,fx:path=="/fixtures/players" and fx["fixture"]["id"]==216
+    calls=[]
+    def api(path,params):
+        calls.append((path,dict(params)));imp.calls+=1
+        imp._last_api_outcome="provider_response"
+        if path=="/fixtures":
+            return (home if params["team"]==10 else away) if "team" in params else [upcoming]
+        if path=="/fixtures/players" and params["fixture"]==117:
+            return [{"team":{"id":tid},"players":[{"player":{"id":tid*100+i,"name":f"Player {chr(65+i)}{chr(65+tid//10)}"},
+                    "statistics":[{"games":{"minutes":90},"shots":{"total":0}}]} for i in range(11)]}
+                    for tid in (10,30)]
+        return []
+    imp.api=api
+    imp.rest=Mock(side_effect=lambda table,params:[{"player_id":1}]
+                  if table=="fplci_player_match" and params["match_id"]=="eq.apif:116" else [])
+    with patch.dict(os.environ,{"APIF_HISTORY_PLAYER_EXTENSION":"1","APIF_HISTORY_MAX_TEAMS":"2",
+                                 "APIF_CAPTURE_COMPACT_PROOF":"0"}):
+        report=imp.run()
+    detail={params["fixture"] for path,params in calls if path=="/fixtures/players"}
+    assert 116 not in detail and 216 not in detail and 117 in detail
+    assert report["explicitly_empty_deferred"]["players"]==1
+    assert report["player_extension_inserted_rows"]==22
+    saves=[call for call in imp.save.call_args_list if call.args[0]=="fplci_player_match"]
+    assert len(saves)==1 and all(row["shots"]==0 for row in saves[0].args[1])
+    assert all(row["match_id"]=="apif:117" for row in saves[0].args[1])
+    assert report["player_extension_actual_attempts"]<=20
+
+
+def test_extension_workflow_is_only_existing_main_schedule():
+    from pathlib import Path
+    text=(Path(__file__).with_name(".github")/"workflows"/"netrattler_apif_history.yml").read_text()
+    assert "APIF_HISTORY_PLAYER_EXTENSION: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && '1' || '0' }}" in text
+    assert "APIF_HISTORY_MAX_CALLS: '5000'" in text
+    assert "APIF_HISTORY_MAX_PLAYER_ROWS: '40000'" in text
