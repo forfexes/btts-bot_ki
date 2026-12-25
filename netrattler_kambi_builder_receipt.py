@@ -182,6 +182,47 @@ def attach_kambi_receipts(rows, *, get, same_club, get_envelope=None, now=None, 
     pending_alias = []
     alias_diagnostics = Counter()
     profile_name_rejections = Counter()
+    profile_enrichment = Counter()
+    profile_name_memo = {}
+
+    def exact_profile(pid, person):
+        nonlocal calls
+        if pid not in profile_name_memo:
+            remaining = deadline - time.monotonic()
+            if calls >= max_calls or remaining <= 0:
+                return None, "budget_or_deadline"
+            calls += 1
+            profile_name_memo[pid] = (None, "profile_provider_unavailable")
+            try:
+                reply = get_envelope("/players/profiles", {"player": pid}, timeout=min(4, remaining))
+            except Exception:
+                reply = None
+            if isinstance(reply, dict):
+                echo, paging, payload = reply.get("parameters"), reply.get("paging"), reply.get("response")
+                if (reply.get("get") == "players/profiles" and "errors" in reply and reply["errors"] in ([], {})
+                        and isinstance(echo, dict) and set(echo) == {"player"} and _id(echo.get("player")) == pid
+                        and isinstance(paging, dict) and type(paging.get("current")) is int
+                        and type(paging.get("total")) is int and paging["current"] == paging["total"] == 1
+                        and type(reply.get("results")) is int and reply["results"] == 1
+                        and isinstance(payload, list) and len(payload) == 1 and isinstance(payload[0], dict)
+                        and isinstance(payload[0].get("player"), dict)):
+                    candidate = payload[0]["player"]
+                    if (_id(candidate.get("id")) == pid and all(isinstance(candidate.get(f), str)
+                            and sum(c.isalpha() for c in candidate[f]) >= 2 for f in ("firstname", "lastname"))):
+                        profile_name_memo[pid] = (candidate, None)
+                    else:
+                        profile_name_memo[pid] = (None, "profile_id_or_name_unproven")
+                else:
+                    profile_name_memo[pid] = (None, "invalid_exact_profile_envelope")
+        candidate, reason = profile_name_memo[pid]
+        if candidate is None:
+            return None, reason
+        # Existing non-null fields remain authoritative: never overwrite a conflicting name.
+        for f in ("firstname", "lastname"):
+            value = person.get(f)
+            if value is not None and (not isinstance(value, str) or _name(value) != _name(candidate[f])):
+                return None, "profile_existing_name_conflict"
+        return _name(candidate["firstname"] + " " + candidate["lastname"]), None
 
     def full_names(tid, lid, season, squad):
         nonlocal calls
@@ -199,7 +240,7 @@ def attach_kambi_receipts(rows, *, get, same_club, get_envelope=None, now=None, 
             alias_memo[key] = (value, reason)
             return alias_memo[key]
 
-        matched, seen_ids = {}, set()
+        matched, seen_ids, missing_names = {}, set(), {}
         page, total = 1, None
         while total is None or page <= total:
             remaining = deadline - time.monotonic()
@@ -266,11 +307,24 @@ def attach_kambi_receipts(rows, *, get, same_club, get_envelope=None, now=None, 
                         break
                 if name_failure:
                     profile_name_rejections[name_failure] += 1
-                    return done(None, "full_name_unproven")
-                matched[pid] = _name(person["firstname"] + " " + person["lastname"])
+                    # Only absent/null fields are candidates for enrichment.
+                    # Other invalid values are not assumed to be missing.
+                    if not all(person.get(f) is None or isinstance(person.get(f), str)
+                            and sum(c.isalpha() for c in person[f]) >= 2 for f in ("firstname", "lastname")):
+                        return done(None, "full_name_unproven")
+                    missing_names[pid] = person
+                else:
+                    matched[pid] = _name(person["firstname"] + " " + person["lastname"])
             page += 1
-        if set(matched) != wanted:
+        if set(matched) | set(missing_names) != wanted:
             return done(None, "incomplete_current_squad_coverage")
+        for pid, person in missing_names.items():
+            full, reason = exact_profile(pid, person)
+            if full is None:
+                profile_enrichment[reason] += 1
+                return done(None, "full_name_unproven")
+            profile_enrichment["exact_native_id_name_resolved"] += 1
+            matched[pid] = full
         return done(matched, None)
 
     def finish(row, rec, fixture_id, home_id, away_id, exact, seen, start, shared_native):
@@ -446,6 +500,10 @@ def attach_kambi_receipts(rows, *, get, same_club, get_envelope=None, now=None, 
             rejected["observation_expired_before_receipt"] += 1
             continue
         home_ids, away_ids = {_id(p.get("id")) for p in hs}, {_id(p.get("id")) for p in as_}
+        if "" in home_ids or "" in away_ids or len(home_ids) != len(hs) or len(away_ids) != len(as_):
+            alias_diagnostics["invalid_squad_ids"] += 1
+            rejected["official_player_not_found"] += 1
+            continue
         if home_ids & away_ids:
             alias_diagnostics["cross_squad_id_conflict"] += 1
             rejected["official_player_not_found"] += 1
@@ -481,4 +539,6 @@ def attach_kambi_receipts(rows, *, get, same_club, get_envelope=None, now=None, 
         stats["official_full_name_alias"] = dict(sorted(alias_diagnostics.items()))
     if profile_name_rejections:
         stats["official_profile_name_rejected"] = dict(sorted(profile_name_rejections.items()))
+    if profile_enrichment:
+        stats["official_profile_enrichment"] = dict(sorted(profile_enrichment.items()))
     return stats
