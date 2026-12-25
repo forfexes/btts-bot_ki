@@ -71,8 +71,8 @@ _PLAYER_FIELDS = {
 }
 
 
-def _fixture_identity_reason(fx, cutoff=None):
-    """Match identity, completed status and explicit source date are required."""
+def _fixture_identity_reason(fx, cutoff=None, statuses=("FT",), target_day=None):
+    """Match identity, requested status and explicit source date are required."""
     if not isinstance(fx,dict):
         return "fixture_identity"
     f, league, teams = (fx.get(k) for k in ("fixture","league","teams"))
@@ -85,19 +85,22 @@ def _fixture_identity_reason(fx, cutoff=None):
         return "fixture_identity"
     if not all(isinstance(x.get("name"),str) and x["name"].strip() for x in (h,a,league)):
         return "fixture_identity"
-    if not isinstance(f.get("status"),dict) or f["status"].get("short")!="FT":
+    if not isinstance(f.get("status"),dict) or f["status"].get("short") not in statuses:
         return "fixture_not_completed"
     try:
         kickoff=datetime.fromisoformat(f["date"].replace("Z","+00:00"))
-        if kickoff.tzinfo is None or (cutoff is not None and
-                (kickoff.date().isoformat()>=cutoff or kickoff.astimezone(timezone.utc).date().isoformat()>=cutoff)):
+        if kickoff.tzinfo is None:
+            return "fixture_date"
+        utc_day=kickoff.astimezone(timezone.utc).date().isoformat()
+        if (cutoff is not None and (kickoff.date().isoformat()>=cutoff or utc_day>=cutoff)) or (
+                target_day is not None and utc_day!=target_day):
             return "fixture_date"
     except (TypeError,ValueError,AttributeError,KeyError):
         return "fixture_date"
     return None
 
 
-def verified_fixture_player_rows(payload, fx, rejection=None):
+def verified_fixture_player_rows(payload, fx, rejection=None, invalid_measurements=None):
     """Do not mark a partial squad response as an already imported fixture.
 
     The optional rejection sink contains a bounded categorical reason, never
@@ -121,6 +124,7 @@ def verified_fixture_player_rows(payload, fx, rejection=None):
         return reject("unexpected_team_count")
     expected={fx["teams"][side]["id"] for side in ("home","away")}
     provider_ids=[]
+    invalid={}
     for team in payload:
         if not isinstance(team,dict) or not isinstance(team.get("team"),dict):
             return reject("malformed_squad")
@@ -164,7 +168,10 @@ def verified_fixture_player_rows(payload, fx, rejection=None):
                 for field in fields:
                     value=data.get(field)
                     if value is not None and number(value) is None:
-                        return reject("malformed_statistics")
+                        if not minutes:
+                            return reject("malformed_statistics")
+                        field_key=group+"."+field
+                        invalid[field_key]=invalid.get(field_key,0)+1
                     if not minutes and number(value):
                         return reject("bad_participation")
     rows=player_rows(payload,fx)
@@ -173,6 +180,8 @@ def verified_fixture_player_rows(payload, fx, rejection=None):
         return reject("player_id_conflict")
     if any(sum(r["is_home"] == side for r in rows)<11 for side in (True,False)):
         return reject("insufficient_participation")
+    if invalid_measurements is not None:
+        invalid_measurements.update(invalid)
     return rows
 
 APIF_PROOF_FIELDS = ("apif_team_id", "apif_opponent_team_id", "apif_league_id", "apif_kickoff_utc")
@@ -285,29 +294,41 @@ def corner_row(payload, fx):
     return api_corner_row(payload, fx)
 
 
-def team_finished_history(payload, tid, lid, cutoff):
-    """Keep at most 40 exact completed fixtures, ordered newest first."""
-    history, conflicts = {}, set()
-    for fx in payload if isinstance(payload,list) else ():
-        if _fixture_identity_reason(fx, cutoff):
-            continue
-        f = fx.get("fixture") or {}
-        teams = fx.get("teams")
-        league = fx.get("league")
-        if not isinstance(teams, dict) or not isinstance(league, dict):
-            continue
-        h, a = teams.get("home"), teams.get("away")
-        if not isinstance(h, dict) or not isinstance(a, dict):
-            continue
-        if league.get("id") != lid or tid not in (h.get("id"), a.get("id")):
-            continue
-        fid = f.get("id")
-        if type(fid) is not int or fid <= 0:
-            continue
-        if fid in history and history[fid] != fx:
+def _native_fixture_id(fx):
+    f=fx.get("fixture") if isinstance(fx,dict) else None
+    fid=f.get("id") if isinstance(f,dict) else None
+    return fid if _proof_positive_id(fid) else None
+
+
+def _record_fixture_copy(fx, seen, conflicts):
+    # Inventory exact IDs before filtering any invalid/conflicting copy.
+    fid=_native_fixture_id(fx)
+    if fid is not None:
+        try:
+            copy=json.dumps(fx,sort_keys=True,separators=(",",":"),allow_nan=False)
+        except (TypeError,ValueError):
             conflicts.add(fid)
-        history[fid] = fx
-    return sorted((fx for fid, fx in history.items() if fid not in conflicts),
+        else:
+            if fid in seen and seen[fid]!=copy:
+                conflicts.add(fid)
+            seen.setdefault(fid,copy)
+    return fid
+
+
+def team_finished_history(payload, tid, lid, cutoff, seen=None, conflicts=None):
+    """Keep at most 40 exact completed fixtures; conflicting native copies fail closed."""
+    seen={} if seen is None else seen
+    conflicts=set() if conflicts is None else conflicts
+    history={}
+    for fx in payload if isinstance(payload,list) else ():
+        fid=_record_fixture_copy(fx,seen,conflicts)
+        if fid is None or _fixture_identity_reason(fx, cutoff):
+            continue
+        teams=fx["teams"];league=fx["league"]
+        if not all(_proof_positive_id(i) for i in (tid,lid)) or league["id"]!=lid or tid not in (teams["home"]["id"],teams["away"]["id"]):
+            continue
+        history[fid]=fx
+    return sorted((fx for fid,fx in history.items() if fid not in conflicts),
                   key=lambda fx: (fx["fixture"]["date"], fx["fixture"]["id"]), reverse=True)[:40]
 
 
@@ -375,15 +396,22 @@ class Importer:
 
     def run(self):
         today = datetime.now(timezone.utc).date()
-        fixtures = []
+        upcoming, upcoming_seen, upcoming_conflicts = {}, {}, set()
         for d in range(3):
             try:
-                fixtures.extend(self.api('/fixtures', {'date': (today + timedelta(days=d)).isoformat()}))
+                target_day=(today + timedelta(days=d)).isoformat()
+                response=self.api('/fixtures', {'date':target_day})
+                for fx in response if isinstance(response,list) else ():
+                    fid=_record_fixture_copy(fx,upcoming_seen,upcoming_conflicts)
+                    if fid is None or _fixture_identity_reason(fx,statuses=("NS","TBD"),target_day=target_day):
+                        continue
+                    league=fx["league"]
+                    if league["id"] in PRIORITY and _proof_positive_id(league.get("season")):
+                        upcoming[fid]=fx
             except PlanLimitError as exc:
                 # A date outside the plan window must not abort the whole import run.
                 print('plan limit, skipping date +%d: %s' % (d, exc))
-        fixtures = [f for f in fixtures if (f.get('league') or {}).get('id') in PRIORITY
-                    and (f.get('fixture') or {}).get('status', {}).get('short') in ('NS', 'TBD')]
+        fixtures=[fx for fid,fx in upcoming.items() if fid not in upcoming_conflicts]
         fixtures.sort(key=lambda f: (PRIORITY.index(f['league']['id']), f['fixture']['date']))
         # Round-robin leagues so a full PL schedule cannot starve other groups.
         grouped = {lid: [f for f in fixtures if f['league']['id'] == lid] for lid in PRIORITY}
@@ -397,7 +425,7 @@ class Importer:
                     targets.append((tid, fx['league']['id'], fx['league']['season']))
                     teams.add(tid)
         targets = targets[:min(200, int(os.getenv('APIF_HISTORY_MAX_TEAMS', '16')))]
-        player_history, corner_history, conflicts = {}, {}, set()
+        player_history, corner_history, conflicts, history_seen = {}, {}, set(), {}
         for tid, lid, season in targets:
             if self.calls >= self.max_calls:
                 break
@@ -405,7 +433,7 @@ class Importer:
             # Expand corners only: keep the original 15-fixture player window.
             recent = team_finished_history(
                 self.api('/fixtures', {'team': tid, 'league': lid, 'last': 40, 'status': 'FT'}),
-                tid, lid, today.isoformat())
+                tid, lid, today.isoformat(), history_seen, conflicts)
             for fx in recent[:15]:
                 player_history[fx['fixture']['id']] = fx
             for fx in recent:
@@ -424,7 +452,7 @@ class Importer:
         saved_players = saved_corners = player_calls = corner_calls = 0
         player_budget_full = False
         reviewed_rows, existing_coverage_unknown, rejected_payloads = [], 0, 0
-        rejection_sample, rejection_counts = [], {}
+        rejection_sample, rejection_counts, invalid_measurement_counts = [], {}, {}
         capture_proof = os.getenv('APIF_CAPTURE_COMPACT_PROOF','0') == '1'
         capture_schema_unavailable = False
         max_rows = min(40000, int(os.getenv('APIF_HISTORY_MAX_PLAYER_ROWS', '2400')))
@@ -447,14 +475,14 @@ class Importer:
                 if existing:
                     existing_coverage_unknown += 1
                 if not existing and not capture_schema_unavailable:
-                    reasons=[]
+                    reasons=[]; invalid={}
                     self._last_api_outcome = None
                     payload = self.api('/fixtures/players', {'fixture':fid})
                     if self._last_api_outcome in ("transport_budget_exhausted","transport_unavailable"):
                         reasons.append(self._last_api_outcome)
                         rows=[]
                     else:
-                        rows = verified_fixture_player_rows(payload, fx, reasons)
+                        rows = verified_fixture_player_rows(payload, fx, reasons, invalid)
                     if capture_proof and rows:
                         rows = compact_fixture_observations(rows, fx, today.isoformat())
                         if rows and not all(compact_receipt_valid(row) for row in rows):
@@ -468,6 +496,9 @@ class Importer:
                                                      "reason":reason})
                     player_calls += 1
                     # Never truncate a match's roster; retry that match in a later run.
+                    if rows:
+                        for field,count in invalid.items():
+                            invalid_measurement_counts[field]=invalid_measurement_counts.get(field,0)+count
                     if rows and saved_players + len(rows) <= max_rows:
                         inserted = self.save('fplci_player_match', rows, 'match_id,player_id')
                         saved_players += inserted
@@ -494,6 +525,7 @@ class Importer:
                       existing_coverage_unknown=existing_coverage_unknown, rejected_squad_payloads=rejected_payloads,
                       rejected_squad_reason_counts=rejection_counts,
                       rejected_squad_examples=rejection_sample,
+                      verified_squad_invalid_measurement_counts=invalid_measurement_counts,
                       newly_inserted_sample_at_least15_by_stat=observed_player_stat_coverage(reviewed_rows),
                       compact_capture_enabled=capture_proof,
                       compact_capture_schema_unavailable=capture_schema_unavailable,
