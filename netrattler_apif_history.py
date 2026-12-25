@@ -343,22 +343,41 @@ EMPTY_HISTORY_MAX_BYTES = 65536
 EMPTY_HISTORY_MAX_ENTRIES = 512
 
 
-def explicit_empty_fixture_response(response, path, params, rows):
-    if path not in ("/fixtures/players", "/fixtures/statistics") or rows != [] or response.status_code != 200:
-        return False
+def empty_fixture_envelope_reason(response, path, params, rows):
+    """Exclusive bounded field cause; None means exact explicit-empty proof."""
+    if path not in ("/fixtures/players", "/fixtures/statistics") or rows != []:
+        return "not_empty_detail"
+    if response.status_code != 200:
+        return "http_not_200"
     try:
         body = response.json()
-        paging, echo = body.get("paging"), body.get("parameters")
-        return (isinstance(body, dict) and body.get("get") == path[1:]
-                and isinstance(echo, dict) and not isinstance(echo.get("fixture"), bool)
-                and str(echo.get("fixture")) == str(params.get("fixture"))
-                and body.get("errors") in ([], {}) and "errors" in body
-                and type(body.get("results")) is int and body["results"] == 0
-                and isinstance(paging, dict) and type(paging.get("current")) is int
-                and type(paging.get("total")) is int and paging["current"] == paging["total"] == 1
-                and body.get("response") == [])
+        if not isinstance(body, dict):
+            return "malformed_envelope"
+        if body.get("get") != path[1:]:
+            return "endpoint_missing" if "get" not in body else "endpoint_mismatch"
+        echo = body.get("parameters")
+        if not isinstance(echo, dict) or "fixture" not in echo:
+            return "fixture_echo_missing"
+        if isinstance(echo.get("fixture"), bool) or str(echo.get("fixture")) != str(params.get("fixture")):
+            return "fixture_echo_mismatch"
+        if "errors" not in body or body["errors"] not in ([], {}):
+            return "errors_missing" if "errors" not in body else "errors_not_empty"
+        if type(body.get("results")) is not int or body["results"] != 0:
+            return "results_missing" if "results" not in body else "results_not_zero"
+        paging = body.get("paging")
+        if not isinstance(paging, dict) or "current" not in paging or "total" not in paging:
+            return "paging_missing"
+        if type(paging.get("current")) is not int or type(paging.get("total")) is not int or paging["current"] != 1 or paging["total"] != 1:
+            return "paging_not_single"
+        if body.get("response") != []:
+            return "response_not_empty"
+        return None
     except (ValueError, TypeError, AttributeError):
-        return False
+        return "malformed_envelope"
+
+
+def explicit_empty_fixture_response(response, path, params, rows):
+    return empty_fixture_envelope_reason(response, path, params, rows) is None
 
 
 def empty_history_key(path, fx):
@@ -571,7 +590,15 @@ class Importer:
                     self._last_api_outcome = "transport_unavailable"
                     return []
         result = checked_response(r)
-        self._last_api_outcome = "explicit_empty" if explicit_empty_fixture_response(r, path, params, result) else "provider_response"
+        reason = empty_fixture_envelope_reason(r, path, params, result)
+        self._last_api_outcome = "explicit_empty" if reason is None else "provider_response"
+        if path in ("/fixtures/players", "/fixtures/statistics") and result == []:
+            # Transport failures and nonempty/partial payloads never enter this counter.
+            if not hasattr(self, "_empty_detail_envelopes"):
+                self._empty_detail_envelopes = {}
+            counts = self._empty_detail_envelopes.setdefault(path[1:], {})
+            key = reason if reason is not None else "explicit_empty_proof"
+            counts[key] = counts.get(key, 0) + 1
         return result
 
     def rest(self, table, params):
@@ -590,6 +617,7 @@ class Importer:
         return len(r.json())
 
     def run(self):
+        self._empty_detail_envelopes = {}
         today = datetime.now(timezone.utc).date()
         upcoming, upcoming_seen, upcoming_conflicts = {}, {}, set()
         for d in range(3):
@@ -784,6 +812,9 @@ class Importer:
                       inserted_valid_compact_observations=sum(compact_receipt_valid(r) for r in reviewed_rows) if capture_proof else 0)
         if cache is not None:
             cache.persist()
+        report["empty_detail_envelopes"] = self._empty_detail_envelopes
+        # Separate small record so a long list of rejected fixture samples cannot hide the cause.
+        print(json.dumps({"probe":"apif_history_empty_detail","counts":self._empty_detail_envelopes}))
         print(json.dumps(report))
         return report
 
