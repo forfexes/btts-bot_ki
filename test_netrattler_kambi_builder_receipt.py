@@ -648,14 +648,75 @@ class ExactOfficialAlias(unittest.TestCase):
                             person[field]=value
                         return body
                     rows,stats=self.run_alias(get,rows=[self.candidate() for _ in range(88)])
-                    self.assertEqual(stats["requests"],4)
+                    self.assertEqual(stats["requests"],5 if reason in ("missing","null") else 4)
                     self.assertEqual(len(self.base_calls),3)
-                    self.assertEqual(len(self.profile_calls),1)
+                    self.assertEqual(len(self.profile_calls),2 if reason in ("missing","null") else 1)
                     self.assertEqual(stats["resolved"],0)
                     self.assertEqual(stats["rejected"],{"official_player_not_found":88})
                     self.assertEqual(stats["official_full_name_alias"],{"full_name_unproven":88})
                     self.assertEqual(stats["official_profile_name_rejected"],{field+"_"+reason:1})
                     self.assertTrue(all("quote_id" not in row for row in rows))
+
+    def test_exact_profile_null_name_repair_and_memoization(self):
+        calls=[]
+        def get(path,params,timeout):
+            if path=="/players/profiles":
+                calls.append((dict(params),timeout))
+                self.assertEqual(params,{"player":"902"})
+                return self.envelope(path,params,[{"player":{"id":902,"firstname":"Boris","lastname":"Petrov"}}])
+            body=self.profiles(path,params,timeout)
+            if params["team"]=="802":
+                body["response"][0]["player"]["firstname"]=None
+            return body
+        rows,stats=self.run_alias(get,rows=[self.candidate() for _ in range(88)])
+        self.assertEqual(stats["requests"],6)
+        self.assertEqual(stats["resolved"],88)
+        self.assertEqual(len(calls),1)
+        self.assertLessEqual(calls[0][1],4)
+        self.assertEqual(stats["official_profile_name_rejected"],{"firstname_null":1})
+        self.assertEqual(stats["official_profile_enrichment"],{"exact_native_id_name_resolved":1})
+        self.assertTrue(all(r["player_id"]=="901" and r["quote_id"]=="kambi:ub:101:102:103:104" for r in rows))
+
+    def test_exact_profile_enrichment_fail_closed(self):
+        for mode in ("echo","identity","conflict","null","page","duplicate","errors","exception","ambiguous","budget"):
+            with self.subTest(mode=mode):
+                calls=[]
+                def get(path,params,timeout):
+                    if path=="/players/profiles":
+                        calls.append(dict(params))
+                        body=self.envelope(path,params,[{"player":{"id":902,"firstname":"Boris","lastname":"Petrov"}}])
+                        person=body["response"][0]["player"]
+                        if mode=="echo": body["parameters"]["player"]="999"
+                        if mode=="identity": person["id"]=999
+                        if mode=="conflict": person["lastname"]="Other"
+                        if mode=="null": person["firstname"]=None
+                        if mode=="page": body["paging"]["total"]=2
+                        if mode=="duplicate": body["response"]*=2;body["results"]=2
+                        if mode=="errors": body["errors"]={"requests":"limit"}
+                        if mode=="exception": raise TimeoutError()
+                        if mode=="ambiguous": person["firstname"]="Sabah";person["lastname"]="Kerjota"
+                        return body
+                    body=self.profiles(path,params,timeout)
+                    if params["team"]=="802":
+                        body["response"][0]["player"]["firstname"]=None
+                        if mode=="ambiguous": body["response"][0]["player"]["lastname"]="Kerjota"
+                    return body
+                rows,stats=self.run_alias(get,max_calls=4 if mode=="budget" else 13)
+                self.assertEqual(stats["resolved"],0)
+                self.assertNotIn("quote_id",rows[0])
+                self.assertEqual(len(calls),0 if mode=="budget" else 1)
+
+    def test_no_exact_profile_lookup_without_complete_native_squad_or_season_proof(self):
+        calls=[]
+        def get(path,params,timeout):
+            calls.append(path)
+            body=self.profiles(path,params,timeout)
+            body["response"][0]["player"]["firstname"]=None
+            body["response"][0]["statistics"][0]["league"]["season"]=2025
+            return body
+        rows,stats=self.run_alias(get)
+        self.assertEqual(stats["resolved"],0)
+        self.assertEqual(calls,["/players"])
 
     def test_complete_paginated_profile_proof_and_budget_limit(self):
         self.home=[{"id":902+i,"name":f"B. Player{i}"} for i in range(21)]
@@ -714,7 +775,15 @@ class ExactOfficialAlias(unittest.TestCase):
         def transport(path,params,timeout,**flags):
             self.assertEqual(flags,{"return_envelope":True,"single_attempt":True})
             self.assertLessEqual(timeout,4)
-            return self.profiles(path,params,timeout) if path=="/players" else self.get(path,params)
+            if path=="/players/profiles":
+                self.assertEqual(params,{"player":"902"})
+                return self.envelope(path,params,[{"player":{"id":902,"firstname":"Boris","lastname":"Petrov"}}])
+            if path=="/players":
+                body=self.profiles(path,params,timeout)
+                if params["team"]=="802":
+                    body["response"][0]["player"]["firstname"]=None
+                return body
+            return self.get(path,params)
         # The actual callback doesn't pass now. Hold just the resolver's clock
         # at the synthetic observation time; no production transport.
         def attach(rows,**kwargs):
@@ -724,7 +793,7 @@ class ExactOfficialAlias(unittest.TestCase):
         row=self.candidate()
         ns["_prepare_extra_prop_receipts"]([row])
         self.assertEqual(row["player_id"],"901")
-        self.assertEqual(ns["_af_request"].call_count,5)
+        self.assertEqual(ns["_af_request"].call_count,6)
 
     def test_native_conflict_gate_still_prevents_all_profile_lookups(self):
         rows=[self.candidate(),dict(ROW,player="Boris Petrov",**receipt(player="Boris Petrov",
