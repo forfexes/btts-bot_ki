@@ -489,5 +489,238 @@ class NativeKambiScorerWrapper(unittest.TestCase):
         self.assertEqual(self.run_wrapper([_row(market="First goalscorer"),_row(outcome="204",market="2+ goalscorer"),_row(outcome="205",market="Player shots", category="shots")]),[])
 
 
+
+class ExactOfficialAlias(unittest.TestCase):
+    def setUp(self):
+        self.fixture=deepcopy(FIXTURE)
+        self.fixture["league"]={"id":39,"season":2026}
+        self.home=[{"id":902,"name":"B. Petrov"}]
+        self.away=[{"id":901,"name":"S. Kerjota"}]
+        self.base_calls=[]
+        self.profile_calls=[]
+
+    def envelope(self,path,params,rows,page=1,total=1,**changes):
+        body={"get":path[1:],"parameters":{k:str(v) for k,v in params.items()},"errors":[],
+              "results":len(rows),"paging":{"current":page,"total":total},"response":rows}
+        body.update(changes)
+        return body
+
+    def get(self,path,params):
+        self.base_calls.append((path,params))
+        if path=="/fixtures": rows=[self.fixture]
+        else:
+            tid=params["team"]
+            rows=[{"team":{"id":int(tid)},"players":self.home if tid=="802" else self.away}]
+        return self.envelope(path,params,rows)
+
+    def profile(self,pid,first,last,tid):
+        return {"player":{"id":pid,"name":first[0]+". "+last,"firstname":first,"lastname":last},
+                "statistics":[{"team":{"id":tid},"league":{"id":39,"season":2026}}]}
+
+    def profiles(self,path,params,timeout):
+        self.profile_calls.append((path,dict(params),timeout))
+        tid=int(params["team"])
+        rows=[self.profile(902,"Boris","Petrov",802)] if tid==802 else [self.profile(901,"Sabah","Kerjota",803)]
+        return self.envelope(path,params,rows,page=params["page"])
+
+    def candidate(self):
+        return dict(ROW,**receipt())
+
+    def run_alias(self,profile_get=None,max_calls=13,rows=None,get=None):
+        rows=rows if rows is not None else [self.candidate()]
+        stats=attach_kambi_receipts(rows,get=get or self.get,get_envelope=profile_get or self.profiles,
+                                    same_club=same,now=NOW,max_calls=max_calls)
+        return rows,stats
+
+    def test_exact_full_name_by_native_current_squad_id_resolves_and_memoizes(self):
+        rows,stats=self.run_alias(rows=[self.candidate(),self.candidate()])
+        self.assertEqual(stats["resolved"],2)
+        self.assertEqual(stats["requests"],5)
+        self.assertEqual(stats["official_full_name_alias"],{"exact_full_name_resolved":2})
+        self.assertEqual(len(self.profile_calls),2)
+        self.assertTrue(all(r["player_id"]=="901" and r["player_team_id"]=="803" for r in rows))
+        self.assertTrue(all(r["quote_id"]=="kambi:ub:101:102:103:104" for r in rows))
+        for path,params,timeout in self.profile_calls:
+            self.assertEqual(path,"/players")
+            self.assertEqual((params["league"],params["season"],params["page"]),("39","2026",1))
+            self.assertLessEqual(timeout,4)
+
+    def test_both_current_squads_must_be_complete_unique_and_native(self):
+        def make(mode):
+            def get(path,params,timeout):
+                body=self.profiles(path,params,timeout)
+                if params["team"]=="802":
+                    if mode=="missing":
+                        body["response"]=[self.profile(999,"Other","Person",802)]
+                    if mode=="collision":
+                        body["response"]=[self.profile(902,"Sabah","Kerjota",802)]
+                    if mode=="wrong-team":
+                        body["response"]=[self.profile(902,"Boris","Petrov",803)]
+                    if mode=="wrong-season":
+                        body["response"][0]["statistics"][0]["league"]["season"]=2025
+                    if mode=="initial":
+                        body["response"][0]["player"]["firstname"]="B"
+                    if mode=="echo":
+                        body["parameters"]["team"]="999"
+                    if mode=="duplicate":
+                        body["response"]*=2;body["results"]=2
+                    if mode=="partial":
+                        body["paging"]["total"]=2
+                    if mode=="error":
+                        body["errors"]={"requests":"limit"}
+                return body
+            return get
+        for mode in ("missing","collision","wrong-team","wrong-season","initial","echo","duplicate","partial","error"):
+            with self.subTest(mode=mode):
+                rows,stats=self.run_alias(make(mode))
+                self.assertEqual(stats["resolved"],0)
+                self.assertNotIn("quote_id",rows[0])
+                self.assertEqual(stats["rejected"],{"official_player_not_found":1})
+        self.away.append({"id":902,"name":"Other Person"})
+        rows,stats=self.run_alias()
+        self.assertEqual(stats["official_full_name_alias"],{"cross_squad_id_conflict":1})
+        self.assertNotIn("quote_id",rows[0])
+
+    def test_complete_paginated_profile_proof_and_budget_limit(self):
+        self.home=[{"id":902+i,"name":f"B. Player{i}"} for i in range(21)]
+        def get(path,params,timeout):
+            self.profile_calls.append((path,dict(params),timeout))
+            if params["team"]=="803":
+                rows=[self.profile(901,"Sabah","Kerjota",803)]
+                total=1
+            else:
+                all_rows=[self.profile(902+i,"Boris",f"Player{i}",802) for i in range(21)]
+                page=params["page"]; rows=all_rows[(page-1)*20:page*20];total=2
+            return self.envelope(path,params,rows,page=params["page"],total=total)
+        rows,stats=self.run_alias(get)
+        self.assertEqual(stats["requests"],6);self.assertEqual(stats["resolved"],1)
+        rows,stats=self.run_alias(get,max_calls=5)
+        self.assertEqual(stats["requests"],5);self.assertEqual(stats["resolved"],0)
+        self.assertNotIn("quote_id",rows[0])
+        self.assertEqual(stats["official_full_name_alias"],{"budget_or_deadline":1})
+
+    def test_original_exact_path_first_and_no_alias_without_raw_squad_proof(self):
+        self.home=[OTHER] # exact Boris Petrov
+        exact=dict(ROW,player="Boris Petrov",**receipt(player="Boris Petrov",
+                    outcome={**OUTCOME,"id":105,"participant":"Boris Petrov","eventParticipantId":999}))
+        alias=self.candidate()
+        def profiles(path,params,timeout):
+            self.assertIn("quote_id",exact)
+            return self.profiles(path,params,timeout)
+        rows,stats=self.run_alias(profiles,rows=[alias,exact])
+        self.assertEqual(stats["resolved"],2)
+        self.profile_calls.clear()
+        rows,stats=self.run_alias(get=api(fixtures=[self.fixture],home=self.home,away=self.away))
+        self.assertEqual(stats["resolved"],0)
+        self.assertEqual(stats["official_full_name_alias"],{"incomplete_fixture_or_squad_shape":1})
+        self.assertEqual(self.profile_calls,[])
+
+    def test_partial_raw_squad_and_abbreviated_bookmaker_name_never_alias(self):
+        def bad(path,params):
+            body=self.get(path,params)
+            if path=="/players/squads":
+                body["response"].append(None);body["results"]+=1
+            return body
+        rows,stats=self.run_alias(get=bad)
+        self.assertEqual(stats["official_full_name_alias"],{"incomplete_fixture_or_squad_shape":1})
+        self.assertEqual(self.profile_calls,[])
+        name="Sa. Kerjota"
+        row=dict(ROW,player=name,**receipt(player=name,outcome={**OUTCOME,"participant":name}))
+        rows,stats=self.run_alias(rows=[row])
+        self.assertEqual(stats["resolved"],0)
+        self.assertEqual(stats["official_full_name_alias"],{"full_name_not_found":1})
+        self.assertNotIn("quote_id",row)
+
+    def test_live_prepare_callback_uses_existing_single_attempt_raw_proof(self):
+        from unittest.mock import Mock
+        tree=ast.parse(Path(__file__).with_name("btts_bot.py").read_text())
+        node=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=="_prepare_extra_prop_receipts")
+        def transport(path,params,timeout,**flags):
+            self.assertEqual(flags,{"return_envelope":True,"single_attempt":True})
+            self.assertLessEqual(timeout,4)
+            return self.profiles(path,params,timeout) if path=="/players" else self.get(path,params)
+        # The actual callback doesn't pass now. Hold just the resolver's clock
+        # at the synthetic observation time; no production transport.
+        def attach(rows,**kwargs):
+            return attach_kambi_receipts(rows,now=NOW,**kwargs)
+        ns={"attach_kambi_receipts":attach,"same_club":same,"_af_request":Mock(side_effect=transport),"log":Mock()}
+        exec(compile(ast.Module(body=[node],type_ignores=[]),"<actual callback>","exec"),ns)
+        row=self.candidate()
+        ns["_prepare_extra_prop_receipts"]([row])
+        self.assertEqual(row["player_id"],"901")
+        self.assertEqual(ns["_af_request"].call_count,5)
+
+    def test_native_conflict_gate_still_prevents_all_profile_lookups(self):
+        rows=[self.candidate(),dict(ROW,player="Boris Petrov",**receipt(player="Boris Petrov",
+            outcome={**OUTCOME,"id":105,"participant":"Boris Petrov"}))]
+        rows,stats=self.run_alias(rows=rows)
+        self.assertEqual(stats["resolved"],0)
+        self.assertEqual(stats["requests"],0)
+        self.assertEqual(self.profile_calls,[])
+
+
+class OfficialEnvelopeRequest(unittest.TestCase):
+    def helper(self,transport,cap=13):
+        from unittest.mock import Mock
+        tree=ast.parse(Path(__file__).with_name("btts_bot.py").read_text())
+        fn=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=="_af_request")
+        ns=dict(requests=SimpleNamespace(get=transport),log=Mock(),API_FOOTBALL_KEYS=["key1","key2"],
+                APIFOOTBALL_CALL_COUNTER=0,APIFOOTBALL_QUOTA_EXHAUSTED=False,APIFOOTBALL_KEY_OFFSET=0,
+                APIFOOTBALL_DEAD_KEYS=set(),APIFOOTBALL_MAX_CALLS_PER_RUN=cap,_AF_MAX_FREE_SEASON=0,_AF_RECEIPT_SOURCE_STOPPED=False)
+        exec(compile(ast.Module(body=[fn],type_ignores=[]),"<actual helper>","exec"),ns)
+        return ns["_af_request"],ns
+
+    def test_raw_success_legacy_list_and_actual_transport_budget(self):
+        from unittest.mock import Mock
+        payload={"response":[{}],"results":1,"parameters":{"team":"1"},"errors":[]}
+        good=Mock(ok=True,status_code=200,headers={},json=lambda:payload)
+        transport=Mock(return_value=good); fn,ns=self.helper(transport,cap=2)
+        self.assertEqual(fn("/players",{}),[{}]) # legacy contract
+        self.assertEqual(fn("/players",{},return_envelope=True),payload)
+        self.assertIsNone(fn("/players",{},return_envelope=True))
+        self.assertEqual(transport.call_count,2)
+        self.assertEqual(ns["APIFOOTBALL_CALL_COUNTER"],2)
+        self.assertFalse(transport.call_args.kwargs["allow_redirects"])
+
+    def test_receipt_denial_stops_following_strict_callbacks_but_legacy_unchanged(self):
+        from unittest.mock import Mock
+        payload={"response":[{}],"errors":[]}
+        for status in (401,402,403,429):
+            with self.subTest(status=status):
+                bad=Mock(ok=False,status_code=status,headers={})
+                good=Mock(ok=True,status_code=200,headers={},json=lambda:payload)
+                transport=Mock(side_effect=[bad,good]);fn,ns=self.helper(transport)
+                self.assertIsNone(fn("/players",{},return_envelope=True,single_attempt=True))
+                self.assertIsNone(fn("/players/squads",{},return_envelope=True,single_attempt=True))
+                transport.assert_called_once()
+                self.assertEqual(ns["APIFOOTBALL_CALL_COUNTER"],1)
+                self.assertTrue(ns["_AF_RECEIPT_SOURCE_STOPPED"])
+                if status==429:
+                    self.assertIn(0,ns["APIFOOTBALL_DEAD_KEYS"])
+                self.assertEqual(fn("/fixtures",{}),[{}]) # unrelated legacy unchanged
+                self.assertEqual(transport.call_count,2)
+        # HTTP 200 provider-declared quota/access failure is also sticky.
+        transport=Mock(return_value=Mock(ok=True,status_code=200,headers={},
+            json=lambda:{"errors":{"requests":"quota exceeded"},"response":[]}))
+        fn,ns=self.helper(transport)
+        self.assertIsNone(fn("/players",{},return_envelope=True))
+        self.assertIsNone(fn("/players/squads",{},return_envelope=True))
+        transport.assert_called_once()
+
+    def test_strict_denial_or_timeout_has_one_counted_attempt_no_key_retry(self):
+        from unittest.mock import Mock
+        for failure in (Mock(ok=False,status_code=429,headers={}),TimeoutError("secret payload")):
+            with self.subTest(failure=type(failure).__name__):
+                transport=Mock(side_effect=[failure,Mock()]);fn,ns=self.helper(transport)
+                self.assertIsNone(fn("/players",{},return_envelope=True,single_attempt=True))
+                transport.assert_called_once()
+                self.assertEqual(ns["APIFOOTBALL_CALL_COUNTER"],1)
+        # Original fixture/squad callbacks use same strict envelope mode;
+        # a denied response with text cannot become a verified profile.
+        transport=Mock(return_value=Mock(ok=False,status_code=403,headers={},text="secret payload"))
+        fn,ns=self.helper(transport)
+        self.assertIsNone(fn("/fixtures",{},return_envelope=True,single_attempt=True))
+        self.assertNotIn("secret payload",str(ns["log"].call_args_list))
+
 if __name__ == "__main__":
     unittest.main()

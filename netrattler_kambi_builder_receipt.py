@@ -117,7 +117,7 @@ def _records(payload):
     return [r for r in payload if isinstance(r, dict)]
 
 
-def attach_kambi_receipts(rows, *, get, same_club, now=None, max_calls=13, max_seconds=20):
+def attach_kambi_receipts(rows, *, get, same_club, get_envelope=None, now=None, max_calls=13, max_seconds=20):
     """Resolve only exact upcoming fixtures and unambiguous active-source names."""
     clock = _stamp(now or datetime.now(timezone.utc))
     deadline = time.monotonic() + max_seconds
@@ -125,6 +125,8 @@ def attach_kambi_receipts(rows, *, get, same_club, now=None, max_calls=13, max_s
     resolved = 0
     memo = {}
     lookup_failure = {}
+    lookup_complete = {}
+    squad_alias_eligible = {}
 
     def fetch(path, param, value):
         nonlocal calls
@@ -137,8 +139,23 @@ def attach_kambi_receipts(rows, *, get, same_club, now=None, max_calls=13, max_s
             memo[key] = None
             try:
                 reply = get(path, {param: value})
+                envelope = reply if isinstance(reply, dict) else None
+                if envelope is not None:
+                    reply = envelope.get("response")
                 if isinstance(reply, list):
                     memo[key] = _records(reply)
+                    # Original exact-name resolution keeps its list contract.
+                    # New alias enrichment additionally requires complete raw
+                    # native fixture/squad envelopes, without a second lookup.
+                    echo = envelope.get("parameters") if envelope else None
+                    pages = envelope.get("paging") if envelope else None
+                    lookup_complete[key] = bool(envelope and envelope.get("get") == path[1:]
+                        and "errors" in envelope and envelope.get("errors") in ([], {})
+                        and isinstance(echo, dict) and str(echo.get(param)) == str(value)
+                        and isinstance(pages, dict) and type(pages.get("current")) is int
+                        and type(pages.get("total")) is int and pages["current"] == pages["total"] == 1
+                        and type(envelope.get("results")) is int and envelope["results"] == len(reply)
+                        and len(memo[key]) == len(reply))
                     if not memo[key]:
                         lookup_failure[key] = "empty_or_invalid_rows"
                 else:
@@ -155,8 +172,108 @@ def attach_kambi_receipts(rows, *, get, same_club, now=None, max_calls=13, max_s
             return None, "empty_or_ambiguous_block"
         if _id((blocks[0].get("team") or {}).get("id")) != tid:
             return None, "team_id_mismatch"
-        players = _records(blocks[0].get("players"))
+        raw = blocks[0].get("players")
+        players = _records(raw)
+        squad_alias_eligible[tid] = (lookup_complete.get(("/players/squads","team",tid),False)
+                                    and isinstance(raw,list) and len(players)==len(raw))
         return players, None if players else "empty_or_invalid_players"
+
+    alias_memo = {}
+    pending_alias = []
+    alias_diagnostics = Counter()
+
+    def full_names(tid, lid, season, squad):
+        nonlocal calls
+        # The current native squad is the authoritative membership list.
+        # Historical season profiles are only an exact name bridge by ID.
+        squad_ids = [_id(p.get("id")) for p in squad]
+        if not squad_ids or not all(squad_ids) or len(set(squad_ids)) != len(squad_ids):
+            return None, "invalid_squad_ids"
+        wanted = set(squad_ids)
+        key = (tid, lid, season, tuple(sorted(wanted)))
+        if key in alias_memo:
+            return alias_memo[key]
+
+        def done(value, reason):
+            alias_memo[key] = (value, reason)
+            return alias_memo[key]
+
+        matched, seen_ids = {}, set()
+        page, total = 1, None
+        while total is None or page <= total:
+            remaining = deadline - time.monotonic()
+            if calls >= max_calls or remaining <= 0:
+                return done(None, "budget_or_deadline")
+            # Every callback is a single actual request in the live wrapper.
+            calls += 1
+            params = {"team": tid, "league": lid, "season": season, "page": page}
+            try:
+                reply = get_envelope("/players", params, timeout=min(4, remaining))
+            except Exception:
+                return done(None, "provider_unavailable")
+            if not isinstance(reply, dict):
+                return done(None, "provider_unavailable")
+            echo, paging, payload = reply.get("parameters"), reply.get("paging"), reply.get("response")
+            if (reply.get("get") != "players" or "errors" not in reply or reply.get("errors") not in ([], {})
+                    or not isinstance(echo, dict) or not all(_id(echo.get(k)) == str(v) for k, v in params.items())
+                    or not isinstance(paging, dict) or type(paging.get("current")) is not int
+                    or type(paging.get("total")) is not int or paging["current"] != page or paging["total"] < page
+                    or not isinstance(payload, list) or not payload or len(payload) > 20
+                    or type(reply.get("results")) is not int or reply["results"] != len(payload)):
+                return done(None, "invalid_profile_envelope")
+            if total is None:
+                total = paging["total"]
+                if total - page > max_calls - calls:
+                    return done(None, "budget_or_deadline")
+            if paging["total"] != total or (page < total and len(payload) != 20):
+                return done(None, "incomplete_or_unstable_pages")
+            for item in payload:
+                if not isinstance(item, dict) or not isinstance(item.get("player"), dict):
+                    return done(None, "invalid_profile_row")
+                person = item["player"]
+                pid = _id(person.get("id"))
+                if not pid or pid in seen_ids:
+                    return done(None, "duplicate_or_invalid_profile_id")
+                seen_ids.add(pid)
+                if pid not in wanted:
+                    continue  # departed/non-current player never becomes a squad member
+                stats = item.get("statistics")
+                if not isinstance(stats, list) or not any(
+                    isinstance(st, dict) and isinstance(st.get("team"), dict)
+                    and isinstance(st.get("league"), dict)
+                    and _id(st["team"].get("id")) == tid and _id(st["league"].get("id")) == lid
+                    and _id(st["league"].get("season")) == season for st in stats
+                ):
+                    return done(None, "profile_team_league_season_unproven")
+                first, last = person.get("firstname"), person.get("lastname")
+                if (not isinstance(first, str) or not isinstance(last, str)
+                        or sum(c.isalpha() for c in first) < 2 or sum(c.isalpha() for c in last) < 2):
+                    return done(None, "full_name_unproven")
+                matched[pid] = _name(first + " " + last)
+            page += 1
+        if set(matched) != wanted:
+            return done(None, "incomplete_current_squad_coverage")
+        return done(matched, None)
+
+    def finish(row, rec, fixture_id, home_id, away_id, exact, seen, start, shared_native):
+        nonlocal resolved
+        player_id, team_id, team = exact
+        if row.get("team") and not same_club(row["team"], team):
+            rejected["official_player_team_mismatch"] += 1
+            return False
+        written_at = _stamp(now or datetime.now(timezone.utc))
+        if not seen <= written_at < start or written_at - seen > _MAX_AGE:
+            rejected["observation_expired_before_receipt"] += 1
+            return False
+        quote_id = ":".join(("kambi", rec["brand"], rec["event_id"], rec["offer_id"], rec["outcome_id"], rec["participant_id"]))
+        row.update(fixture_id=fixture_id, fixture_provider="apifootball", home_id=home_id, away_id=away_id,
+                   player_id=player_id, player_team_id=team_id, team=team, starts=start.isoformat(),
+                   kickoff=start.isoformat(), quote_id=quote_id, quote_observed_at=seen.isoformat(),
+                   quote_observed=True, odds_observed=True, price_estimated=False)
+        resolved += 1
+        if shared_native:
+            conflict_shape["outcome_participant_officially_resolved"] += 1
+        return True
 
     identities = {}
     alternative_ids = {}
@@ -268,13 +385,15 @@ def attach_kambi_receipts(rows, *, get, same_club, now=None, max_calls=13, max_s
             home, away = teams.get("home") or {}, teams.get("away") or {}
             if (_stamp(fx.get("date")) == start and same_club(h, home.get("name"))
                     and same_club(a, away.get("name")) and (fx.get("status") or {}).get("short") == "NS"):
-                fixtures.append((_id(fx.get("id")), _id(home.get("id")), _id(away.get("id"))))
+                league = f.get("league") if isinstance(f.get("league"), dict) else {}
+                fixtures.append((_id(fx.get("id")), _id(home.get("id")), _id(away.get("id")),
+                                 _id(league.get("id")), _id(league.get("season"))))
         if len(fixtures) != 1:
             rejected["official_fixture_not_unique"] += 1
             lookup_rejected["fixture_ambiguous" if fixtures else "fixture_no_match"] += 1
             continue
-        fixture_id, home_id, away_id = fixtures[0]
-        if not all(fixtures[0]) or home_id == away_id:
+        fixture_id, home_id, away_id, lid, season = fixtures[0]
+        if not all(fixtures[0][:3]) or home_id == away_id:
             rejected["official_fixture_native_id_invalid"] += 1
             continue
         (hs, home_reason), (as_, away_reason) = norm_squad(home_id), norm_squad(away_id)
@@ -286,25 +405,52 @@ def attach_kambi_receipts(rows, *, get, same_club, now=None, max_calls=13, max_s
         exact = [(_id(p.get("id")), club_id, label)
                  for players, club_id, label in ((hs, home_id, h), (as_, away_id, a))
                  for p in players if _name(p.get("name")) == _name(rec.get("player"))]
+        if not exact and get_envelope is not None:
+            if not lid or not season:
+                alias_diagnostics["fixture_league_season_unproven"] += 1
+            elif not (lookup_complete.get(("/fixtures","date",start.date().isoformat()),False)
+                      and squad_alias_eligible.get(home_id) and squad_alias_eligible.get(away_id)):
+                alias_diagnostics["incomplete_fixture_or_squad_shape"] += 1
+            else:
+                # Never consume alias budget ahead of other original exact rows.
+                pending_alias.append((row, rec, fixture_id, home_id, away_id, lid, season, hs, as_, h, a,
+                                      seen, start, shared_native))
+                continue
         if len(exact) != 1 or not exact[0][0]:
             rejected["official_player_not_found" if not exact else "official_player_ambiguous" if len(exact) != 1 else "official_player_id_invalid"] += 1
             continue
-        player_id, team_id, team = exact[0]
-        if row.get("team") and not same_club(row["team"], team):
-            rejected["official_player_team_mismatch"] += 1
-            continue
-        written_at = _stamp(now or datetime.now(timezone.utc))
-        if not seen <= written_at < start or written_at - seen > _MAX_AGE:
+        finish(row, rec, fixture_id, home_id, away_id, exact[0], seen, start, shared_native)
+
+    for row, rec, fixture_id, home_id, away_id, lid, season, hs, as_, h, a, seen, start, shared_native in pending_alias:
+        # Re-check observation age before spending any alias lookup.
+        current = _stamp(now or datetime.now(timezone.utc))
+        if not seen <= current < start or current - seen > _MAX_AGE:
             rejected["observation_expired_before_receipt"] += 1
             continue
-        quote_id = ":".join(("kambi", rec["brand"], rec["event_id"], rec["offer_id"], rec["outcome_id"], rec["participant_id"]))
-        row.update(fixture_id=fixture_id, fixture_provider="apifootball", home_id=home_id, away_id=away_id,
-                   player_id=player_id, player_team_id=team_id, team=team, starts=start.isoformat(),
-                   kickoff=start.isoformat(), quote_id=quote_id, quote_observed_at=seen.isoformat(),
-                   quote_observed=True, odds_observed=True, price_estimated=False)
-        resolved += 1
-        if shared_native:
-            conflict_shape["outcome_participant_officially_resolved"] += 1
+        home_ids, away_ids = {_id(p.get("id")) for p in hs}, {_id(p.get("id")) for p in as_}
+        if home_ids & away_ids:
+            alias_diagnostics["cross_squad_id_conflict"] += 1
+            rejected["official_player_not_found"] += 1
+            continue
+        hn, reason = full_names(home_id, lid, season, hs)
+        if hn is None:
+            alias_diagnostics[reason] += 1
+            rejected["official_player_not_found"] += 1
+            continue
+        an, reason = full_names(away_id, lid, season, as_)
+        if an is None:
+            alias_diagnostics[reason] += 1
+            rejected["official_player_not_found"] += 1
+            continue
+        name = _name(rec.get("player"))
+        exact = [(pid, club_id, label) for names, club_id, label in ((hn, home_id, h), (an, away_id, a))
+                 for pid, full in names.items() if full == name]
+        if len(exact) != 1:
+            alias_diagnostics["full_name_ambiguous" if exact else "full_name_not_found"] += 1
+            rejected["official_player_not_found"] += 1
+            continue
+        if finish(row, rec, fixture_id, home_id, away_id, exact[0], seen, start, shared_native):
+            alias_diagnostics["exact_full_name_resolved"] += 1
     stats = {"resolved": resolved, "requests": calls, "rejected": dict(sorted(rejected.items()))}
     if conflict_shape:
         # Aggregate counts only. Never include native IDs, players, prices or payloads in logs.
@@ -313,4 +459,6 @@ def attach_kambi_receipts(rows, *, get, same_club, now=None, max_calls=13, max_s
         stats["native_conflict_rejected"] = dict(sorted(conflict_rejected.items()))
     if lookup_rejected:
         stats["official_lookup_rejected"] = dict(sorted(lookup_rejected.items()))
+    if alias_diagnostics:
+        stats["official_full_name_alias"] = dict(sorted(alias_diagnostics.items()))
     return stats
