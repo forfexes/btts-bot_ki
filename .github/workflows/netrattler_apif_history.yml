@@ -87,6 +87,7 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           APIF_HISTORY_EMPTY_CACHE: ${{ steps.empty-cache-quota.outputs.allowed == 'true' && steps.empty-cache-restore.outcome == 'success' && '.apif-history-empty.json' || '' }}
+          APIF_HISTORY_PLAYER_EXTENSION: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && '1' || '0' }}
           APIF_HISTORY_MAX_MB: '6000'
           APIF_HISTORY_MAX_CALLS: '5000'
           APIF_HISTORY_MAX_TEAMS: '200'
