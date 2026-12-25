@@ -138,5 +138,92 @@ class AbbreviationTests(unittest.TestCase):
         self.assertIsNone(mod.find_result(tip, res))
 
 
+
+
+class CorruptWorldCupEvidence(unittest.TestCase):
+    source = "github:openfootball/worldcup"
+    bad = {"source":source, "match_date":"2026-07-16", "home_team":"16 July England",
+           "away_team":"Mexico","home_score":2,"away_score":0,"status":"finished","league":"worldcup"}
+    good = {"source":source, "match_date":"2026-07-16", "home_team":"Mexico",
+            "away_team":"QA Opponent","home_score":3,"away_score":1,"status":"finished","league":"worldcup"}
+
+    def test_exact_source_guard_and_real_settlement(self):
+        from netrattler_result_source_guard import malformed_worldcup_result
+        self.assertTrue(malformed_worldcup_result(self.bad))
+        self.assertTrue(malformed_worldcup_result(dict(self.bad, home_team="Mexico",away_team="12 July West Germany")))
+        self.assertFalse(malformed_worldcup_result(self.good))
+        self.assertFalse(malformed_worldcup_result(dict(self.bad,source="espn")))
+        self.assertFalse(malformed_worldcup_result(dict(self.bad,source=None)))
+        self.assertIsNone(mod.find_result(tip("England vs Mexico","2026-07-16"),[dict(self.bad)]))
+        actual=mod.find_result(tip("Mexico vs QA Opponent","2026-07-16"),[dict(self.good)])
+        self.assertEqual((actual["home_score"],actual["away_score"]),(3,1))
+
+    def test_corrupt_rows_do_not_suppress_public_fallback(self):
+        from unittest.mock import patch
+        with patch.dict("os.environ",{"RESULT_PUBLIC_FALLBACK_IF_DB_ROWS_LT":"1"}), \
+             patch.object(mod,"RESULT_TABLES",{"match_results":["match_date"]}), \
+             patch.object(mod,"sb_get_paged",return_value=[dict(self.bad)]), \
+             patch.object(mod,"public_results",return_value=[dict(self.good)]) as public, \
+             patch.object(mod,"_adjacent_db_results",return_value=[]):
+            rows=mod.load_results(["2026-07-16"])
+        self.assertEqual(rows,[self.good])
+        public.assert_called_once_with("2026-07-16")
+
+    def test_worldcup_text_actual_parser_requires_exact_file_year_and_line_date(self):
+        import ast,re,hashlib
+        from datetime import datetime
+        from typing import List,Dict,Any
+        from netrattler_result_source_guard import worldcup_path_year
+        tree=ast.parse(pathlib.Path(__file__).with_name("scrape_player_stats.py").read_text(encoding="utf-8"))
+        names={"_football_txt_date_aliases","_parse_football_txt_results","fetch_github_open_source_results"}
+        ns={"re":re,"hashlib":hashlib,"datetime":datetime,"List":List,"Dict":Dict,"Any":Any}
+        exec(compile(ast.Module(body=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in names],
+                                type_ignores=[]),"scrape_player_stats.py","exec"),ns)
+        parse=ns["_parse_football_txt_results"]
+        raw="16 July England 2-0 Mexico\n12 July West Germany 5-0 Switzerland\n# archive indexed 2026\n"
+        self.assertEqual(parse(raw,"2026-07-16",self.source,"worldcup",
+                               source_year=worldcup_path_year("1966/worldcup.txt","2026")),[])
+        current=worldcup_path_year("2026/worldcup.txt","2026")
+        accepted=parse("16 July 2026 Mexico 3-1 QA Opponent\n12 July Mexico 1-3 Other\n",
+                       "2026-07-16",self.source,"worldcup",source_year=current)
+        self.assertEqual(len(accepted),1)
+        self.assertEqual((accepted[0]["home_team"],accepted[0]["away_team"]),("Mexico","QA Opponent"))
+        self.assertEqual(parse("16 July 1966 England 2-0 Mexico","2026-07-16",self.source,
+                               "worldcup",source_year=current),[])
+        self.assertIsNone(worldcup_path_year("1966-2026/worldcup.txt","2026"))
+        from types import SimpleNamespace
+        calls=[]
+        def fetch(owner,repo,path):
+            calls.append(path)
+            return "16 July Mexico 3-1 QA Opponent"
+        ns.update(USE_GITHUB_OPEN_SOURCES=True,GITHUB_OPEN_SOURCE_REPOS=[("openfootball","worldcup","results")],
+                  _github_tree_files=lambda *a:["1966/worldcup.txt","2026/worldcup.txt"],
+                  _github_raw=fetch,SOURCE_MAX_EVENTS=100,SOURCE_SLEEP=0,
+                  time=SimpleNamespace(sleep=lambda s:None))
+        accepted=ns["fetch_github_open_source_results"]("2026-07-16")
+        self.assertEqual(calls,["2026/worldcup.txt"])
+        self.assertEqual(len(accepted),1)
+        self.assertEqual(accepted[0]["home_team"],"Mexico")
+
+    def test_stats_loader_matchup_form_and_side_backfill_exclude_only_corrupt_rows(self):
+        from datetime import date
+        from unittest.mock import Mock,patch
+        import netrattler_stats_match_cards as stats
+        import netrattler_matchup as matchup
+        import netrattler_card_team_form as form
+        import netrattler_player_side_backfill as side
+        with patch.object(stats,"_sb",return_value=("https://example.test/netrattler_match_cards",{})), \
+             patch.object(stats.requests,"get",return_value=Mock(ok=True,json=lambda:[self.bad,self.good])) as get:
+            self.assertEqual(stats._load_results(),[self.good])
+        self.assertIn("source",get.call_args.kwargs["params"]["select"])
+        self.assertEqual(matchup.aggregate([self.bad,self.good]),matchup.aggregate([self.good]))
+        self.assertEqual(form.snapshot([self.bad,self.good],"Mexico",date(2026,7,21)),"S")
+        self.assertEqual(form.snapshot([dict(self.bad,source=None)],"Mexico",date(2026,7,21)),"N")
+        player={"match_date":"2026-07-16","team":"Mexico","event_id":"qa"}
+        updates,_=side.derive([player],[self.bad])
+        self.assertFalse(updates)
+        updates,_=side.derive([player],[self.bad,self.good])
+        self.assertEqual(updates,{("qa","Mexico"):("Mexico","QA Opponent")})
+
 if __name__ == "__main__":
     unittest.main()

@@ -178,7 +178,7 @@ def _rows_by_keyset(rows: List[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
 
 
 def _sb_post(table: str, rows: list, conflict: str = None, *,
-             base_url: str = None, api_key: str = None) -> int:
+             base_url: str = None, api_key: str = None, ignore_duplicates: bool = False) -> int:
     """Key-homogeneous batch upsert with a last-resort single-row fallback."""
     base_url = base_url or SUPABASE_URL
     api_key = api_key or SUPABASE_KEY
@@ -190,7 +190,7 @@ def _sb_post(table: str, rows: list, conflict: str = None, *,
         "apikey": api_key,
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
-        "Prefer": "resolution=merge-duplicates,return=minimal",
+        "Prefer": ("resolution=ignore-duplicates" if ignore_duplicates else "resolution=merge-duplicates") + ",return=minimal",
     }
     params = {"on_conflict": conflict} if conflict else {}
     endpoint = f"{base_url.rstrip('/')}/rest/v1/{table}"
@@ -355,9 +355,62 @@ def send_telegram(text: str):
 # 1. MATCH RESULTS (ESPN + TheSportsDB + OpenFootball)
 # ══════════════════════════════════════════════════════════════════════════════
 
+def _espn_observed_score(value):
+    """ESPN scores are exact, non-negative integers; never coerce missing/fractional."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, float):
+        return int(value) if value >= 0 and value.is_integer() else None
+    if isinstance(value, str) and re.fullmatch(r"[0-9]+", value.strip()):
+        return int(value.strip())
+    return None
+
+
+def _espn_half_score(competitor, final):
+    """Only measured first-half goals from a complete two-period regulation score."""
+    entries = competitor.get("linescores")
+    if not isinstance(entries, list) or len(entries) != 2:
+        return None
+    values = []
+    for period, entry in enumerate(entries, 1):
+        if not isinstance(entry, dict):
+            return None
+        if "period" in entry and _espn_observed_score(entry["period"]) != period:
+            return None
+        observed = []
+        for key in ("value", "displayValue"):
+            if key in entry:
+                val = _espn_observed_score(entry[key])
+                if val is None:
+                    return None
+                observed.append(val)
+        if not observed or len(set(observed)) != 1:
+            return None
+        values.append(observed[0])
+    return values[0] if sum(values) == final else None
+
+
+def _espn_exact_date(value, date_str):
+    if not isinstance(value, str):
+        return False
+    try:
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return stamp.tzinfo is not None and stamp.astimezone(timezone.utc).date().isoformat() == date_str
+    except ValueError:
+        return False
+
+
+def _espn_scoreboard_identity(row):
+    return tuple(row[k] for k in ("match_date", "home_team", "away_team", "home_score", "away_score"))
+
+
 def fetch_espn_results(date_str: str) -> List[Dict]:
-    """ESPN Scoreboard — bestätigt funktionierend auf GitHub Actions."""
-    results = []
+    """ESPN Scoreboard — measured HT when already present, no more HTTP calls."""
+    results = {}
+    conflicted = set()
+    ambiguous_ht = set()
     espn_date = date_str.replace("-", "")
     urls = [
         f"https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard?dates={espn_date}",
@@ -370,35 +423,86 @@ def fetch_espn_results(date_str: str) -> List[Dict]:
             if not r.ok:
                 continue
             for ev in r.json().get("events", []):
-                comp = ev.get("competitions", [{}])[0]
-                if not comp.get("status", {}).get("type", {}).get("completed"):
+                if not isinstance(ev, dict):
                     continue
-                teams = {t["homeAway"]: t for t in comp.get("competitors", [])}
-                h = teams.get("home", {})
-                a = teams.get("away", {})
-                hs = h.get("score")
-                as_ = a.get("score")
+                competitions = ev.get("competitions")
+                if not isinstance(competitions, list) or len(competitions) != 1:
+                    continue
+                comp = competitions[0]
+                if not isinstance(comp, dict):
+                    continue
+                status = comp.get("status", {}).get("type", {})
+                if status.get("completed") is not True:
+                    continue
+                competitors = comp.get("competitors")
+                if not isinstance(competitors, list) or len(competitors) != 2:
+                    continue
+                if not all(isinstance(t, dict) for t in competitors):
+                    continue
+                teams = {t.get("homeAway"): t for t in competitors}
+                if set(teams) != {"home", "away"}:
+                    continue
+                h, a = teams["home"], teams["away"]
+                hs, as_ = _espn_observed_score(h.get("score")), _espn_observed_score(a.get("score"))
                 if hs is None or as_ is None:
                     continue
-                ev_id = str(comp.get("id", ev.get("id", "")))
-                results.append({
+                event_id = str(ev.get("id") or "").strip()
+                comp_id = str(comp.get("id") or "").strip()
+                if not (event_id or comp_id).isdigit() or (event_id and comp_id and event_id != comp_id):
+                    continue
+                ev_id = comp_id or event_id
+                home = h.get("team", {}).get("displayName", "")
+                away = a.get("team", {}).get("displayName", "")
+                if not home or not away or home == away:
+                    continue
+                ht_home, ht_away = _espn_half_score(h, hs), _espn_half_score(a, as_)
+                # Extra time/penalty outcomes or unsupported terminal conditions
+                # are not used as regulation halftime evidence.
+                native_dates = [v for v in (ev.get("date"), comp.get("date")) if v]
+                # The result date is the requested scoreboard day's existing convention.
+                # Only attach HT when the provider's explicit day agrees; no date inference.
+                if (not native_dates or any(not _espn_exact_date(v, date_str) for v in native_dates)
+                        or status.get("name") not in ("STATUS_FULL_TIME", "STATUS_FINAL")):
+                    ht_home = ht_away = None
+                if ht_home is None or ht_away is None:
+                    ht_home = ht_away = None
+                row = {
                     "source": "espn",
                     "event_id": ev_id,
                     "match_date": date_str,
-                    "home_team": h.get("team", {}).get("displayName", ""),
-                    "away_team": a.get("team", {}).get("displayName", ""),
-                    "home_score": int(hs),
-                    "away_score": int(as_),
-                    "ht_home": None,
-                    "ht_away": None,
+                    "home_team": home,
+                    "away_team": away,
+                    "home_score": hs,
+                    "away_score": as_,
+                    "ht_home": ht_home,
+                    "ht_away": ht_away,
                     "league": (ev.get("season") or {}).get("slug", ""),
                     "country": "",
                     "status": "finished",
-                })
+                }
+                prior = results.get(ev_id)
+                if prior is not None:
+                    if _espn_scoreboard_identity(prior) != _espn_scoreboard_identity(row):
+                        conflicted.add(ev_id)
+                        continue
+                    old_ht = (prior["ht_home"], prior["ht_away"])
+                    new_ht = (ht_home, ht_away)
+                    if old_ht != (None, None) and new_ht != (None, None) and old_ht != new_ht:
+                        ambiguous_ht.add(ev_id)
+                    elif old_ht == (None, None) and new_ht != (None, None):
+                        results[ev_id] = row
+                else:
+                    results[ev_id] = row
         except Exception as e:
             print(f"  ⚠️  ESPN {url[-30:]}: {e}")
-    print(f"  ✅ ESPN: {len(results)} Ergebnisse für {date_str}")
-    return results
+    rows = [r for eid, r in results.items() if eid not in conflicted]
+    for row in rows:
+        if row["event_id"] in ambiguous_ht:
+            row["ht_home"] = row["ht_away"] = None
+    print(f"  ✅ ESPN: {len(rows)} Ergebnisse für {date_str}; "
+          f"HT gemessen={sum(r['ht_home'] is not None for r in rows)}, "
+          f"FT-Konflikte={len(conflicted)}, HT-Konflikte={len(ambiguous_ht)}")
+    return rows
 
 
 def fetch_thesportsdb_results(date_str: str) -> List[Dict]:
@@ -596,7 +700,20 @@ def scrape_results(date_str: str) -> int:
             seen.add(key)
             unique.append(r)
 
-    saved = _sb_post("match_results", unique, conflict="source,event_id")
+    # Measured ESPN results are insert-only: a re-scrape cannot replace a
+    # previously verified HT or FT. Missing evidence must omit both HT keys,
+    # so PostgREST merge updates only supplied columns (never sends NULL HT).
+    measured_espn, other = [], []
+    for row in unique:
+        if row.get("source") != "espn":
+            other.append(row)
+        elif row.get("ht_home") is not None and row.get("ht_away") is not None:
+            measured_espn.append(row)
+        else:
+            other.append({k: v for k, v in row.items() if k not in ("ht_home", "ht_away")})
+    saved = _sb_post("match_results", other, conflict="source,event_id")
+    if measured_espn:
+        saved += _sb_post("match_results", measured_espn, conflict="source,event_id", ignore_duplicates=True)
     print(f"  💾 {saved} Ergebnisse in Supabase gespeichert")
     return saved
 
@@ -839,8 +956,9 @@ def _football_txt_date_aliases(date_str: str) -> List[str]:
     ]
 
 
-def _parse_football_txt_results(raw: str, date_str: str, source: str, league: str) -> List[Dict[str, Any]]:
+def _parse_football_txt_results(raw: str, date_str: str, source: str, league: str, *, source_year=None) -> List[Dict[str, Any]]:
     """Parse common Football.TXT score lines, including date lines followed by matches."""
+    from netrattler_result_source_guard import WORLDCUP_SOURCE, worldcup_dated_score, malformed_worldcup_result
     rows: List[Dict[str, Any]] = []
     aliases = [a.lower() for a in _football_txt_date_aliases(date_str)]
     current_target_date = False
@@ -855,6 +973,11 @@ def _parse_football_txt_results(raw: str, date_str: str, source: str, league: st
         line = re.sub(r"\s+#.*$", "", raw_line).strip()
         if not line:
             continue
+        if source.casefold() == WORLDCUP_SOURCE:
+            line = worldcup_dated_score(line, source_year, date_str)
+            if line is None:
+                continue
+            current_target_date = True
         low = line.lower()
         if any(alias in low for alias in aliases):
             current_target_date = True
@@ -870,7 +993,8 @@ def _parse_football_txt_results(raw: str, date_str: str, source: str, league: st
             continue
         home = re.sub(r"\s+", " ", m.group("home")).strip(" |-•")
         away = re.sub(r"\s+", " ", m.group("away")).strip(" |-•")
-        if len(home) < 2 or len(away) < 2:
+        if (len(home) < 2 or len(away) < 2
+                or malformed_worldcup_result({"source":source,"home_team":home,"away_team":away})):
             continue
         event_id = hashlib.sha1(f"{source}|{date_str}|{home}|{away}".encode()).hexdigest()[:24]
         rows.append({
@@ -973,6 +1097,12 @@ def fetch_github_open_source_results(date_str: str) -> List[Dict[str, Any]]:
                 # Date/year filter keeps runtime sane but still broad.
                 if date_str[:4] not in lower and not any(k in lower for k in ["match", "result", "fixture", "season", "worldcup", "cup", "league"]):
                     continue
+                source_year = None
+                if label.casefold() == "github:openfootball/worldcup" and lower.endswith(".txt"):
+                    from netrattler_result_source_guard import worldcup_path_year
+                    source_year = worldcup_path_year(path, date_str[:4])
+                    if source_year is None:
+                        continue  # historical text paths cannot prove this day's result
                 raw = _github_raw(owner, repo, path)
                 if not raw:
                     continue
@@ -998,7 +1128,9 @@ def fetch_github_open_source_results(date_str: str) -> List[Dict[str, Any]]:
                     # assigning target date; this prevents old matches being written as today.
                     target_year = date_str[:4]
                     year_evidence = target_year in lower or target_year in raw
-                    if year_evidence:
+                    if label.casefold() == "github:openfootball/worldcup":
+                        parsed = _parse_football_txt_results(raw, date_str, label, repo, source_year=source_year)
+                    elif year_evidence:
                         parsed = _parse_football_txt_results(raw, date_str, label, repo)
                     else:
                         parsed = []

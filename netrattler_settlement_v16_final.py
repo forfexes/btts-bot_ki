@@ -1644,6 +1644,8 @@ def _adjacent_db_results(dates: Sequence[str], wanted: Dict[str, List[Tuple[str,
         for table, columns in RESULT_TABLES.items():
             for column in columns:
                 rows = sb_get_paged(table, {"select": "*", column: f"eq.{day}"}, max_rows=4000, quiet=True)
+                from netrattler_result_source_guard import malformed_worldcup_result
+                rows = [row for row in rows or [] if not malformed_worldcup_result(row)]
                 if rows:
                     for row in rows:
                         row["_result_table"] = table
@@ -1679,6 +1681,8 @@ def load_results(dates: Sequence[str], tips: Optional[Sequence[Dict[str, Any]]] 
         for table, columns in RESULT_TABLES.items():
             for column in columns:
                 rows = sb_get_paged(table, {"select": "*", column: f"eq.{day}"}, max_rows=4000, quiet=True)
+                from netrattler_result_source_guard import malformed_worldcup_result
+                rows = [row for row in rows or [] if not malformed_worldcup_result(row)]
                 if rows:
                     for row in rows:
                         row["_result_table"] = table
@@ -1843,6 +1847,9 @@ def _malformed_result_row(row: Dict[str, Any]) -> bool:
     data = unpack(row)
     source = str(data.get("source") or data.get("_result_table") or "").lower()
     home, away, _, _ = score_row(row)
+    from netrattler_result_source_guard import malformed_worldcup_result
+    if malformed_worldcup_result({"source": source, "home_team": home, "away_team": away}):
+        return True
     if source in {"github:openfootball/world", "github:openfootball/europe"}:
         return True
     if re.search(r"\s+v(?:s)?\.?\s+", str(home or ""), re.I):

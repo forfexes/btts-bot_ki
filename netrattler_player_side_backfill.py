@@ -30,8 +30,11 @@ def derive(rows, results, *, window_days: int = 1):
     results: match_results dicts (match_date, home_team, away_team).
     Returns (updates, stats); updates = {(event_id, team): (home_team, away_team)}.
     """
+    from netrattler_result_source_guard import malformed_worldcup_result
     by_team_day = defaultdict(list)
     for res in results:
+        if malformed_worldcup_result(res):
+            continue
         d = str(res.get("match_date") or "")[:10]
         h, a = res.get("home_team"), res.get("away_team")
         if not d or not h or not a:
@@ -110,7 +113,7 @@ def main():
                                       "match_date": f"gte.{a.since}", "and": f"(match_date.lte.{a.until})", "order": "match_date"})
     lo = (date.fromisoformat(a.since) - timedelta(days=1)).isoformat()
     hi = (date.fromisoformat(a.until) + timedelta(days=1)).isoformat()
-    results = _fetch("match_results", {"select": "match_date,home_team,away_team", "home_score": "not.is.null",
+    results = _fetch("match_results", {"select": "match_date,home_team,away_team,source", "home_score": "not.is.null",
                                        "match_date": f"gte.{lo}", "and": f"(match_date.lte.{hi})"})
     updates, stats = derive(rows, results)
     report = {"since": a.since, "until": a.until, "match_results": len(results), "event_team_updates": len(updates), "stats": stats, "write": a.write}

@@ -19,8 +19,11 @@ def norm(s):
 
 
 def aggregate(rows):
+    from netrattler_result_source_guard import malformed_worldcup_result
     teams, total, n = {}, 0.0, 0
     for r in rows:
+        if malformed_worldcup_result(r):
+            continue
         try:
             hs, as_ = float(r["home_score"]), float(r["away_score"])
         except (TypeError, ValueError, KeyError):
