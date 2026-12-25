@@ -3,7 +3,7 @@ Eine Zeile pro Spieler und Spieltag (Schluessel player_key + 'datum:player_key')
 ESPN volle Namen ('Erling Haaland'): FPL-Zeilen werden dem ESPN-Namen zugeordnet und mit ihm zu einer Zeile verschmolzen
 (FPL liefert Tackles/Minuten/xG, ESPN den Rest). Alte Zeilen im frueheren Format (event_id ohne ':') werden nach
 erfolgreichem Schreiben entfernt (abgeleitete Tabelle, jederzeit aus fplci_player_match neu aufbaubar)."""
-import os, re, sys, unicodedata, requests
+import os, re, sys, unicodedata, requests, math, time
 from datetime import datetime, timezone
 from collections import defaultdict
 
@@ -272,10 +272,10 @@ def sync_update(write):
     # home/away side never overwrite a value that was patched earlier.
     groups = {}
     for row in write:
-        # NULL shots means unobserved, not a measured revision. Keep a
+        # NULL shots/passes mean unobserved, not a measured revision. Keep a
         # previously recorded value rather than erasing it with a partial
         # refresh. Preserve explicit measured 0, and group homogeneous keys.
-        payload = {k: v for k, v in row.items() if not (k == "shots" and v is None)}
+        payload = {k: v for k, v in row.items() if not (k in ("shots", "passes") and v is None)}
         groups.setdefault(tuple(sorted(payload)), []).append(payload)
     batches = [g[i:i + 800] for g in groups.values() for i in range(0, len(g), 800)]
     for part in batches:
@@ -300,6 +300,280 @@ def sync_update(write):
             return written, 1
         written += len(part)
     return written, 0
+
+# fplci_player_match lacks a passes column (V1 schema); never add an
+# unsupported SELECT or synthesize it from another statistic.  The daily
+# APIF table contains measured passes with native fixture/player keys.
+PASS_REPAIR_SCAN=150
+PASS_REPAIR_FIXTURES=5
+PASS_REPAIR_PATCHES=50
+PASS_REPAIR_SECONDS=90
+PASS_TARGET_FIELDS="player_key,event_id,player_id,player_name,source,match_date,team,league,minutes,passes"
+PASS_SOURCE_FIELDS="fixture_id,player_id,player_name,match_date,team,minutes,passes"
+PASS_FPL_FIELDS="match_id,player_id,player_name,source,match_date,team,league,minutes"
+
+
+class PassRepairStop(RuntimeError):
+    pass
+
+
+def _pass_timeout(deadline):
+    left=deadline-time.monotonic()
+    if left<=0:
+        raise PassRepairStop("time cap")
+    return min(20,left)
+
+
+def _pass_id(value):
+    if type(value) is int and value>0:
+        return value
+    if isinstance(value,str) and re.fullmatch(r"[1-9][0-9]{0,18}",value):
+        return int(value)
+    return None
+
+
+def _pass_minutes(value):
+    if type(value) not in (int,float):
+        return None
+    return int(value) if 0 < value <= 180 and math.isfinite(value) and int(value)==value else None
+
+
+def _pass_day(value):
+    from datetime import date
+    if not isinstance(value,str):
+        return None
+    try:
+        return value if date.fromisoformat(value).isoformat()==value else None
+    except ValueError:
+        return None
+
+
+def _pass_target_identity(row, require_null=True):
+    if not isinstance(row,dict) or row.get("source")!="apif":
+        return None
+    day=_pass_day(row.get("match_date")); pid=_pass_id(row.get("player_id"))
+    name,team,league=(row.get(k) for k in ("player_name","team","league"))
+    if not all(isinstance(v,str) and v.strip() for v in (name,team,league)):
+        return None
+    key=key_of(name); minutes=_pass_minutes(row.get("minutes"))
+    if (not key or not day or not pid or not minutes or str(pid)!=row.get("player_id")
+            or row.get("player_key")!=key or row.get("event_id")!=f"{day}:{key}"):
+        return None
+    if require_null and ("passes" not in row or row["passes"] is not None):
+        return None
+    return day,pid,name,team,league,minutes,key
+
+
+def _pass_windows(today):
+    from datetime import timedelta
+    lower=today-timedelta(days=14); upper=today-timedelta(days=1)
+    pivot=lower+timedelta(days=today.toordinal()%14)
+    yield pivot.isoformat(),upper.isoformat()
+    if pivot>lower:
+        yield lower.isoformat(),(pivot-timedelta(days=1)).isoformat()
+
+
+def _pass_rows(response,limit,stage,complete=False):
+    status=response.status_code
+    if status not in (200,206):
+        raise PassRepairStop(f"{stage} HTTP {status}" if type(status) is int and 100<=status<=599 else stage+" invalid status")
+    data=response.json()
+    if not isinstance(data,list) or len(data)>limit:
+        raise PassRepairStop(stage+" malformed page")
+    if complete:
+        if len(data)>=limit:
+            raise PassRepairStop(stage+" page cap")
+        # The exact-day lookup must prove no second fixture was hidden by a cap.
+        cr=response.headers.get("Content-Range")
+        expected=f"0-{len(data)-1}/{len(data)}" if data else "*/0"
+        if cr!=expected:
+            raise PassRepairStop(stage+" incomplete or unproven page")
+    return data
+
+
+def _pass_exact_candidates(targets, raw, canonical):
+    """Find source-native identities without any fuzzy/alias matching.
+    
+    The target key omits fixture ID; prove uniqueness through both the
+    complete already-fetched raw inventory and current canonical output.
+    """
+    by_key={}; target_days=set(); target_ids=set()
+    for row in targets:
+        ident=_pass_target_identity(row)
+        if ident is None:
+            continue
+        day,pid,_,_,_,_,key=ident
+        candidate=(day,key)
+        if candidate in by_key:
+            by_key[candidate]=None  # ambiguous target
+        else:
+            by_key[candidate]=(row,ident)
+        target_days.add(day); target_ids.add((day,pid))
+    raw_key=defaultdict(list); raw_id=defaultdict(list); current=defaultdict(list)
+    for row in raw:
+        day=row.get("match_date")
+        if day not in target_days:
+            continue
+        k=(day,key_of(row.get("player_name")))
+        if k in by_key:
+            raw_key[k].append(row)
+        if row.get("source")=="apif":
+            pid=_pass_id(row.get("player_id"))
+            if (day,pid) in target_ids:
+                raw_id[day,pid].append(row)
+    for row in canonical:
+        k=(row.get("match_date"),row.get("player_key"))
+        if k in by_key:
+            current[k].append(row)
+    out=[]
+    for k,item in by_key.items():
+        if item is None or len(raw_key[k])!=1 or len(current[k])!=1:
+            continue
+        row,ident=item
+        day,pid,name,team,league,minutes,key=ident
+        if len(raw_id[day,pid])!=1 or raw_key[k][0] is not raw_id[day,pid][0]:
+            continue
+        if _pass_target_identity(current[k][0],require_null=False)!=ident:
+            continue
+        source=raw_id[day,pid][0]
+        mid=source.get("match_id")
+        if not isinstance(mid,str) or not re.fullmatch(r"apif:[1-9][0-9]{0,18}",mid):
+            continue
+        if (source.get("player_name")!=name or source.get("team")!=team or source.get("league")!=league
+                or _pass_minutes(source.get("minutes"))!=minutes):
+            continue
+        out.append((row,ident,int(mid[5:])))
+    return out
+
+
+def repair_recent_passes(raw,canonical,today):
+    """Disable hidden transport retries only while repairing exact cells."""
+    from netrattler_quota_retry import without_retries
+    with without_retries():
+        return _repair_recent_passes(raw,canonical,today)
+
+
+def _repair_recent_passes(raw,canonical,today):
+    """NULL-only measured bridge; no provider calls or bulk history writes.
+
+    Candidate keys are strictly APIF-only, never a cross-provider merge.
+    """
+    deadline=time.monotonic()+PASS_REPAIR_SECONDS
+    target_url=f"{SB}/rest/v1/player_game_log"
+    source_url=f"{SB}/rest/v1/apif_player_match"
+    fpl_url=f"{SB}/rest/v1/fplci_player_match"
+    updated=attempted=0
+    try:
+        targets=[]
+        for lo,hi in _pass_windows(today):
+            left=PASS_REPAIR_SCAN-len(targets)
+            if left<=0:
+                break
+            resp=requests.get(target_url,headers=H,timeout=_pass_timeout(deadline),params={
+                "select":PASS_TARGET_FIELDS,"source":"eq.apif","passes":"is.null","minutes":"gt.0",
+                "and":f"(match_date.gte.{lo},match_date.lte.{hi})",
+                "order":"match_date.asc,player_key.asc,event_id.asc","limit":left})
+            part=_pass_rows(resp,left,"target")
+            for row in part:
+                day=_pass_day(row.get("match_date")) if isinstance(row,dict) else None
+                if (not day or not lo<=day<=hi or row.get("source")!="apif"
+                        or "passes" not in row or row["passes"] is not None
+                        or type(row.get("minutes")) not in (int,float) or not row["minutes"]>0):
+                    raise PassRepairStop("invalid target query response")
+                # Missing identity metadata itself is an unresolved gap, not proof; skip locally.
+            targets.extend(part)
+        eligible=_pass_exact_candidates(targets,raw,canonical)
+        # Count distinct native fixture IDs, not candidate rows.
+        selected=[]; fixtures=set()
+        for item in eligible:
+            fid=item[2]
+            if fid not in fixtures and len(fixtures)>=PASS_REPAIR_FIXTURES:
+                continue
+            fixtures.add(fid); selected.append(item)
+        by_day=defaultdict(list)
+        for item in selected:
+            by_day[item[1][0]].append(item)
+        for day, items in by_day.items():
+            if attempted>=PASS_REPAIR_PATCHES:
+                break
+            ids=sorted({item[1][1] for item in items})
+            # The existing 540-day sync read is not a transactionally stable
+            # proof of absence. Reconfirm source-native uniqueness with a
+            # bounded exact-day/ID read before touching the daily APIF table.
+            fpl=requests.get(fpl_url,headers={**H,"Prefer":"count=exact"},timeout=_pass_timeout(deadline),params={
+                "select":PASS_FPL_FIELDS,"source":"eq.apif","match_date":f"eq.{day}",
+                "player_id":"in.("+",".join(map(str,ids))+")","order":"player_id.asc,match_id.asc","limit":200})
+            native=defaultdict(list)
+            for source in _pass_rows(fpl,200,"native history",complete=True):
+                pid=_pass_id(source.get("player_id")) if isinstance(source,dict) else None
+                mid=source.get("match_id") if isinstance(source,dict) else None
+                if (pid not in ids or source.get("source")!="apif" or source.get("match_date")!=day
+                        or not isinstance(mid,str) or not re.fullmatch(r"apif:[1-9][0-9]{0,18}",mid)):
+                    raise PassRepairStop("invalid native history identity")
+                native[pid].append(source)
+            verified_items=[]
+            for item in items:
+                _,ident,fid=item
+                _,pid,name,team,league,minutes,_=ident
+                candidates=native.get(pid,[])
+                if len(candidates)!=1:
+                    continue
+                source=candidates[0]
+                if (source["match_id"]==f"apif:{fid}" and source.get("player_name")==name
+                        and source.get("team")==team and source.get("league")==league
+                        and _pass_minutes(source.get("minutes"))==minutes):
+                    verified_items.append(item)
+            items=verified_items
+            if not items:
+                continue
+            ids=sorted({item[1][1] for item in items})
+            # Exact day + bounded player IDs, not just fixture filter: a
+            # second fixture on the same day would make a synthetic key ambiguous.
+            resp=requests.get(source_url,headers={**H,"Prefer":"count=exact"},timeout=_pass_timeout(deadline),params={
+                "select":PASS_SOURCE_FIELDS,"match_date":f"eq.{day}",
+                "player_id":"in.("+",".join(map(str,ids))+")",
+                "order":"player_id.asc,fixture_id.asc","limit":200})
+            observations=defaultdict(list)
+            for source in _pass_rows(resp,200,"daily source",complete=True):
+                pid=_pass_id(source.get("player_id")) if isinstance(source,dict) else None
+                if pid not in ids or source.get("match_date")!=day or not _pass_id(source.get("fixture_id")):
+                    raise PassRepairStop("invalid daily source identity")
+                observations[pid].append(source)
+            for row,ident,fid in items:
+                if attempted>=PASS_REPAIR_PATCHES:
+                    break
+                _,pid,name,team,league,minutes,key=ident
+                candidates=observations.get(pid,[])
+                if len(candidates)!=1:
+                    continue  # missing or ambiguous same-day native source
+                source=candidates[0]; value=source.get("passes")
+                if (_pass_id(source.get("fixture_id"))!=fid or source.get("player_name")!=name
+                        or source.get("team")!=team or _pass_minutes(source.get("minutes"))!=minutes
+                        or type(value) is not int or value<0):
+                    continue
+                filters={k:f"eq.{row[k]}" for k in ("player_key","event_id","player_id","player_name","source",
+                                                    "match_date","team","league","minutes")}
+                filters.update({"passes":"is.null","select":PASS_TARGET_FIELDS})
+                timeout=_pass_timeout(deadline); attempted+=1
+                result=requests.patch(target_url,headers={**H,"Content-Type":"application/json","Prefer":"return=representation"},
+                                      timeout=timeout,params=filters,json={"passes":value})
+                if result.status_code!=200:
+                    status=result.status_code
+                    raise PassRepairStop(f"PATCH HTTP {status}" if type(status) is int and 100<=status<=599 else "PATCH invalid status")
+                actual=_pass_rows(result,1,"PATCH")
+                if not actual:
+                    continue  # concurrent measurement or target changed; never retry
+                returned=actual[0]
+                if (_pass_target_identity(returned,require_null=False)!=ident
+                        or type(returned.get("passes")) not in (int,float) or returned["passes"]!=value):
+                    raise PassRepairStop("ambiguous PATCH return")
+                updated+=1
+    except (PassRepairStop,TypeError,ValueError,KeyError,AttributeError,requests.RequestException) as exc:
+        reason=str(exc) if isinstance(exc,PassRepairStop) else "transport or malformed response"
+        print(f"::warning::passes repair stopped ({reason}); no retry")
+    print(f"passes repair: confirmed={updated} attempted={attempted}; missing or ambiguous observations stay unknown")
+    return updated
+
 
 def main():
     if not SB or not SK:
@@ -331,6 +605,8 @@ def main():
           f"unveraendert uebersprungen {len(out) - len(write)})")
     if status:
         return status
+    if os.getenv("GAME_LOG_REPAIR_PASSES")=="1":
+        repair_recent_passes(rows,out,today)
     # Older keys are not deleted without a verified archive/restore.
     return 0
 
