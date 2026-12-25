@@ -316,16 +316,30 @@ def attach_kambi_receipts(rows, *, get, same_club, get_envelope=None, now=None, 
                 else:
                     matched[pid] = _name(person["firstname"] + " " + person["lastname"])
             page += 1
-        if set(matched) | set(missing_names) != wanted:
-            return done(None, "incomplete_current_squad_coverage")
+        season_proven = set(matched) | set(missing_names)
+        # Official /players is statistics coverage, not the current roster.
+        # Complete /players/squads supplies membership. Fill names of absent
+        # registered players only for a full two-squad ambiguity census;
+        # they cannot themselves be approved without season statistics proof.
+        absent = wanted - season_proven
+        if absent:
+            profile_enrichment["current_squad_ids_absent_from_stats"] += len(absent)
+        squad_by_id = {_id(p.get("id")): p for p in squad}
+        for pid in sorted(absent):
+            missing_names[pid] = squad_by_id[pid]
+        uncached = set(missing_names) - profile_name_memo.keys()
+        if len(uncached) > max_calls - calls:
+            return done(None, "budget_or_deadline")
         for pid, person in missing_names.items():
             full, reason = exact_profile(pid, person)
             if full is None:
                 profile_enrichment[reason] += 1
-                return done(None, "full_name_unproven")
+                return done(None, "incomplete_current_squad_coverage" if pid in absent else "full_name_unproven")
             profile_enrichment["exact_native_id_name_resolved"] += 1
+            if pid in absent:
+                profile_enrichment["ambiguity_only_name_resolved"] += 1
             matched[pid] = full
-        return done(matched, None)
+        return done((matched, season_proven), None)
 
     def finish(row, rec, fixture_id, home_id, away_id, exact, seen, start, shared_native):
         nonlocal resolved
@@ -519,10 +533,14 @@ def attach_kambi_receipts(rows, *, get, same_club, get_envelope=None, now=None, 
             rejected["official_player_not_found"] += 1
             continue
         name = _name(rec.get("player"))
-        exact = [(pid, club_id, label) for names, club_id, label in ((hn, home_id, h), (an, away_id, a))
+        exact = [(pid, club_id, label) for (names, proven), club_id, label in ((hn, home_id, h), (an, away_id, a))
                  for pid, full in names.items() if full == name]
         if len(exact) != 1:
             alias_diagnostics["full_name_ambiguous" if exact else "full_name_not_found"] += 1
+            rejected["official_player_not_found"] += 1
+            continue
+        if exact[0][0] not in (hn[1] if exact[0][1] == home_id else an[1]):
+            alias_diagnostics["target_season_stats_unproven"] += 1
             rejected["official_player_not_found"] += 1
             continue
         if finish(row, rec, fixture_id, home_id, away_id, exact[0], seen, start, shared_native):
