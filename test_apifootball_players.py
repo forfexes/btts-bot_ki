@@ -288,3 +288,150 @@ class CapacityPreflightTests(unittest.TestCase):
         for size,expected in ((100,False),(a.BULK_PAUSE_MB,True)):
             with patch.object(a.requests,"post",return_value=Mock(status_code=200,json=lambda:{"mb":size})),patch("builtins.print"):
                 self.assertEqual(a.db_paused(),expected)
+
+
+class RecentShotRepairTests(unittest.TestCase):
+    fixture = DailyIdentityTests.fixture
+    block = DailyIdentityTests.block
+    blocks = DailyIdentityTests.blocks
+    setUp = DailyIdentityTests.setUp
+    def stored(self, pid=1000, shots=None, **extra):
+        return dict(fixture_id=5, player_id=pid, league_id=39, match_date=self.day,
+                    team="Home", minutes=90, shots_on=0, shots=shots, **extra)
+
+    def envelope(self, rows, key, val, **extra):
+        body={"response": rows,"parameters":{key:str(val)},"results":len(rows),
+              "paging":{"current":1,"total":1}}
+        body.update(extra)
+        return Mock(ok=True, json=lambda:body)
+
+    def responses(self, stored, blocks=None, fixture=None):
+        blocks=blocks if blocks is not None else self.blocks()
+        for b in blocks:
+            for p in b["players"]:
+                s=p["statistics"][0]
+                if s.get("shots",{}).get("on") is None:
+                    s["shots"]["on"]=0
+        return [Mock(status_code=200,json=lambda:stored),
+                self.envelope([fixture or self.fixture()],"id",5),
+                self.envelope(blocks,"fixture",5)]
+
+    def invoke(self, responses, patch_result, budget=10):
+        quota=[budget]
+        with patch.multiple(a,SB="https://example.invalid",SK="fake"), \
+             patch.object(a,"repair_scan_windows",return_value=[(self.day,self.day)]), \
+             patch.object(a.requests,"get",side_effect=responses) as get, \
+             patch.object(a.requests,"patch",return_value=patch_result) as write:
+            count=a.repair_recent_shots({},datetime.now(timezone.utc).date(),quota)
+        return count,get,write,quota
+
+    def test_only_exact_explicit_zero_and_returned_row_counts(self):
+        row=self.stored()
+        count,get,write,quota=self.invoke(self.responses([row]),Mock(status_code=200,json=lambda:[dict(row,shots=0)]))
+        self.assertEqual((count,get.call_count,quota),(1,3,[8]))
+        write.assert_called_once()
+        self.assertEqual(write.call_args.kwargs["json"],{"shots":0})
+        self.assertEqual(write.call_args.kwargs["params"],{
+            "fixture_id":"eq.5","player_id":"eq.1000","league_id":"eq.39","match_date":"eq."+self.day,
+            "team":"eq.Home","minutes":"eq.90","shots_on":"eq.0","shots":"is.null","select":a.SHOT_REPAIR_FIELDS})
+        self.assertEqual(write.call_args.kwargs["headers"]["Prefer"],"return=representation")
+        self.assertEqual(get.call_args_list[0].kwargs["params"]["limit"],a.SHOT_REPAIR_SCAN)
+
+    def test_unknown_not_inferred_from_sot_and_identity_conflicts_never_write(self):
+        for bad in ("unknown","negative","sot","minutes","team","league","partial","foreign","echo"):
+            with self.subTest(bad=bad):
+                row=self.stored(); payload=self.blocks(); fx=self.fixture()
+                stats=payload[0]["players"][0]["statistics"][0]
+                if bad=="unknown": stats["shots"]["total"]=None
+                if bad=="negative": stats["shots"]["total"]=-1
+                if bad=="sot": stats["shots"]["on"]=1
+                if bad=="minutes": stats["games"]["minutes"]=89
+                if bad=="team": row["team"]="Other"
+                if bad=="league": fx["league"]["id"]=40
+                if bad=="partial": payload[1]["players"].pop()
+                if bad=="foreign": payload[0]["players"][0]["player"]["id"]=99
+                responses=self.responses([row],payload,fx)
+                if bad=="echo": responses[-1]=self.envelope(payload,"fixture",6)
+                count,get,write,quota=self.invoke(responses,Mock())
+                self.assertEqual(count,0)
+                write.assert_not_called()
+
+    def test_lost_race_and_ambiguous_readback_stops_without_retry(self):
+        row=self.stored()
+        for returned in ([], [{"fixture_id":5,"shots":0}], [dict(row,shots=1)]):
+            count,get,write,quota=self.invoke(self.responses([row]),Mock(status_code=200,json=lambda:returned))
+            self.assertEqual(count,0)
+            write.assert_called_once()
+
+    def test_quota_and_denial_no_provider_or_patch(self):
+        count,get,write,quota=self.invoke([],Mock(),budget=1)
+        self.assertEqual((count,quota),(0,[1]))
+        get.assert_not_called(); write.assert_not_called()
+        count,get,write,quota=self.invoke([Mock(status_code=402)],Mock())
+        self.assertEqual(count,0); get.assert_called_once(); write.assert_not_called()
+        count,get,write,quota=self.invoke(self.responses([self.stored(shots=1)]),Mock())
+        self.assertEqual(count,0); get.assert_called_once(); write.assert_not_called()
+
+    def test_patch_attempt_cap_counts_empty_race_results(self):
+        with patch.object(a,"SHOT_REPAIR_ROWS",1):
+            count,get,write,quota=self.invoke(self.responses([self.stored(),self.stored(pid=1001)]),
+                                              Mock(status_code=200,json=lambda:[]))
+        self.assertEqual(count,0); write.assert_called_once()
+
+    def test_actual_run_only_scheduled_flag_and_remaining_budget(self):
+        with patch.multiple(a,KEYS=["fake"],SB="https://example.invalid",SK="fake",MAX_REQ=3), \
+             patch.object(a,"db_paused",return_value=False), \
+             patch.object(a.requests,"get",return_value=Mock(ok=True,json=lambda:{"response":[]})), \
+             patch.object(a,"repair_recent_shots") as repair:
+            with patch.dict(a.os.environ,{"APIF_REPAIR_RECENT_SHOTS":"0"}):
+                self.assertEqual(a.run(),0)
+                repair.assert_not_called()
+            with patch.dict(a.os.environ,{"APIF_REPAIR_RECENT_SHOTS":"1"}):
+                self.assertEqual(a.run(),0)
+                repair.assert_called_once()
+                self.assertEqual(repair.call_args.args[2],[2])
+
+    def test_daily_retry_charges_actual_provider_attempts(self):
+        err=Mock(ok=False,status_code=429)
+        ok=Mock(ok=True,json=lambda:{"response":[]})
+        quota=[2]
+        with patch.object(a.requests,"get",side_effect=[err,ok]) as get,patch.object(a.time,"sleep"):
+            self.assertEqual(a.fetch_players({},5,budget=quota),[])
+        self.assertEqual(quota,[0]); self.assertEqual(get.call_count,2)
+        quota=[1]
+        with patch.object(a.requests,"get",return_value=err) as get,patch.object(a.time,"sleep"):
+            with self.assertRaises(RuntimeError):
+                a.fetch_players({},5,budget=quota)
+        self.assertEqual(quota,[0]); get.assert_called_once()
+
+    def test_rotating_windows_cover_exact_recent_days_and_move_priority(self):
+        today = datetime.now(timezone.utc).date()
+        priorities=[]
+        for shift in range(14):
+            cycle = today + timedelta(days=shift)
+            windows = a.repair_scan_windows(cycle)
+            first = datetime.fromisoformat(windows[0][0]).date()
+            priorities.append((first - (cycle-timedelta(days=14))).days)
+            all_days=[]
+            for lo,hi in windows:
+                lo=datetime.fromisoformat(lo).date(); hi=datetime.fromisoformat(hi).date()
+                all_days.extend(lo+timedelta(days=i) for i in range((hi-lo).days+1))
+            self.assertEqual(sorted(all_days),[cycle-timedelta(days=d) for d in range(14,0,-1)])
+        self.assertEqual(set(priorities),set(range(14)))
+        self.assertNotEqual(priorities[0],priorities[1])
+
+    def test_actual_candidate_scan_wraps_at_most_twice_with_shared_row_cap(self):
+        old=(datetime.fromisoformat(self.day).date()-timedelta(days=1)).isoformat()
+        row=self.stored(); row["match_date"]=old
+        fx=self.fixture(day=old)
+        responses=[Mock(status_code=200,json=lambda:[])]+self.responses([row],fixture=fx)
+        quota=[2]
+        with patch.multiple(a,SB="https://example.invalid",SK="fake"), \
+             patch.object(a,"repair_scan_windows",return_value=[(self.day,self.day),(old,old)]), \
+             patch.object(a.requests,"get",side_effect=responses) as get, \
+             patch.object(a.requests,"patch",return_value=Mock(status_code=200,json=lambda:[dict(row,shots=0)])) as write:
+            self.assertEqual(a.repair_recent_shots({},datetime.now(timezone.utc).date(),quota),1)
+        self.assertEqual(get.call_count,4)
+        self.assertEqual(quota,[0]); write.assert_called_once()
+        self.assertEqual(get.call_args_list[0].kwargs["params"]["and"],f"(match_date.gte.{self.day},match_date.lte.{self.day})")
+        self.assertEqual(get.call_args_list[1].kwargs["params"]["and"],f"(match_date.gte.{old},match_date.lte.{old})")
