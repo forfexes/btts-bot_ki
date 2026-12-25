@@ -18,6 +18,7 @@ jobs:
       - env:
           API_FOOTBALL_KEYS: ${{ secrets.API_FOOTBALL_KEYS }}
           APIF_MAX_REQ: "1500"
+          APIF_REPAIR_RECENT_SHOTS: ${{ github.event_name == 'schedule' && '1' || '0' }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
