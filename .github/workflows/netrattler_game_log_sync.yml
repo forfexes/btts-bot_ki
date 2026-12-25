@@ -30,4 +30,5 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           GAME_LOG_REFRESH_DAYS: ${{ inputs.refresh_days || '7' }}
+          GAME_LOG_REPAIR_PASSES: ${{ github.event_name == 'schedule' && '1' || '0' }}
         run: python netrattler_game_log_sync.py
