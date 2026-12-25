@@ -1102,7 +1102,7 @@ def _day_holdout_split(fixture_dates, n_rows, frac=0.8):
     if days is None or not 0 < frac < 1 or n_rows < 2:
         return None
     target = max(1, min(n_rows - 1, int(n_rows * frac)))
-    split = int(np.searchsorted(days.asi8, days[target].value, side="left"))
+    split = int(days.searchsorted(days[target], side="left"))  # index/scalar share datetime resolution
     return split if 0 < split < n_rows else None
 
 

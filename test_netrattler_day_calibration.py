@@ -34,6 +34,14 @@ class T(unittest.TestCase):
         self.assertLess(dates[split-1],dates[split])
         self.assertEqual(len(X)-split,24)
 
+    def test_holdout_timestamp_resolution_independent(self):
+        X,y,dates=samples(days=7,per_day=12)
+        for unit in ("s", "ms", "us", "ns"):
+            with self.subTest(unit=unit):
+                converted=pd.DatetimeIndex(dates).as_unit(unit)
+                self.assertEqual(m._day_holdout_split(converted,len(X)),60)
+                self.assertLess(converted[59],converted[60])
+
     def test_unknown_unsorted_one_day_no_cv_or_holdout(self):
         X,y,dates=samples()
         for bad in (None, dates[::-1], dates[:1], np.repeat(dates[0],len(dates)), np.repeat(np.datetime64("NaT"),len(dates))):
