@@ -11,6 +11,10 @@ MAX_CALLS = int(os.getenv("CTB_MAX_CALLS", "1500"))
 DRY = os.getenv("DRY_RUN", "false") == "true"
 
 
+class _BudgetReached(RuntimeError):
+    pass
+
+
 def split_match(m):
     for sep in (" vs ", " - ", " v "):
         if sep in (m or ""):
@@ -62,14 +66,23 @@ def main():
     def api(path, params):
         nonlocal calls
         if calls >= MAX_CALLS:
-            raise RuntimeError("budget")
+            raise _BudgetReached("budget")
         calls += 1
         r = requests.get(BASE + path, headers={"x-apisports-key": ak}, params=params, timeout=40)
         r.raise_for_status(); time.sleep(0.12)
-        return r.json().get("response", [])
+        body = r.json()
+        if (not isinstance(body, dict) or body.get("errors") not in ([], {})
+                or not isinstance(body.get("response"), list)
+                or not all(isinstance(row, dict) for row in body["response"])):
+            raise ValueError("API-Football response not verified")
+        return body["response"]
 
-    tips = requests.get(sb + "/rest/v1/tips", headers=h, timeout=60, params={
-        "select": "date,match", "status": "eq.pending", "market": "eq.corners", "limit": 3000}).json()
+    response = requests.get(sb + "/rest/v1/tips", headers=h, timeout=60, params={
+        "select": "date,match", "status": "eq.pending", "market": "eq.corners", "limit": 3000})
+    response.raise_for_status()
+    tips = response.json()
+    if not isinstance(tips, list) or not all(isinstance(t, dict) for t in tips):
+        raise ValueError("Pending corner tips response not verified")
     day_cache, rows, nomatch = {}, {}, 0
     seen_fixtures, fixture_conflicts, attempted = {}, set(), set()
     try:
@@ -100,7 +113,7 @@ def main():
             row = corner_row(api("/fixtures/statistics", {"fixture": fid}), fx)
             if row:
                 rows[fid] = row
-    except RuntimeError:
+    except _BudgetReached:
         print("API-Budget erreicht")
     if rows and not DRY:
         r = requests.post(sb + "/rest/v1/netrattler_api_corner_history", params={"on_conflict": "fixture_id"},

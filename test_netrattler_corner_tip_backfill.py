@@ -71,13 +71,13 @@ def test_actual_main_never_repeats_empty_stats_and_discards_late_conflict(monkey
         if url.endswith("/fixtures/statistics"):
             fid=kw["params"]["fixture"]
             stats_calls[fid]+=1
-            if fid==2:return answer({"response":[]})
+            if fid==2:return answer({"errors":[],"response":[]})
             assert fid in (1,3)
             hid,aid={1:(10,11),3:(30,31)}[fid]
-            return answer({"response":[{"team":{"id":hid},"statistics":[{"type":"Corner Kicks","value":0}]},
+            return answer({"errors":[],"response":[{"team":{"id":hid},"statistics":[{"type":"Corner Kicks","value":0}]},
                                        {"team":{"id":aid},"statistics":[{"type":"Corner Kicks","value":7}]}]})
         assert url.endswith("/fixtures")
-        return answer({"response":fixtures.get(kw["params"]["date"],[])})
+        return answer({"errors":{},"response":fixtures.get(kw["params"]["date"],[])})
     def fake_post(url,**kw):
         assert url.endswith("/rest/v1/netrattler_api_corner_history")
         posts.append(kw)
@@ -98,3 +98,63 @@ def test_actual_main_never_repeats_empty_stats_and_discards_late_conflict(monkey
     assert posts[0]["json"]==[dict(fixture_id=3,league_id=88,match_date="2020-01-02",
         home_team="Example Home",away_team="Example Away",home_corners=0,away_corners=7,
         home_goals=2,away_goals=1)]
+
+
+def test_main_aborts_on_tip_http_or_malformed_source_envelope(monkeypatch):
+    from types import SimpleNamespace
+    import pytest
+    import netrattler_corner_tip_backfill as backfill
+    monkeypatch.setenv("SUPABASE_URL","https://db.example.test")
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY","offline")
+    monkeypatch.setenv("API_FOOTBALL_KEYS","offline")
+    monkeypatch.setattr(backfill,"DRY",False)
+    monkeypatch.setattr(backfill,"MAX_CALLS",100)
+    monkeypatch.setattr(backfill.time,"sleep",lambda _:None)
+    posts=[]
+    monkeypatch.setattr(backfill.requests,"post",lambda *a,**k:posts.append(k))
+    def answer(body):
+        return SimpleNamespace(json=lambda:body,raise_for_status=lambda:None)
+    def no_status():
+        raise RuntimeError("HTTP request failed")
+    monkeypatch.setattr(backfill.requests,"get",
+        lambda *a,**kw:SimpleNamespace(json=lambda:[],raise_for_status=no_status))
+    with pytest.raises(RuntimeError,match="HTTP"):
+        backfill.main()
+    assert not posts
+    monkeypatch.setattr(backfill.requests,"get",lambda *a,**kw:answer({"error":"bad tips"}))
+    with pytest.raises(ValueError,match="Pending corner tips"):
+        backfill.main()
+
+    good=dict(fixture=dict(id=1,status={"short":"FT"},date="2020-01-02T15:00:00Z"),
+              teams={"home":{"id":10,"name":"Home"},"away":{"id":11,"name":"Away"}},
+              league={"id":88},goals={"home":2,"away":1})
+    measured=[{"team":{"id":10},"statistics":[{"type":"Corner Kicks","value":0}]},
+              {"team":{"id":11},"statistics":[{"type":"Corner Kicks","value":3}]}]
+    tips=[{"date":"2020-01-02","match":"Home vs Away"},
+          {"date":"2020-01-07","match":"Other vs Team"}]
+    for bad in ({"errors":["quota exceeded"],"response":[]},{"response":[]},
+                {"errors":[],"response":None},{"errors":[],"response":[None]}):
+        def fake_get(url,**kw):
+            if url.endswith("/rest/v1/tips"):
+                return answer(tips)
+            if url.endswith("/fixtures/statistics"):
+                return answer({"errors":[],"response":measured})
+            day=kw["params"]["date"]
+            if day=="2020-01-06":
+                # Even after a legitimate earlier measurement was staged, no
+                # writes should occur if a later source response is invalid.
+                return answer(bad)
+            return answer({"errors":[],"response":[good] if day=="2020-01-02" else []})
+        monkeypatch.setattr(backfill.requests,"get",fake_get)
+        with pytest.raises(ValueError,match="API-Football response"):
+            backfill.main()
+        assert not posts
+    previous_get=fake_get
+    def http_failure(url,**kw):
+        if kw.get("params",{}).get("date")=="2020-01-06":
+            return SimpleNamespace(json=lambda:{"errors":[],"response":[]},raise_for_status=no_status)
+        return previous_get(url,**kw)
+    monkeypatch.setattr(backfill.requests,"get",http_failure)
+    with pytest.raises(RuntimeError,match="HTTP"):
+        backfill.main()
+    assert not posts
