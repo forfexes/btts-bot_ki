@@ -30,6 +30,7 @@ class PlayerBlocks(unittest.TestCase):
         with patch.object(m.requests,"get",side_effect=m.requests.exceptions.Timeout()) as get:
             self.assertEqual(imp.api("/fixtures",{}),[])
             self.assertEqual(get.call_count,1);self.assertEqual(imp.calls,1)
+            self.assertEqual(imp._last_api_outcome,"transport_budget_exhausted")
     def test_existing_marker_no_repeat_request(self):
         imp=m.Importer.__new__(m.Importer);imp.calls=0;imp.max_calls=20;imp.initial_mb=100
         future=deepcopy(FX);future["fixture"]["status"]["short"]="NS"
@@ -118,5 +119,23 @@ class PlayerBlocks(unittest.TestCase):
         self.assertTrue(all(set(e)=={"fixture_id","league_id","reason"} for e in examples))
         self.assertEqual([x.args[0] for x in imp.save.call_args_list],
                          ["netrattler_api_corner_history","fplci_player_match","player_game_log"])
+
+
+    def test_transport_failure_is_not_provider_empty_squad(self):
+        imp=m.Importer.__new__(m.Importer);imp.calls=0;imp.max_calls=20;imp.initial_mb=100;imp.api_key="test"
+        future=deepcopy(FX);future["fixture"]["status"]["short"]="NS"
+        def get(url,headers,params,timeout):
+            if url.endswith("/fixtures/players"):
+                raise m.requests.exceptions.ConnectionError()
+            response=Mock(ok=True)
+            response.json.return_value={"errors":{},"response":[FX] if "team" in params else [future]}
+            return response
+        imp.rest=Mock(side_effect=lambda table,params:[] if table=="fplci_player_match" else [{"fixture_id":7}])
+        imp.capacity=Mock(return_value=100);imp.save=Mock(side_effect=AssertionError("no writes"))
+        with patch.object(m.requests,"get",side_effect=get),patch.dict("os.environ",{"APIF_CAPTURE_COMPACT_PROOF":"0"}):
+            result=imp.run()
+        self.assertEqual(result["api_calls"],7)
+        self.assertEqual(result["rejected_squad_reason_counts"],{"transport_unavailable":1})
+        self.assertEqual(result["rejected_squad_examples"][0]["reason"],"transport_unavailable")
 
 if __name__=="__main__":unittest.main()
