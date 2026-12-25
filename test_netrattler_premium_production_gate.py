@@ -183,6 +183,13 @@ class ProductionTelegramRoutes(unittest.TestCase):
         import sys
         from types import ModuleType, SimpleNamespace
         from unittest.mock import patch
+        from datetime import datetime, timezone
+        from netrattler_builder_engine import select_builder_window_cohort
+
+        class FixedClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2030, 1, 1, 15, 52, tzinfo=timezone.utc).astimezone(tz)
 
         root = WORKFLOW.parents[2]
         def parse(filename):
@@ -203,6 +210,8 @@ class ProductionTelegramRoutes(unittest.TestCase):
                                              TELEGRAM_GROUP_COMBOS=combo_chat)
             calls, receipts = [], []
             def fake_engine(**kwargs):
+                self.assertEqual(kwargs["match_date"], "2030-01-01")
+                self.assertIs(kwargs["raw_props"], ns["_builder_prop_pool"])
                 for style, category in (("LIBRARY CROSS MIX", "cross_mix"),
                                         ("LIBRARY CROSS MATCH", "cross_mix"),
                                         ("NATE ALT-LINE 5L", "builder")):
@@ -231,11 +240,14 @@ class ProductionTelegramRoutes(unittest.TestCase):
                                                                 "legs": [{} for _ in pick.legs]}),
                 "netrattler_visual_gate": module("netrattler_visual_gate",
                     validate_builder=lambda pick: (pick, []), builder_leg_filter=lambda *_: None),
-                "netrattler_builder_engine": module("netrattler_builder_engine"),
+                "netrattler_builder_engine": module("netrattler_builder_engine",
+                    select_builder_window_cohort=select_builder_window_cohort),
                 "netrattler_model_builders": module("netrattler_model_builders"),
             }
             ns.update(_builder_prop_pool=[{}] * 5, TELEGRAM_TOKEN="mock", target_date="2030-01-01",
-                      _builder_contexts=[], run_builder_engine=fake_engine)
+                      _builder_contexts=[], run_builder_engine=fake_engine, datetime=FixedClock,
+                      _win_start_utc=datetime(2030, 1, 1, 19, tzinfo=timezone.utc),
+                      _win_end_utc=datetime(2030, 1, 2, 11, tzinfo=timezone.utc))
             with patch.dict(sys.modules, mocks), patch.dict(os.environ, {"NETRATTLER_ORIGINAL_ONLY": "1"}):
                 exec(code, ns)
             self.assertEqual(text_calls, [])
