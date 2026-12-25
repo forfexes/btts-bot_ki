@@ -106,7 +106,7 @@ class ProbeTests(unittest.TestCase):
         verdict = probe.verdict("schema_valid_empty",code=200,schema=True,rows=0)
         for code, expected in ((201,0),(402,1)):
             with patch.multiple(probe, **{name: Mock(return_value=verdict) for name in names}), \
-                 patch.multiple(probe, U="https://example.invalid", K="key"), \
+                 patch.multiple(probe, U="https://example.invalid", K="key"), patch.dict("os.environ", {"NETRATTLER_SOURCE_PROBE_ARTIFACT_ONLY":"0"}), \
                  patch.object(probe.requests, "post", return_value=Mock(status_code=code)) as post, \
                  patch.object(probe.Path, "write_text") as artifact, patch("builtins.print"):
                 self.assertEqual(probe.main(), expected)
@@ -118,6 +118,30 @@ class ProbeTests(unittest.TestCase):
                 self.assertNotIn("diagnostic_write", post.call_args.kwargs["json"]["info"])
                 self.assertTrue(all(not row["imported_rows_verified"] for row in report["sources"].values()))
 
+
+    def test_artifact_only_never_posts_and_requires_saved_artifact(self):
+        names = ("apif","fd","sm","fs","allsp","sdb","tsa","odds","pin","fm","m42","fpl","forebet")
+        verdict = probe.verdict("schema_valid_empty",code=200,schema=True,rows=0)
+        for creds in ({"U":"", "K":""}, {"U":"https://example.invalid", "K":"key"}):
+            for saved in (True, False):
+                with patch.multiple(probe, **{name: Mock(return_value=verdict) for name in names}), \
+                     patch.multiple(probe, **creds), patch.dict("os.environ", {"NETRATTLER_SOURCE_PROBE_ARTIFACT_ONLY": "1"}), \
+                     patch.object(probe.requests, "post") as post, \
+                     patch.object(probe.Path, "write_text", side_effect=None if saved else OSError("disk full")) as artifact, patch("builtins.print"):
+                    self.assertEqual(probe.main(), 0 if saved else 1)
+                    post.assert_not_called()
+                    report = json.loads(artifact.call_args.args[0])
+                    self.assertEqual(report["diagnostic_write"], {"status":"not_requested", "acknowledged":False, "http_status":None})
+
+    def test_default_missing_db_config_stays_failure_even_if_report_saved(self):
+        names = ("apif","fd","sm","fs","allsp","sdb","tsa","odds","pin","fm","m42","fpl","forebet")
+        verdict = probe.verdict("schema_valid_empty", code=200, schema=True, rows=0)
+        with patch.multiple(probe, **{name:Mock(return_value=verdict) for name in names}), \
+             patch.multiple(probe, U="", K=""), patch.dict("os.environ", {"NETRATTLER_SOURCE_PROBE_ARTIFACT_ONLY":"0"}), \
+             patch.object(probe.requests, "post") as post, patch.object(probe.Path, "write_text") as artifact, patch("builtins.print"):
+            self.assertEqual(probe.main(), 1)
+            post.assert_not_called()
+            self.assertEqual(json.loads(artifact.call_args.args[0])["diagnostic_write"]["status"], "not_configured")
 
 
 class WorkflowGateTests(unittest.TestCase):
@@ -141,6 +165,9 @@ class WorkflowGateTests(unittest.TestCase):
                 self.assertNotIn("playwright install", command)
                 for script in ("netrattler_source_probe.py", "netrattler_quote_source_probe.py", "netrattler_web_odds_diag.py", "netrattler_public_source_features.py"):
                     self.assertNotIn("python " + script, command)
+        manual = next(s for s in steps if s.get("name") == "Probe public football and odds websites")
+        self.assertEqual(manual["env"]["NETRATTLER_SOURCE_PROBE_ARTIFACT_ONLY"], "1")
+        self.assertNotIn("NETRATTLER_SOURCE_PROBE_ARTIFACT_ONLY", data.get("env", {}))
         offline = next(s for s in steps if s.get("name") == "Validate live odds fallback safety")
         self.assertNotIn("if", offline)
         self.assertIn("python -m unittest -v test_netrattler_source_probe_health", offline["run"])
