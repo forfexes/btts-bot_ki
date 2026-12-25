@@ -60,6 +60,40 @@ def player_rows(payload, fx):
     return out
 
 
+PLAYER_STATS = ("shots","shots_on","fouls_committed","fouls_drawn","tackles","interceptions",
+                "yellow","red","goals","assists","saves")
+
+def verified_fixture_player_rows(payload, fx):
+    """Do not mark a partial squad response as an already imported fixture."""
+    expected={fx["teams"][side]["id"] for side in ("home","away")}
+    if len(expected)!=2 or not isinstance(payload,list) or len(payload)!=2:
+        return []
+    provider_teams=[(p.get("team") or {}).get("id") for p in payload if isinstance(p,dict)]
+    if len(provider_teams)!=2 or set(provider_teams)!=expected:
+        return []
+    rows=player_rows(payload,fx)
+    ids=[r["player_id"] for r in rows]
+    if any(type(i) is not int or i<=0 for i in ids) or len(ids)!=len(set(ids)) or any(sum(r["is_home"] == side for r in rows)<11 for side in (True, False)):
+        return []
+    return rows
+
+def observed_player_stat_coverage(rows):
+    """Count unique measured positive-participation samples, never team matches."""
+    observed,conflict={},set()
+    for r in rows:
+        if not number(r.get("minutes")) or not r.get("match_id") or not r.get("player_id"):
+            continue
+        for stat in PLAYER_STATS:
+            value=number(r.get(stat))
+            if value is None: continue
+            key=(str(r["player_id"]),str(r["match_id"]),stat)
+            if key in observed and observed[key]!=value: conflict.add(key)
+            observed[key]=value
+    counts={}
+    for player,fixture,stat in set(observed)-conflict:
+        counts[player,stat]=counts.get((player,stat),0)+1
+    return {stat:sum(n>=15 for (player,metric),n in counts.items() if metric==stat) for stat in PLAYER_STATS}
+
 def corner_row(payload, fx):
     # Shared exact, full-time measurement parser used by live history too.
     from netrattler_corner_history import api_corner_row
@@ -120,9 +154,11 @@ class Importer:
     def api(self, path, params):
         if self.calls >= self.max_calls:
             raise RuntimeError('History API budget reached')
-        self.calls += 1
         r = None
         for attempt in range(2):
+            if self.calls >= self.max_calls:
+                return []  # a retry may not exceed the same actual request cap
+            self.calls += 1
             try:
                 r = requests.get(BASE + path, headers={'x-apisports-key': self.api_key}, params=params, timeout=25)
                 break
@@ -197,23 +233,33 @@ class Importer:
         # Prioritise complete team windows in target order, not random leagues.
         saved_players = saved_corners = player_calls = corner_calls = 0
         player_budget_full = False
+        reviewed_rows, existing_coverage_unknown, rejected_payloads = [], 0, 0
         max_rows = min(40000, int(os.getenv('APIF_HISTORY_MAX_PLAYER_ROWS', '2400')))
         for fid, fx in history.items():
             if self.calls + 2 > self.max_calls:
                 break
             if fid in player_history and not player_budget_full and saved_players < max_rows:
                 existing = self.rest('fplci_player_match', {'select':'player_id', 'match_id':'eq.apif:' + str(fid), 'limit':'1'})
+                if existing:
+                    existing_coverage_unknown += 1
                 if not existing:
-                    rows = player_rows(self.api('/fixtures/players', {'fixture':fid}), fx)
+                    rows = verified_fixture_player_rows(self.api('/fixtures/players', {'fixture':fid}), fx)
+                    if not rows:
+                        rejected_payloads += 1
                     player_calls += 1
                     # Never truncate a match's roster; retry that match in a later run.
                     if rows and saved_players + len(rows) <= max_rows:
-                        saved_players += self.save('fplci_player_match', rows, 'match_id,player_id')
+                        inserted = self.save('fplci_player_match', rows, 'match_id,player_id')
+                        saved_players += inserted
+                        if inserted == len(rows):
+                            reviewed_rows.extend(rows)
                         from netrattler_game_log_sync import to_log_row
                         logs = [to_log_row(r) for r in rows]
                         self.save('player_game_log', [r for r in logs if r], 'player_key,event_id')
                     elif rows:
                         player_budget_full = True
+            if self.calls >= self.max_calls:
+                break
             existing = self.rest('netrattler_api_corner_history', {'select':'fixture_id', 'fixture_id':'eq.' + str(fid)})
             if not existing:
                 row = corner_row(self.api('/fixtures/statistics', {'fixture':fid}), fx)
@@ -224,7 +270,9 @@ class Importer:
                       available_player_fixtures=len(player_history), available_corner_fixtures=len(corner_history),
                       api_calls=self.calls, player_calls=player_calls, corner_calls=corner_calls,
                       inserted_players=saved_players, inserted_corners=saved_corners,
-                      before_mb=self.initial_mb, after_mb=self.capacity(), player_row_cap=max_rows)
+                      before_mb=self.initial_mb, after_mb=self.capacity(), player_row_cap=max_rows,
+                      existing_coverage_unknown=existing_coverage_unknown, rejected_squad_payloads=rejected_payloads,
+                      newly_inserted_sample_at_least15_by_stat=observed_player_stat_coverage(reviewed_rows))
         print(json.dumps(report))
         return report
 

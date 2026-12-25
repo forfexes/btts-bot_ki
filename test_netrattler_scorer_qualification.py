@@ -59,3 +59,78 @@ def test_invalid_top_three_do_not_crowd_out_valid_scorer():
     tips=analyze(scorers,props)
     assert [t['player'] for t in tips]==['Player Delta']
     assert tips[0]['probability'] >= 26
+
+
+def _tip_persistence_entrypoints():
+    tree = ast.parse(Path(__file__).with_name("btts_bot.py").read_text(encoding="utf-8"))
+    helpers = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in
+               {"_ntr_tip_receipt_source", "_ntr_tip_persistence_fields"}]
+    saves = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "save_to_supabase"]
+    assert len(helpers) == 2 and len(saves) == 2
+    for save in saves:
+        sent, learned = [], []
+        def post(url, **kwargs):
+            sent.append(kwargs["json"])
+            return SimpleNamespace(ok=True)
+        ns = {"SUPABASE_URL":"https://example.test", "SUPABASE_KEY":"offline",
+              "requests":SimpleNamespace(post=post),
+              "log":lambda *a: None,
+              "log_tip_for_ml":lambda *a: learned.append(a)}
+        exec(compile(ast.Module(body=helpers + [save], type_ignores=[]),
+                     "btts_bot.py", "exec"), ns)
+        yield ns, sent, learned
+
+
+def _observed_tip_for_persistence(**changes):
+    row = {"market":"scorer", "tip_id":"qa", "match":"QA Home vs QA Away",
+           "fixture_id":"801", "fixture_provider":"api-football", "home_id":"802",
+           "away_id":"803", "kickoff":"2099-11-26T19:00:00Z",
+           "quote_observed_at":"2099-11-26T18:00:00Z",
+           "quote_id":"801:31:99:QA Athlete", "quote_observed":True,
+           "odds_observed":True, "price_estimated":False,
+           "bookmaker":"QA Book", "_source":"QA Book", "odds":2.5}
+    row.update(changes)
+    return row
+
+
+def test_persistence_preserves_receipt_source_not_fixture_namespace():
+    for ns, sent, learned in _tip_persistence_entrypoints():
+        for market in ("scorer","corners"):
+            tip = _observed_tip_for_persistence(market=market)
+            original = dict(tip)
+            assert ns["save_to_supabase"](tip)
+            assert sent[-1]["source"] == "QA Book"
+            assert "match_id" not in sent[-1] and "fixture_id" not in sent[-1]
+            assert tip == original
+            assert learned[-1] == (tip,market)
+        explicit = _observed_tip_for_persistence(source="calculated_combo_leg_product",
+                                                market="combo_multi")
+        assert ns["save_to_supabase"](explicit)
+        assert sent[-1]["source"] == explicit["source"]
+
+
+def test_persistence_rejects_unproved_source_or_native_id_inference():
+    for ns, sent, _ in _tip_persistence_entrypoints():
+        for changes in ({"_source":"different book"}, {"quote_observed":False},
+                        {"price_estimated":True}, {"fixture_id":""},
+                        {"kickoff":"2099-11-26T17:00:00Z"},
+                        {"market":"btts"}, {"_source":"observed","bookmaker":"observed"},
+                        {"match_id":"model-generated", "quote_id":""}):
+            tip = _observed_tip_for_persistence(**changes)
+            assert ns["save_to_supabase"](tip)
+            assert "source" not in sent[-1] and "match_id" not in sent[-1]
+
+
+def test_regular_persistence_only_copies_explicit_source_not_raw_match_id():
+    tree = ast.parse(Path(__file__).with_name("btts_bot.py").read_text(encoding="utf-8"))
+    for send in [n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=="send_top_tips"]:
+        nodes = [n for n in ast.walk(send)
+                 if (isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=="_persist_source" for t in n.targets))
+                 or (isinstance(n,ast.If) and ast.unparse(n.test) == "_persist_source is not None")]
+        assert len(nodes) == 2
+        for ns, _, _ in _tip_persistence_entrypoints():
+            for source, expected in ((None,{}), ("real_explicit_label",{"source":"real_explicit_label"})):
+                ns.update({"r":{"_source":"pinnacle","match_id":"generated", "source":source},
+                           "tip_data":{}})
+                exec(compile(ast.Module(body=nodes,type_ignores=[]),"btts_bot.py","exec"),ns)
+                assert ns["tip_data"] == expected

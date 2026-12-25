@@ -80,7 +80,7 @@ def test_full_player_batch_budget_stops_player_calls_but_keeps_corners():
     imp.save=Mock(side_effect=lambda table,rows,conflict: len(rows))
     imp.capacity=Mock(return_value=425)
     with patch.dict('os.environ', {'APIF_HISTORY_MAX_PLAYER_ROWS':'31'}), \
-         patch('netrattler_apif_history.player_rows', return_value=[{} for _ in range(30)]):
+         patch('netrattler_apif_history.verified_fixture_player_rows', return_value=[{} for _ in range(30)]):
         result=imp.run()
     assert result['player_calls'] == 2
     assert result['corner_calls'] == 3
