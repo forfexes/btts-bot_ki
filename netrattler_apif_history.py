@@ -399,6 +399,11 @@ class EmptyHistoryCache:
         # Domain-separated MAC; no provider key or native identity is stored.
         self._key = hmac.digest(api_key.encode(), b"netrattler-empty-history-v1", "sha256")
         self._load()
+        # Keep the independently authenticated incoming snapshot for this run.
+        # New observations may evict future fixture keys from the bounded
+        # write set before the scan reaches them; never invalidate a valid
+        # restored proof just because a different fixture was observed first.
+        self._restored = dict(self.entries)
 
     def _encoded(self, entries):
         return json.dumps({"version": 1, "entries": entries}, sort_keys=True, separators=(",", ":")).encode()
@@ -447,7 +452,7 @@ class EmptyHistoryCache:
 
     def hit(self, path, fx):
         key = empty_history_key(path, fx)
-        return bool(key and self.entries.get(key, 0) > self.clock())
+        return bool(key and max(self.entries.get(key, 0), self._restored.get(key, 0)) > self.clock())
 
     def remember(self, path, fx):
         key = empty_history_key(path, fx)
