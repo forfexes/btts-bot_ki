@@ -89,12 +89,21 @@ def to_log_row(r):
     }
 
 
-def build_canonical(rows):
-    """rows: Rohzeilen aus fplci_player_match -> Liste verschmolzener Log-Zeilen."""
-    espn_by_day = defaultdict(list)
+def _espn_surname_index(rows):
+    """Preserve source row order and multiplicity; name_covers requires equal surname."""
+    index = defaultdict(list)
     for r in rows:
         if r.get("source") == "espn" and r.get("player_name"):
-            espn_by_day[r["match_date"]].append(r)
+            day = r["match_date"]
+            tokens = norm_name(r["player_name"])
+            if tokens:
+                index[(day, tokens[-1])].append((r, tokens))
+    return index
+
+
+def build_canonical(rows):
+    """rows: Rohzeilen aus fplci_player_match -> Liste verschmolzener Log-Zeilen."""
+    espn_by_surname = _espn_surname_index(rows)
     # FPL-Spieler-ID ist nur pro Saison gueltig -> Schluessel (Saison, ID); zusaetzlich Kurzname+Verein
     name_of, short_to = {}, defaultdict(set)
     for r in rows:
@@ -104,8 +113,7 @@ def build_canonical(rows):
         if not toks:
             continue
         cands = []
-        for e in espn_by_day.get(r["match_date"], []):
-            et = norm_name(e["player_name"])
+        for e, et in espn_by_surname.get((r["match_date"], toks[-1]), []):
             if name_covers(toks, et) and team_sim(r.get("team"), e.get("team")):
                 cands.append(e)
         if len(cands) == 1:
