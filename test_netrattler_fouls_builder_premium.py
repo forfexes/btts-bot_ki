@@ -157,7 +157,11 @@ class OriginalFoulsBuilderQA(unittest.TestCase):
             self.assertEqual(bound["player_id"],pid)
             self.assertEqual(bound["player_team_id"],tid)
             self.assertTrue(bound["confirmed_starter"])
+            self.assertEqual(bound["lineup_source"],"api_football")
+            self.assertEqual(bound["lineup_confirmed_at"],NOW.isoformat())
             self.assertNotIn("confirmed_starter",old)
+            self.assertNotIn("lineup_source",old)
+            self.assertNotIn("lineup_confirmed_at",old)
             for field in ("quote_id","odds","quote_observed_at"):
                 self.assertEqual(bound[field],old[field])
         old=next(r for r in rows if r["player"]==HOME[0])
@@ -165,6 +169,10 @@ class OriginalFoulsBuilderQA(unittest.TestCase):
                        {"player_team_id":"20"},{"player_side":"away"},
                        {"team":"Arsenal"},{"quote_id":"changed"},
                        {"provider_market_id":True},{"quote_observed":False},
+                       {"confirmed_starter":None},{"confirmed_starter":False},
+                       {"confirmed_starter":"unknown"},{"lineup_source":"official_club"},
+                       {"lineup_source":None},{"lineup_confirmed_at":None},
+                       {"lineup_confirmed_at":(NOW-timedelta(seconds=1)).isoformat()},
                        {"quote_observed_at":(NOW-timedelta(minutes=21)).isoformat()},
                        {"quote_observed_at":(NOW+timedelta(seconds=1)).isoformat()},
                        {"kickoff":NOW.replace(tzinfo=None).isoformat()}):
@@ -175,6 +183,47 @@ class OriginalFoulsBuilderQA(unittest.TestCase):
             timezone(timedelta(hours=1))).isoformat())
         self.assertIsNotNone(bind_api_football_scorer_starter(
             shifted,self.fixture,stored,now=NOW,max_quote_age=timedelta(minutes=20)))
+
+    def test_unicode_identity_and_builder_age_ceiling(self):
+        from unicodedata import normalize
+        provider = [
+            {"team":{"id":10}, "startXI":[{"player":{"id":100+i,"name":name}}
+                                          for i,name in enumerate(HOME)]},
+            {"team":{"id":20}, "startXI":[{"player":{"id":200+i,"name":name}}
+                                          for i,name in enumerate(AWAY)]},
+        ]
+        canonical="Joé O’Willock"
+        provider[0]["startXI"][0]["player"]["name"]=canonical
+        lineup=lineup_from_api_football(self.fixture,provider,observed_at=NOW)
+        row=dict(fixture_provider="api-football",fixture_id="80001",home_id="10",away_id="20",
+                 home=self.fixture["home"],away=self.fixture["away"],team=self.fixture["home"],
+                 player_side="home",category="score",market="Anytime Goalscorer (goals)",
+                 provider_bookmaker_id=7,provider_market_id=111,
+                 provider_market_name="Home Anytime Goal Scorer",
+                 quote_observed=True,odds_observed=True,price_estimated=False,odds=2.5,
+                 bookmaker_odds=2.5,bookmaker="Pinnacle",_source="Pinnacle",
+                 quote_observed_at=(NOW-timedelta(minutes=4)).isoformat(),kickoff=self.fixture["kickoff"])
+        def candidate(name, **extra):
+            return dict(row,player=name,quote_id="80001:7:111:"+name,**extra)
+        exact=normalize("NFD",canonical).replace(" ","  ")
+        for name in (canonical, exact):
+            original=candidate(name)
+            bound=bind_api_football_scorer_starter(original,self.fixture,lineup,
+                now=NOW,max_quote_age=timedelta(hours=12))
+            self.assertIsNotNone(bound)
+            self.assertEqual(bound["quote_id"],original["quote_id"])
+            self.assertEqual(bound["player"],original["player"])
+            self.assertTrue(confirmed_api_football_starter(bound,self.fixture,lineup,now=NOW))
+        for wrong in ("Joe O’Willock","Joé O'Willock","Joé OWillock"):
+            original=candidate(wrong)
+            self.assertIsNone(bind_api_football_scorer_starter(original,self.fixture,lineup,
+                now=NOW,max_quote_age=timedelta(hours=12)))
+            self.assertFalse(confirmed_api_football_starter(
+                dict(original,player_id="100",player_team_id="10"),
+                self.fixture,lineup,now=NOW))
+        stale=dict(candidate(canonical),quote_observed_at=(NOW-timedelta(minutes=21)).isoformat())
+        self.assertIsNone(bind_api_football_scorer_starter(stale,self.fixture,lineup,
+            now=NOW,max_quote_age=timedelta(hours=12)))
 
     def test_api_lineup_wrong_club_id_and_partial_roster_rejected(self):
         provider=[

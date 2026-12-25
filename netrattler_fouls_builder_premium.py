@@ -152,6 +152,21 @@ def lineup_from_api_football(fixture, provider_lineups, *, observed_at):
     return result
 
 
+def _starter_name(value):
+    """Exact Unicode identity; do not erase accents or punctuation."""
+    return " ".join(unicodedata.normalize("NFKC", str(value or "")).casefold().split())
+
+
+def _lineup_provenance_matches(row, lineup):
+    if "confirmed_starter" in row and row["confirmed_starter"] is not True:
+        return False
+    if "lineup_source" in row and row["lineup_source"] != lineup["source"]:
+        return False
+    if "lineup_confirmed_at" in row and _time(row["lineup_confirmed_at"]) != _time(lineup["confirmed_at"]):
+        return False
+    return True
+
+
 def confirmed_api_football_starter(row, fixture, lineup, *, now):
     """Check a native quote row against a fresh exact API-Football XI.
 
@@ -174,6 +189,8 @@ def confirmed_api_football_starter(row, fixture, lineup, *, now):
         if not isinstance(lineup, dict) or lineup.get("source") != "api_football":
             return False
         _lineup(fixture, lineup, clock)
+        if not _lineup_provenance_matches(row, lineup):
+            return False
         event, hid, aid, home, away, kickoff = _fixture(fixture, clock)
         if type(lineup.get("fixture_id")) is not int:
             return False
@@ -187,9 +204,9 @@ def confirmed_api_football_starter(row, fixture, lineup, *, now):
         side = "home" if team_id == hid else "away" if team_id == aid else None
         if side is None:
             return False
-        if ((row.get("team") and _key(row["team"]) != _key(fixture[side]))
-                or (row.get("home") and _key(row["home"]) != _key(home))
-                or (row.get("away") and _key(row["away"]) != _key(away))):
+        if ((row.get("team") and _starter_name(row["team"]) != _starter_name(fixture[side]))
+                or (row.get("home") and _starter_name(row["home"]) != _starter_name(home))
+                or (row.get("away") and _starter_name(row["away"]) != _starter_name(away))):
             return False
         rosters = {}
         observed_ids = set()
@@ -204,11 +221,12 @@ def confirmed_api_football_starter(row, fixture, lineup, *, now):
             if len(ids) != 11 or ids & observed_ids:
                 return False
             observed_ids.update(ids)
-            if {_key(x) for x in by_id.values()} != {_key(x) for x in roster["starters"]}:
+            if {_starter_name(x) for x in by_id.values()} != {_starter_name(x) for x in roster["starters"]}:
                 return False
             rosters[name] = by_id
         player = rosters[side].get(player_id)
-        return bool(player and _key(player) == _key(row.get("player") or row.get("player_name")))
+        names = [_starter_name(row[k]) for k in ("player", "player_name") if k in row]
+        return bool(player and names and all(name == _starter_name(player) for name in names))
     except (TypeError, ValueError, KeyError, OverflowError):
         return False
 
@@ -228,16 +246,17 @@ def bind_api_football_scorer_starter(row, fixture, lineup, *, now, max_quote_age
                 or row.get("category") != "score"
                 or row.get("quote_observed") is not True
                 or row.get("odds_observed") is not True
-                or row.get("price_estimated") is not False
-                or row.get("confirmed_starter") is False):
+                or row.get("price_estimated") is not False):
             return None
         if not isinstance(max_quote_age, timedelta) or max_quote_age <= timedelta(0):
             return None
         from netrattler_clean_card_renderer import PREMATCH_MAX_AGE
-        max_quote_age = min(max_quote_age, PREMATCH_MAX_AGE)
+        max_quote_age = min(max_quote_age, PREMATCH_MAX_AGE, MAX_QUOTE_AGE)
         if not isinstance(lineup, dict) or lineup.get("source") != "api_football":
             return None
         _lineup(fixture, lineup, clock)
+        if not _lineup_provenance_matches(row, lineup):
+            return None
         event, hid, aid, home, away, kickoff = _fixture(fixture, clock)
         side = row.get("player_side")
         declared_market = row.get("provider_market_name")
@@ -248,8 +267,8 @@ def bind_api_football_scorer_starter(row, fixture, lineup, *, now, max_quote_age
             return None
         team_id = hid if side == "home" else aid
         team_name = home if side == "home" else away
-        if (_key(row.get("team")) != _key(team_name)
-                or _key(row.get("home")) != _key(home) or _key(row.get("away")) != _key(away)
+        if (_starter_name(row.get("team")) != _starter_name(team_name)
+                or _starter_name(row.get("home")) != _starter_name(home) or _starter_name(row.get("away")) != _starter_name(away)
                 or row.get("fixture_id") != str(event) or row.get("home_id") != str(hid)
                 or row.get("away_id") != str(aid) or _time(row.get("kickoff")) != kickoff):
             return None
@@ -258,7 +277,7 @@ def bind_api_football_scorer_starter(row, fixture, lineup, *, now, max_quote_age
         player_name = row.get("player")
         if not isinstance(player_name, str):
             return None
-        normalized = _key(player_name)
+        normalized = _starter_name(player_name)
         parts = normalized.split()
         if len(parts) < 2 or any(sum(c.isalpha() for c in part) < 2 for part in parts):
             return None
@@ -275,7 +294,7 @@ def bind_api_football_scorer_starter(row, fixture, lineup, *, now, max_quote_age
         roster = lineup[side].get("starters_by_id")
         if not isinstance(roster, dict):
             return None
-        ids = [pid for pid,name in roster.items() if _key(name) == normalized]
+        ids = [pid for pid,name in roster.items() if _starter_name(name) == normalized]
         if len(ids) != 1:
             return None
         player_id = ids[0]
@@ -287,6 +306,8 @@ def bind_api_football_scorer_starter(row, fixture, lineup, *, now, max_quote_age
         if not confirmed_api_football_starter(candidate,fixture,lineup,now=clock):
             return None
         candidate["confirmed_starter"] = True
+        candidate["lineup_source"] = lineup["source"]
+        candidate["lineup_confirmed_at"] = _time(lineup["confirmed_at"]).isoformat()
         return candidate
     except (TypeError, ValueError, KeyError, OverflowError):
         return None
