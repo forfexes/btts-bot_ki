@@ -18,6 +18,10 @@ jobs:
       - env:
           API_FOOTBALL_KEYS: ${{ secrets.API_FOOTBALL_KEYS }}
           APIF_MAX_REQ: "1500"
+          # Explicit importer retry policy; no hidden sitecustomize retries.
+          NETRATTLER_QUOTA_RETRY: "0"
+          NETRATTLER_QUOTA_RETRIES: "0"
+          APIF_REPAIR_RECENT_SHOTS: ${{ github.event_name == 'schedule' && '1' || '0' }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
