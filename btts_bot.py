@@ -21465,12 +21465,13 @@ _NTR_MULTI_GOAL_RE = re.compile(r"(2\s*\+|3\s*\+|\b(2|3|two|three)\b|or more|\bo
 def _ntr_kambi_scorer_props(fixtures, state, cap):
     """Real observed Kambi anytime-goalscorer quotes for this league's fixtures.
 
-    Pinnacle's soccer feed has no player markets, so this is the only real-odds
-    source for scorer tips. Bounded by `cap` matches per run; never estimates.
+    Native source data is kept distinct from verified fixture/player receipts.
+    Bounded by `cap` matches per run; never estimates or attaches identity.
     """
     out = []
     try:
         from netrattler_prop_sources import fetch_kambi_player_props
+        import unicodedata as _ud
     except Exception:
         return out
     for fx in fixtures or []:
@@ -21486,15 +21487,41 @@ def _ntr_kambi_scorer_props(fixtures, state, cap):
                 rows += fetch_kambi_player_props(home, away, brand=_brand) or []
             except Exception:
                 pass
-        _seen_q = set()
-        _uniq = []
+        # Native observations are not yet verified official player/fixture
+        # receipts. Preserve their actual identity rather than collapsing two
+        # distinct outcomes on matching name/market/price.
+        _native = {}
+        _conflicts = set()
+        _anonymous = {}
         for r in rows:
+            if not isinstance(r, dict):
+                continue
             _k = (str(r.get("player")), str(r.get("source")), str(r.get("market")), r.get("odds"))
-            if _k not in _seen_q:
-                _seen_q.add(_k)
-                _uniq.append(r)
-        rows = _uniq
-        for r in rows:
+            _obs = r.get("_kambi_observation")
+            _nk = None
+            if isinstance(_obs, dict):
+                _brand = str(_obs.get("brand") or "")
+                _ids = tuple(str(_obs.get(k) or "") for k in ("event_id", "outcome_id"))
+                if (re.fullmatch(r"[a-z0-9]+", _brand)
+                        and all(re.fullmatch(r"[1-9][0-9]*", v) for v in _ids)
+                        and r.get("source") == f"kambi_{_brand}"
+                        and all(r.get(k) == _obs.get(k) for k in ("category", "market", "line", "odds"))
+                        and " ".join(_ud.normalize("NFC", str(r.get("player") or "")).casefold().split())
+                        == " ".join(_ud.normalize("NFC", str(_obs.get("player") or "")).casefold().split())):
+                    _nk = (_brand, *_ids)
+            if _nk is None:
+                _anonymous.setdefault(_k, r)
+            elif _nk in _native:
+                if _native[_nk] != r:
+                    _conflicts.add(_nk)
+            else:
+                _native[_nk] = r
+        _native_rows = [r for k, r in _native.items() if k not in _conflicts]
+        _native_legacy_keys = {(str(r.get("player")), str(r.get("source")), str(r.get("market")), r.get("odds"))
+                               for r in _native.values()}
+        rows = [(r, True) for r in _native_rows]
+        rows += [(r, False) for k, r in _anonymous.items() if k not in _native_legacy_keys]
+        for r, _has_native in rows:
             if str(r.get("category") or "") != "score":
                 continue
             mk = str(r.get("market") or "")
@@ -21514,6 +21541,9 @@ def _ntr_kambi_scorer_props(fixtures, state, cap):
                 "odds": odds, "home": home, "away": away,
                 "match": f"{home} vs {away}", "_source": str(r.get("source") or "kambi_ub"),
                 "league": str(fx.get("league") or ""),
+                # Not a receipt: native source observation is for later exact
+                # identity resolution only; never relabel as observed/verified.
+                **({"_kambi_observation": dict(r["_kambi_observation"])} if _has_native else {}),
             })
     return out
 

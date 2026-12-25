@@ -1,5 +1,8 @@
 """Offline replay of a labelled native Kambi quote, not an actual current tip."""
 import unittest
+import copy
+import sys
+import types
 import ast
 import re
 from pathlib import Path
@@ -367,6 +370,91 @@ class KambiBuilderReceipt(unittest.TestCase):
                         self.assertEqual(rows[0]["player"], "Sabah Kerjota")
                         self.assertEqual(sum(counts.get("kambi_prop_" + k, 0)
                                              for k in ("row_native_evidence","row_no_native_evidence")), 1)
+
+
+def _wrapper():
+    tree = ast.parse(Path("btts_bot.py").read_text(encoding="utf-8"))
+    names = {"_NTR_MULTI_GOAL_RE", "_SCORER_EXCLUDE_RE"}
+    nodes = [node for node in tree.body
+             if (isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in names for t in node.targets))
+             or (isinstance(node, ast.FunctionDef) and node.name == "_ntr_kambi_scorer_props")]
+    env = {"re": re, "env": lambda k, d: "ub"}
+    exec(compile(ast.Module(body=nodes, type_ignores=[]), "btts_bot.py", "exec"), env)
+    return env["_ntr_kambi_scorer_props"]
+
+def _row(event="101", outcome="202", **fields):
+    row = dict(player="Alex Example", source="kambi_ub", category="score",
+               market="Anytime goalscorer", odds=3.2, line=0.5, match="Home vs Away")
+    row.update(fields)
+    row["_kambi_observation"] = dict(
+        brand="ub", event_id=event, outcome_id=outcome, offer_id="303",
+        participant_id="404", observed_at="2026-12-25T09:00:00+00:00",
+        kickoff="2026-12-25T12:00:00+00:00", home="Home", away="Away",
+        **{k: row[k] for k in ("player", "category", "market", "line", "odds")},
+    )
+    return row
+
+class NativeKambiScorerWrapper(unittest.TestCase):
+    def run_wrapper(self, rows):
+        fake = types.ModuleType("netrattler_prop_sources")
+        calls = []
+        def fetch(h, a, brand):
+            calls.append((h, a, brand))
+            return rows
+        fake.fetch_kambi_player_props = fetch
+        state = {}
+        with patch.dict(sys.modules, {"netrattler_prop_sources": fake}):
+            out = _wrapper()([{"home":"Home", "away":"Away", "league":"League"},
+                              {"home":"Other", "away":"Different"}], state, 1)
+        self.assertEqual(calls, [("Home", "Away", "ub")])
+        self.assertEqual(state["matches"], 1)
+        for rec in out:
+            self.assertFalse(set(rec) & {"quote_id", "fixture_id", "player_id", "quote_observed", "odds_observed", "price_estimated"})
+        return out
+
+    def test_distinct_native_outcomes_survive_raw_prices_and_identity(self):
+        a,b,c = _row(),_row(outcome="203"),_row(event="102")
+        anon = {k:v for k,v in a.items() if k != "_kambi_observation"}
+        out = self.run_wrapper([anon,a,b,c,copy.deepcopy(a)])
+        self.assertEqual(len(out),3)
+        self.assertEqual([x["_kambi_observation"] for x in out],[x["_kambi_observation"] for x in (a,b,c)])
+        self.assertEqual(a["_kambi_observation"]["market"],"Anytime goalscorer")
+        self.assertIsNot(out[0]["_kambi_observation"],a["_kambi_observation"])
+
+    def test_conflict_on_same_native_outcome_never_chooses_one(self):
+        a,b = _row(),_row(odds=4.0)
+        self.assertEqual(self.run_wrapper([a,b]), [])
+
+    def test_anonymous_and_malformed_native_remain_unverified(self):
+        a = _row(); del a["_kambi_observation"]
+        b = _row(outcome="bad",player="Other Person")
+        c = _row(player="Third Person"); c["_kambi_observation"]["market"]="First goalscorer"
+        out = self.run_wrapper([a,b,c])
+        self.assertEqual(len(out),3)
+        self.assertTrue(all("_kambi_observation" not in x for x in out))
+
+    def test_actual_fallback_and_rich_source_parser_native_receipt_is_kept(self):
+        for parser in (sources.fetch_kambi_player_props, fetch_kambi_player_props_rich):
+            with self.subTest(parser=parser.__name__):
+                native = []
+                def capture(home, away, brand):
+                    rows = parser(home, away, brand=brand)
+                    native.extend(rows)
+                    return rows
+                with patch.object(sources, "_KAMBI_HOSTS", ["https://example.test"]), \
+                     patch.object(sources, "_KAMBI_LIST_CACHE", {}), \
+                     patch.object(sources, "_get_json", return_value={"events": [{"event": EVENT}]}), \
+                     patch.object(sources, "_kambi_prop_offer", return_value=({"events": [EVENT], "betOffers": [OFFER]}, SEEN)), \
+                     patch.object(sources, "fetch_kambi_player_props", side_effect=capture):
+                    result = _wrapper()([{"home":"Pafos FC", "away":"Hearts", "league":"League"}], {}, 1)
+                self.assertEqual(len(native), 1)
+                self.assertEqual(len(result), 1)
+                self.assertTrue(native[0]["_kambi_observation"])
+                self.assertEqual(result[0]["_kambi_observation"], native[0]["_kambi_observation"])
+                self.assertFalse(set(result[0]) & {"quote_id","fixture_id","player_id","quote_observed","odds_observed"})
+
+    def test_old_exclusions_remain(self):
+        self.assertEqual(self.run_wrapper([_row(market="First goalscorer"),_row(outcome="204",market="2+ goalscorer"),_row(outcome="205",market="Player shots", category="shots")]),[])
 
 
 if __name__ == "__main__":

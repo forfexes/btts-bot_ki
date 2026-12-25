@@ -282,3 +282,70 @@ def test_stats_bright_send_and_edit_reject_wrong_or_blank_card():
         assert cards.update_cards_with_results("QA",[result])==1
         assert edit.call_args.args[1:3]==("QA",123)
         write.assert_called_once()
+
+
+def _dedup_source_row(**updates):
+    row = dict(player="QA Athlete", team="QA Home", match="QA Home vs QA Away",
+               market="Shots 2+", category="shots", line=2, odds=1.8,
+               source="Pinnacle", probability=0.8, fixture_provider="apifootball",
+               fixture_id="801", home_id="802", away_id="803", player_id="901",
+               player_team_id="802", quote_id="q1",
+               quote_observed_at="2099-11-26T18:00:00Z",
+               commence_time="2099-11-26T19:00:00Z", odds_observed=True)
+    row.update(updates)
+    return row
+
+
+def test_builder_dedup_same_proved_athlete_distinct_fixtures_survive():
+    from netrattler_builder_engine import deduplicate_props
+    a = _dedup_source_row()
+    b = _dedup_source_row(fixture_id="804", home_id="805", away_id="806",
+                          player_team_id="805", match="QA New vs QA Opponent",
+                          team="QA New", quote_id="q2", odds=2.1)
+    legs = deduplicate_props([a,b])
+    assert {(x.fixture_id,x.player_id,x.quote_id,x.odds) for x in legs} == {
+        ("801","901","q1",1.8),("804","901","q2",2.1)}
+    assert legs == deduplicate_props([b,a])
+    # Alias/UTC-offset spellings of one exact fixture still collapse.
+    alias = dict(a, match="QA Home FC vs QA Away", quote_id="q3", odds=2.4,
+                 commence_time="2099-11-26T20:00:00+01:00")
+    selected, = deduplicate_props([a,alias])
+    assert selected.quote_id in {"q1","q3"}
+
+
+def test_builder_dedup_homonyms_or_unknown_namespace_fail_closed():
+    from netrattler_builder_engine import deduplicate_props
+    a = _dedup_source_row()
+    homonym = _dedup_source_row(fixture_id="804", home_id="805", away_id="806",
+                              player_id="999", player_team_id="805",
+                              team="QA Other", match="QA Other vs QA Opponent",
+                              quote_id="q2", category="sot", market="Shots on target 2+")
+    assert not deduplicate_props([a,homonym])
+    same_unknown = dict(homonym, player_id="901", category="shots", market="Shots 2+")
+    assert not deduplicate_props([dict(a, fixture_provider=""),
+                                  dict(same_unknown, fixture_provider="")])
+    assert not deduplicate_props([a,dict(same_unknown, fixture_provider="other")])
+    # Existing legacy rows still collapse; no proof created.
+    unverified = {k:v for k,v in a.items() if k not in {
+        "fixture_id","fixture_provider","home_id","away_id","player_id",
+        "player_team_id","quote_id","odds_observed","quote_observed_at"}}
+    selected, = deduplicate_props([unverified,dict(unverified, odds=2.1)])
+    assert not selected.quote_id and selected.odds_observed is None
+
+
+def test_builder_dedup_conflicting_fixture_or_card_terms_declined():
+    from netrattler_builder_engine import deduplicate_props
+    a = _dedup_source_row()
+    assert not deduplicate_props([a,dict(a, home_id="999")])
+    assert not deduplicate_props([a,dict(a, fixture_id="999")])
+    booked = dict(a, category="yellow_cards", line=0.5, market="Player to be booked",
+                  provider_contract="regular_binary_yes")
+    yellow = dict(booked, quote_id="q2", odds=2.2, market="Yellow cards")
+    assert not deduplicate_props([booked,yellow])
+    assert not deduplicate_props([booked,dict(booked, provider_contract="regular_count_over")])
+    assert not deduplicate_props([booked,dict(booked, provider_contract="")])
+    identical = dict(booked, quote_id="q3", source="kambi_ub", odds=2.2)
+    picked, = deduplicate_props([booked,identical])
+    assert picked in deduplicate_props([identical,booked])
+    assert (picked.quote_id,picked.source,picked.odds) in {
+        ("q1","Pinnacle",1.8),("q3","kambi_ub",2.2)}
