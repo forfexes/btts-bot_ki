@@ -124,12 +124,14 @@ def attach_kambi_receipts(rows, *, get, same_club, now=None, max_calls=13, max_s
     calls = 0
     resolved = 0
     memo = {}
+    lookup_failure = {}
 
     def fetch(path, param, value):
         nonlocal calls
         key = (path, param, value)
         if key not in memo:
             if calls >= max_calls or time.monotonic() >= deadline:
+                lookup_failure[key] = "budget_or_deadline"
                 return None
             calls += 1
             memo[key] = None
@@ -137,15 +139,24 @@ def attach_kambi_receipts(rows, *, get, same_club, now=None, max_calls=13, max_s
                 reply = get(path, {param: value})
                 if isinstance(reply, list):
                     memo[key] = _records(reply)
+                    if not memo[key]:
+                        lookup_failure[key] = "empty_or_invalid_rows"
+                else:
+                    lookup_failure[key] = "invalid_response"
             except Exception:
-                pass
+                lookup_failure[key] = "transport_or_provider_failure"
         return memo[key]
 
     def norm_squad(tid):
         blocks = fetch("/players/squads", "team", tid)
-        if blocks is None or len(blocks) != 1 or _id((blocks[0].get("team") or {}).get("id")) != tid:
-            return None
-        return _records(blocks[0].get("players"))
+        if blocks is None:
+            return None, lookup_failure.get(("/players/squads", "team", tid), "unavailable")
+        if len(blocks) != 1:
+            return None, "empty_or_ambiguous_block"
+        if _id((blocks[0].get("team") or {}).get("id")) != tid:
+            return None, "team_id_mismatch"
+        players = _records(blocks[0].get("players"))
+        return players, None if players else "empty_or_invalid_players"
 
     identities = {}
     alternative_ids = {}
@@ -154,6 +165,8 @@ def attach_kambi_receipts(rows, *, get, same_club, now=None, max_calls=13, max_s
     incomplete_native_keys = set()
     outcome_identities = {}
     conflict_shape = Counter()
+    conflict_rejected = Counter()
+    lookup_rejected = Counter()
     rejected = Counter()
     for rec in (row.get("_kambi_observation") for row in rows):
         if isinstance(rec, dict):
@@ -186,12 +199,14 @@ def attach_kambi_receipts(rows, *, get, same_club, now=None, max_calls=13, max_s
         if not all(_id(rec.get(k)) for k in ("event_id", "offer_id", "outcome_id", "participant_id")):
             rejected["conflicting_native_identity"] += 1
             conflict_shape["invalid_native_id"] += 1
+            conflict_rejected["invalid_native_id"] += 1
             continue
         key = tuple(str(rec.get(k) or "") for k in ("brand", "event_id", "participant_id"))
         outcome_key = (*key[:2], _id(rec.get("outcome_id")))
         if len(outcome_identities[outcome_key]) != 1:
             rejected["conflicting_native_identity"] += 1
             conflict_shape["outcome_identity_changed"] += 1
+            conflict_rejected["outcome_identity_changed"] += 1
             continue
         shared_native = len(identities[key]) != 1
         if shared_native:
@@ -209,11 +224,22 @@ def attach_kambi_receipts(rows, *, get, same_club, now=None, max_calls=13, max_s
             # the official two-squad exact match below remains mandatory.
             offers = alternative_offers.get((*alt_key, name, str(rec.get("observed_at") or "")), {})
             terms = set().union(*offers.values())
-            if (key in incomplete_native_keys
-                    or alternative_ids.get(alt_key) != {name}
-                    or alternative_names.get((*key[:2], name)) != {alternate}
-                    or len(offers) < 2 or len(terms) < 2):
+            # Exclusive first failing predicate; unlike shape counts this
+            # denominator is exactly the native-identity rejected rows.
+            reason = None
+            if key in incomplete_native_keys:
+                reason = "incomplete_or_same_native_participant"
+            elif alternative_ids.get(alt_key) != {name}:
+                reason = "alternate_id_not_unique_name"
+            elif alternative_names.get((*key[:2], name)) != {alternate}:
+                reason = "name_not_unique_alternate_id"
+            elif len(offers) < 2:
+                reason = "distinct_offers_below_two"
+            elif len(terms) < 2:
+                reason = "distinct_terms_below_two"
+            if reason is not None:
                 rejected["conflicting_native_identity"] += 1
+                conflict_rejected[reason] += 1
                 continue
         start, seen, changed = (_stamp(rec.get(k)) for k in ("kickoff", "observed_at", "changed_at"))
         if not (start and seen and changed and clock and changed <= seen <= clock < start):
@@ -234,6 +260,7 @@ def attach_kambi_receipts(rows, *, get, same_club, now=None, max_calls=13, max_s
         payload = fetch("/fixtures", "date", start.date().isoformat())
         if not payload:
             rejected["official_fixtures_unavailable"] += 1
+            lookup_rejected["fixture_" + lookup_failure.get(("/fixtures", "date", start.date().isoformat()), "unavailable")] += 1
             continue
         fixtures = []
         for f in payload:
@@ -244,23 +271,31 @@ def attach_kambi_receipts(rows, *, get, same_club, now=None, max_calls=13, max_s
                 fixtures.append((_id(fx.get("id")), _id(home.get("id")), _id(away.get("id"))))
         if len(fixtures) != 1:
             rejected["official_fixture_not_unique"] += 1
+            lookup_rejected["fixture_ambiguous" if fixtures else "fixture_no_match"] += 1
             continue
         fixture_id, home_id, away_id = fixtures[0]
         if not all(fixtures[0]) or home_id == away_id:
+            rejected["official_fixture_native_id_invalid"] += 1
             continue
-        hs, as_ = norm_squad(home_id), norm_squad(away_id)
+        (hs, home_reason), (as_, away_reason) = norm_squad(home_id), norm_squad(away_id)
         if not hs or not as_:
+            rejected["official_squad_unavailable"] += 1
+            # One exclusive reason for each rejected row (home first), no IDs.
+            lookup_rejected["squad_" + (home_reason or away_reason or "unavailable")] += 1
             continue
         exact = [(_id(p.get("id")), club_id, label)
                  for players, club_id, label in ((hs, home_id, h), (as_, away_id, a))
                  for p in players if _name(p.get("name")) == _name(rec.get("player"))]
         if len(exact) != 1 or not exact[0][0]:
+            rejected["official_player_not_found" if not exact else "official_player_ambiguous" if len(exact) != 1 else "official_player_id_invalid"] += 1
             continue
         player_id, team_id, team = exact[0]
         if row.get("team") and not same_club(row["team"], team):
+            rejected["official_player_team_mismatch"] += 1
             continue
         written_at = _stamp(now or datetime.now(timezone.utc))
         if not seen <= written_at < start or written_at - seen > _MAX_AGE:
+            rejected["observation_expired_before_receipt"] += 1
             continue
         quote_id = ":".join(("kambi", rec["brand"], rec["event_id"], rec["offer_id"], rec["outcome_id"], rec["participant_id"]))
         row.update(fixture_id=fixture_id, fixture_provider="apifootball", home_id=home_id, away_id=away_id,
@@ -274,4 +309,8 @@ def attach_kambi_receipts(rows, *, get, same_club, now=None, max_calls=13, max_s
     if conflict_shape:
         # Aggregate counts only. Never include native IDs, players, prices or payloads in logs.
         stats["native_conflict_shape"] = dict(sorted(conflict_shape.items()))
+    if conflict_rejected:
+        stats["native_conflict_rejected"] = dict(sorted(conflict_rejected.items()))
+    if lookup_rejected:
+        stats["official_lookup_rejected"] = dict(sorted(lookup_rejected.items()))
     return stats

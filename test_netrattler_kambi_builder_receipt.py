@@ -157,8 +157,40 @@ class KambiBuilderReceipt(unittest.TestCase):
                                 "native_conflict_shape": {
                                     "outcome_participant_distinguishes_name": 1,
                                     "outcome_participant_also_shared": 2,
-                                    "outcome_participant_absent": 1}})
+                                    "outcome_participant_absent": 1},
+                                "native_conflict_rejected": {"incomplete_or_same_native_participant": 4}})
         self.assertTrue(all("quote_id" not in r for r in rows))
+
+    def test_exclusive_native_split_reasons_and_late_rejection_accounting(self):
+        def row(name,outcome_id,alternate):
+            return dict(ROW,player=name,**receipt(player=name,outcome={**OUTCOME,"id":outcome_id,
+                              "participant":name,"participantId":alternate}))
+        # Unique alternative names but each only one offer.
+        rows=[row("Sabah Kerjota",103,201),row("Boris Petrov",105,202)]
+        stats=attach_kambi_receipts(rows,get=api(),same_club=same,now=NOW)
+        self.assertEqual(stats["native_conflict_rejected"],{"distinct_offers_below_two":2})
+        self.assertEqual(sum(stats["native_conflict_rejected"].values()),stats["rejected"]["conflicting_native_identity"])
+        self.assertEqual(stats["requests"],0)
+        self.assertTrue(all("quote_id" not in r for r in rows))
+        for getter,change,reason in (
+            (api(home=[PLAYER]),None,"official_player_ambiguous"),
+            (api(away=[OTHER]),None,"official_player_not_found"),
+            (api(away=[dict(PLAYER,id=0)]),None,"official_player_id_invalid"),
+            (api(),{"team":"Pafos FC"},"official_player_team_mismatch"),
+            (api(home=[]),None,"official_squad_unavailable"),
+            (api(fixtures=[dict(FIXTURE,fixture=dict(FIXTURE["fixture"],id=0))]),None,"official_fixture_native_id_invalid"),
+        ):
+            with self.subTest(reason=reason):
+                stats=self.assert_blocked(getter=getter,change=change)
+                self.assertEqual(stats["rejected"],{reason:1})
+        stats=self.assert_blocked(max_calls=2)
+        self.assertEqual(stats["official_lookup_rejected"],{"squad_budget_or_deadline":1})
+        self.assertEqual(stats["rejected"],{"official_squad_unavailable":1})
+        self.assertEqual(stats["requests"],2)
+        self.assertEqual(self.assert_blocked(getter=api(fixtures=[]))["official_lookup_rejected"],
+                         {"fixture_empty_or_invalid_rows":1})
+        self.assertEqual(self.assert_blocked(getter=api(fixtures=[FIXTURE,FIXTURE]))["official_lookup_rejected"],
+                         {"fixture_ambiguous":1})
 
     def test_shared_event_participant_replays_real_collector_with_exact_official_identity(self):
         names = (("Sabah Kerjota", 201), ("Boris Petrov", 202))
