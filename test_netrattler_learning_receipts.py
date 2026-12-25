@@ -21,16 +21,18 @@ def fixture(fid=42,home_id=1,away_id=2,status="FT"):
 
 def tip(fid="42"):
     return {"id":"test-pick","match":"Alpha vs Beta","date":DAY,"match_date":DAY,
-            "market":"btts","category":"btts","tip":"BTTS YES","odds":2.0,"probability":.65,
+            "market":"btts","category":"btts","tip":"BTTS YES","selection":"YES","odds":2.0,"probability":.65,
             "source":"synthetic","fixture_provider":"api-football","fixture_id":fid,
             "home_id":"1","away_id":"2","kickoff":KICKOFF,
-            "quote_id":"quote-proof","quote_observed_at":QUOTE,"created_at":ISSUED}
+            "quote_id":"quote-proof","quote_observed_at":QUOTE,"created_at":ISSUED,"issued_at":ISSUED,
+            "bookmaker":"pinnacle","quote_observed":True,"price_estimated":False}
 
 def result(fid=42):
     proof=receipt.native_apif_receipt(fixture(fid,3,4) if fid==43 else fixture(fid))
     return {"home":"Gamma" if fid==43 else "Alpha","away":"Delta" if fid==43 else "Beta","home_score":2,"away_score":1,
             "home_score_ht":1,"away_score_ht":0,"result_source":"apifootball_settlement",
-            "raw":{"source":"apifootball_settlement","event_id":str(fid),"_native_learning_result":proof}}
+            "raw":{"source":"apifootball_settlement","event_id":str(fid),"_native_learning_result":proof,
+                   "home_score":2,"away_score":1,"home_score_ht":1,"away_score_ht":0}}
 
 class T(unittest.TestCase):
     def test_actual_collector_preserves_native_ids_no_extra_requests(self):
@@ -69,7 +71,7 @@ class T(unittest.TestCase):
         old=copy.deepcopy(row);old["raw"].pop("learning_result_legs")
         self.assertEqual(settle.changed_settlements([row],[old]),[])
         ev=learning.build_learning_events([learned],[])[0]
-        self.assertEqual(auto._canonical_event(ev)["promotion_receipt"]["fixtures"],["api-football:42","api-football:43"])
+        self.assertIsNone(auto._canonical_event(ev)["promotion_receipt"])  # formula/combined not observed
 
     def test_player_market_and_missing_or_wrong_original_identity_never_get_receipt(self):
         for variant in ("missing","wrong_id","wrong_team","wrong_time","late_quote","generic","player"):
@@ -86,6 +88,37 @@ class T(unittest.TestCase):
                 self.assertEqual(row["status"],"win")
                 self.assertNotIn("learning_result_leg",row["raw"])
                 self.assertEqual(learning.settlement_as_tip(row)["legs_payload"],[])
+
+    def test_exact_score_contract_regraded_not_fuzzy(self):
+        r=result()
+        for category,selection,status in (("result","1","win"),("result","X","loss"),("double_chance","1X","win"),("btts","YES","win")):
+            with self.subTest(category=category,selection=selection):
+                a={**tip(),"category":category,"selection":selection}
+                proof=receipt.learning_leg_from_result(a,r,status,"score")
+                self.assertTrue(receipt.valid_learning_leg(proof))
+                proof["status"]="loss" if status=="win" else "win"
+                self.assertFalse(receipt.valid_learning_leg(proof))
+        for category,selection in (("result","home win"),("double_chance","home draw"),("","YES"),("unknown","YES")):
+            a={**tip(),"category":category,"selection":selection}
+            self.assertIsNone(receipt.learning_leg_from_result(a,r,"win","score"))
+
+    def test_only_explicit_match_totals_never_fuzzy_team_total(self):
+        r=result();r["raw"].update(home_corners=3,away_corners=5)
+        a={**tip(),"category":"match_corners","side":"over","line":7.5,"selection":"Over 7.5"}
+        proof=receipt.learning_leg_from_result(a,r,"win","team_stat")
+        self.assertTrue(receipt.valid_learning_leg(proof))
+        for category in ("corners","team_corners","team_cards","team_shots",""):
+            b={**a,"category":category,"team":"Unknown Club"}
+            self.assertIsNone(receipt.learning_leg_from_result(b,r,"win","team_stat"))
+        for variant in ({**a,"line":8.0,"selection":"Over 8"}, {**a,"selection":"Over 9.5"}, {**a,"side":"under"}):
+            self.assertIsNone(receipt.learning_leg_from_result(variant,r,"win","team_stat"))
+        r["raw"].pop("away_corners")
+        self.assertIsNone(receipt.learning_leg_from_result(a,r,"win","team_stat"))
+
+    def test_estimated_or_conflicting_quote_never_qualifies(self):
+        for change in ({"quote_observed":False},{"price_estimated":True},{"bookmaker":"model"},{"formula_only":True},
+                       {"bookmaker_odds":3.0},{"odds_observed":False}):
+            self.assertIsNone(receipt.learning_leg_from_result({**tip(),**change},result(),"win","score"))
 
     def test_nonregulation_native_status_not_proof(self):
         for status in ("AET","PEN","NS"):
