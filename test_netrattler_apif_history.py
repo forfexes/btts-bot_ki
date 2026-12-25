@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date,datetime,timezone
 import os
 from unittest.mock import Mock, patch
 import pytest
@@ -69,7 +69,7 @@ def test_full_player_batch_budget_stops_player_calls_but_keeps_corners():
     history=[]
     for fid in range(1,4):
         fx=deepcopy(FX); fx['fixture']['id']=fid; history.append(fx)
-    upcoming=deepcopy(FX); upcoming['fixture']['status']['short']='NS'; upcoming['league']['season']=2026
+    upcoming=deepcopy(FX); upcoming['fixture']['status']['short']='NS'; upcoming['fixture']['date']=datetime.now(timezone.utc).isoformat(); upcoming['league']['season']=2026
     def api(path, params):
         imp.calls += 1
         if path == '/fixtures':
