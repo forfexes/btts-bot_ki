@@ -9,6 +9,7 @@ name: NETRATTLER Corner History Offline QA
       - btts_bot.py
       - test_netrattler_corner_measured_entrypoints.py
       - test_netrattler_corner_history_pagination.py
+      - test_netrattler_fixture_league_identity.py
       - .github/workflows/netrattler_corner_history_offline_qa.yml
 permissions:
   contents: read
@@ -24,3 +25,4 @@ jobs:
       - run: pip install pytest requests
       - run: python -m py_compile netrattler_api_corner_store.py netrattler_corner_history.py netrattler_apif_history.py btts_bot.py
       - run: python -m pytest -q --confcutdir=/tmp test_netrattler_corner_history_pagination.py test_netrattler_corner_measured_entrypoints.py
+      - run: python -m pytest -q --confcutdir=/tmp test_netrattler_fixture_league_identity.py
