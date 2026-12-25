@@ -224,6 +224,73 @@ def attach_kambi_receipts(rows, *, get, same_club, get_envelope=None, now=None, 
                 return None, "profile_existing_name_conflict"
         return _name(candidate["firstname"] + " " + candidate["lastname"]), None
 
+    def alternate_names(tid, season, wanted, known_people, squad_by_id):
+        """All pages, exact native identity; no target-league proof from this query."""
+        nonlocal calls
+        names, seen_ids = {}, set()
+        page, total = 1, None
+        while total is None or page <= total:
+            remaining = deadline - time.monotonic()
+            if calls >= max_calls or remaining <= 0:
+                return None, "budget_or_deadline"
+            calls += 1
+            params = {"team": tid, "season": season, "page": page}
+            try:
+                reply = get_envelope("/players", params, timeout=min(4, remaining))
+            except Exception:
+                reply = None
+            if not isinstance(reply, dict):
+                return None, "team_season_provider_unavailable"
+            echo, paging, payload = reply.get("parameters"), reply.get("paging"), reply.get("response")
+            if (reply.get("get") != "players" or "errors" not in reply or reply["errors"] not in ([], {})
+                    or not isinstance(echo, dict) or set(echo) != set(params)
+                    or not all(_id(echo.get(k)) == str(v) for k, v in params.items())
+                    or not isinstance(paging, dict) or type(paging.get("current")) is not int
+                    or type(paging.get("total")) is not int or paging["current"] != page or paging["total"] < page
+                    or not isinstance(payload, list) or not payload or len(payload) > 20
+                    or type(reply.get("results")) is not int or reply["results"] != len(payload)):
+                return None, "invalid_team_season_envelope"
+            if total is None:
+                total = paging["total"]
+                if total - page > max_calls - calls:
+                    return None, "budget_or_deadline"
+            if paging["total"] != total or (page < total and len(payload) != 20):
+                return None, "incomplete_team_season_pages"
+            for item in payload:
+                if not isinstance(item, dict) or not isinstance(item.get("player"), dict):
+                    return None, "invalid_team_season_row"
+                person = item["player"]
+                pid = _id(person.get("id"))
+                if not pid or pid in seen_ids:
+                    return None, "duplicate_or_invalid_team_season_id"
+                seen_ids.add(pid)
+                if pid not in wanted:
+                    continue
+                stats = item.get("statistics")
+                if not isinstance(stats, list) or not any(
+                    isinstance(st, dict) and isinstance(st.get("team"), dict)
+                    and isinstance(st.get("league"), dict)
+                    and _id(st["team"].get("id")) == tid
+                    and _id(st["league"].get("season")) == season
+                    and _id(st["league"].get("id")) for st in stats
+                ):
+                    return None, "team_season_stats_unproven"
+                for field in ("firstname", "lastname"):
+                    value = person.get(field)
+                    if value is None:
+                        continue
+                    if not isinstance(value, str) or sum(c.isalpha() for c in value) < 2:
+                        return None, "invalid_team_season_name"
+                    prior_profile, _ = profile_name_memo.get(pid, (None, None))
+                    for known in (known_people.get(pid, {}), squad_by_id[pid], prior_profile or {}):
+                        prior = known.get(field)
+                        if prior is not None and (not isinstance(prior, str) or _name(prior) != _name(value)):
+                            return None, "team_season_name_conflict"
+                names[pid] = {field: person[field] for field in ("firstname", "lastname")
+                              if person.get(field) is not None}
+            page += 1
+        return names, None
+
     def full_names(tid, lid, season, squad):
         nonlocal calls
         # The current native squad is the authoritative membership list.
@@ -240,7 +307,7 @@ def attach_kambi_receipts(rows, *, get, same_club, get_envelope=None, now=None, 
             alias_memo[key] = (value, reason)
             return alias_memo[key]
 
-        matched, seen_ids, missing_names = {}, set(), {}
+        matched, seen_ids, missing_names, known_people = {}, set(), {}, {}
         page, total = 1, None
         while total is None or page <= total:
             remaining = deadline - time.monotonic()
@@ -287,6 +354,7 @@ def attach_kambi_receipts(rows, *, get, same_club, get_envelope=None, now=None, 
                     and _id(st["league"].get("season")) == season for st in stats
                 ):
                     return done(None, "profile_team_league_season_unproven")
+                known_people[pid] = person
                 # Keep the existing full-name gate exactly. Record only the
                 # first failing FIELD/category on this actual profile lookup,
                 # not each quote row that later reuses the memoized failure.
@@ -329,7 +397,32 @@ def attach_kambi_receipts(rows, *, get, same_club, get_envelope=None, now=None, 
             missing_names[pid] = squad_by_id[pid]
         uncached = set(missing_names) - profile_name_memo.keys()
         if len(uncached) > max_calls - calls:
-            return done(None, "budget_or_deadline")
+            # One bounded alternate query may cover several missing names:
+            # team+season statistics across competitions, not a new source.
+            # Keep the original league proof immutable. This response only
+            # contributes exact-name ambiguity vetoes by current squad ID.
+            if calls >= max_calls or time.monotonic() >= deadline:
+                return done(None, "budget_or_deadline")
+            alternate, reason = alternate_names(tid, season, wanted, known_people, squad_by_id)
+            if alternate is None:
+                profile_enrichment[reason] += 1
+                return done(None, reason)
+            for pid in list(missing_names):
+                if pid not in alternate:
+                    continue
+                proven_names = alternate[pid]
+                if not all(field in proven_names for field in ("firstname", "lastname")):
+                    # If a later singleton completes this name, it must also
+                    # agree with the known fields in the alternate response.
+                    missing_names[pid] = {**missing_names[pid], **proven_names}
+                    continue
+                matched[pid] = _name(proven_names["firstname"] + " " + proven_names["lastname"])
+                del missing_names[pid]
+                profile_enrichment["team_season_name_resolved"] += 1
+                if pid in absent:
+                    profile_enrichment["ambiguity_only_name_resolved"] += 1
+            if len(set(missing_names) - profile_name_memo.keys()) > max_calls - calls:
+                return done(None, "budget_or_deadline")
         for pid, person in missing_names.items():
             full, reason = exact_profile(pid, person)
             if full is None:

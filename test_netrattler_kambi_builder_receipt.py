@@ -845,6 +845,105 @@ class ExactOfficialAlias(unittest.TestCase):
                     else:
                         self.assertEqual(len(calls),2 if mode=="target_missing" else 1)
 
+    def test_budgeted_team_season_names_only_after_original_roster_shortfall(self):
+        for mode in ("resolve", "collision", "target_missing", "conflict", "bad_echo",
+                     "wrong_team", "wrong_season", "duplicate", "empty", "partial",
+                     "error", "exception", "budget", "no_coverage", "null_remaining", "partial_conflict"):
+            with self.subTest(mode=mode):
+                self.base_calls.clear()
+                self.home=[{"id":902+i,"name":f"B. Player{i}"} for i in range(29)]
+                self.away=[{"id":901,"name":"S. Kerjota"}]
+                original=[self.profile(902+i,"Boris",f"Player{i}",802) for i in range(21)]
+                original[0]["player"]["firstname"]=None
+                original[1]["player"]["firstname"]=None
+                alternate=[self.profile(902+i,"Boris",f"Player{i}",802) for i in range(29)]
+                for entry in alternate:
+                    entry["statistics"][0]["league"]["id"]=40
+                if mode=="collision":
+                    alternate[-1]["player"].update(firstname="Sabah",lastname="Kerjota")
+                if mode=="target_missing":
+                    alternate[-1]["player"].update(firstname="Sabah",lastname="Kerjota")
+                    self.away=[{"id":901,"name":"A. Other"}]
+                if mode=="conflict":
+                    alternate[0]["player"]["lastname"]="Changed"
+                if mode=="wrong_team":
+                    alternate[-1]["statistics"][0]["team"]["id"]=803
+                if mode=="wrong_season":
+                    alternate[-1]["statistics"][0]["league"]["season"]=2025
+                if mode=="duplicate":
+                    alternate[-1]=deepcopy(alternate[0])
+                if mode=="no_coverage":
+                    alternate=alternate[:21]
+                if mode in ("null_remaining","partial_conflict"):
+                    alternate[-1]["player"]["firstname"]=None
+                    if mode=="partial_conflict":
+                        alternate[-1]["player"]["lastname"]="Changed"
+                seen=[]
+                def get(path,params,timeout):
+                    seen.append((path,dict(params)))
+                    self.assertLessEqual(timeout,4)
+                    if path=="/players/profiles":
+                        pid=int(params["player"])
+                        return self.envelope(path,params,[{"player":{"id":pid,"firstname":"Boris","lastname":f"Player{pid-902}"}}])
+                    page=params["page"]
+                    if params["team"]=="803":
+                        self.assertIn("league",params)
+                        person=self.profile(901,"Alan","Other",803) if mode=="target_missing" else self.profile(901,"Sabah","Kerjota",803)
+                        return self.envelope(path,params,[person],page=page)
+                    is_alt="league" not in params
+                    data=alternate if is_alt else original
+                    total=(len(data)+19)//20
+                    body=self.envelope(path,params,data[(page-1)*20:page*20],page=page,total=total)
+                    if is_alt:
+                        if mode=="bad_echo": body["parameters"]["league"]="39"
+                        if mode=="partial" and page==2: body["paging"]["total"]=3
+                        if mode=="empty" and page==2: body["response"]=[];body["results"]=0
+                        if mode=="error": body["errors"]={"requests":"limit"}
+                        if mode=="exception": raise TimeoutError()
+                    return body
+                rows=[self.candidate() for _ in range(88)]
+                if mode=="resolve":
+                    from unittest.mock import Mock
+                    tree=ast.parse(Path(__file__).with_name("btts_bot.py").read_text())
+                    node=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=="_prepare_extra_prop_receipts")
+                    def transport(path,params,timeout,**flags):
+                        self.assertEqual(flags,{"return_envelope":True,"single_attempt":True})
+                        return get(path,params,timeout) if path=="/players" else self.get(path,params)
+                    results=[]
+                    def attach(rows,**kwargs):
+                        stats=attach_kambi_receipts(rows,now=NOW,**kwargs)
+                        results.append(stats)
+                        return stats
+                    ns={"attach_kambi_receipts":attach,"same_club":same,"_af_request":Mock(side_effect=transport),"log":Mock()}
+                    exec(compile(ast.Module(body=[node],type_ignores=[]),"<actual callback>","exec"),ns)
+                    ns["_prepare_extra_prop_receipts"](rows)
+                    self.assertEqual(len(results),1)
+                    stats=results[0]
+                    self.assertEqual(ns["_af_request"].call_count,8)
+                else:
+                    rows,stats=self.run_alias(get,max_calls=5 if mode=="budget" else 13,rows=rows)
+                self.assertLessEqual(stats["requests"],13)
+                self.assertEqual(stats["requests"],len(self.base_calls)+len(seen))
+                self.assertEqual(stats["official_profile_name_rejected"],{"firstname_null":2})
+                self.assertEqual(stats["official_profile_enrichment"]["current_squad_ids_absent_from_stats"],8)
+                if mode in ("resolve","null_remaining"):
+                    self.assertEqual(stats["resolved"],88)
+                    self.assertEqual(stats["requests"],8 if mode=="resolve" else 9)
+                    self.assertTrue(all(r["player_id"]=="901" for r in rows))
+                    self.assertEqual(stats["official_profile_enrichment"]["team_season_name_resolved"],
+                                     10 if mode=="resolve" else 9)
+                else:
+                    self.assertEqual(stats["resolved"],0)
+                    self.assertTrue(all("quote_id" not in r for r in rows))
+                    if mode=="target_missing":
+                        self.assertEqual(stats["official_full_name_alias"],{"target_season_stats_unproven":88})
+                    if mode=="collision":
+                        self.assertEqual(stats["official_full_name_alias"],{"full_name_ambiguous":88})
+                if mode=="budget":
+                    self.assertFalse(any("league" not in params for _,params in seen))
+                if mode in ("bad_echo","error","exception"):
+                    self.assertEqual(sum("league" not in params for _,params in seen),1)
+
     def test_native_conflict_gate_still_prevents_all_profile_lookups(self):
         rows=[self.candidate(),dict(ROW,player="Boris Petrov",**receipt(player="Boris Petrov",
             outcome={**OUTCOME,"id":105,"participant":"Boris Petrov"}))]
