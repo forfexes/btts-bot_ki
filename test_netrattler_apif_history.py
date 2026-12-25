@@ -513,3 +513,36 @@ def test_extension_cached_candidates_do_not_consume_nomination_cap_on_repeat():
     expired,e,baseline5,reads5=cycle(cache)
     assert e==a and baseline5==baseline and reads5==reads
     assert expired["player_extension_cached_candidates_excluded"]==0
+
+
+def test_empty_detail_envelope_actual_transport_counts_exclusive_cause_without_admission_change():
+    import netrattler_apif_history as h
+    imp=Importer.__new__(Importer);imp.calls=0;imp.max_calls=30;imp.api_key="test-key"
+    path="/fixtures/players";params={"fixture":1}
+    cases=[("endpoint_missing",{"get":None}, "get"),
+           ("endpoint_mismatch",{"get":"fixtures/statistics"},None),
+           ("fixture_echo_missing",{"parameters":{}},None),
+           ("fixture_echo_mismatch",{"parameters":{"fixture":2}},None),
+           ("errors_missing",{}, "errors"),
+           ("results_not_zero",{"results":False},None),
+           ("results_missing",{},"results"),
+           ("paging_missing",{"paging":{}},None),
+           ("paging_not_single",{"paging":{"current":1,"total":2}},None),
+           ("explicit_empty_proof",{},None)]
+    for reason,changes,missing in cases:
+        response=_empty_envelope(path,**changes)
+        if missing:
+            response.json().pop(missing)
+        with patch.object(h.requests,"get",return_value=response):
+            assert imp.api(path,params)==[]
+        assert imp._last_api_outcome == ("explicit_empty" if reason=="explicit_empty_proof" else "provider_response")
+        assert imp._empty_detail_envelopes["fixtures/players"][reason]==1
+    with patch.object(h.requests,"get",return_value=_empty_envelope("/fixtures/statistics")):
+        imp.api("/fixtures/statistics",params)
+    with patch.object(h.requests,"get",return_value=_empty_envelope(path,response=[{}],results=1)):
+        imp.api(path,params)
+    with patch.object(h.requests,"get",side_effect=h.requests.exceptions.Timeout):
+        imp.api(path,params)
+    assert imp._empty_detail_envelopes=={"fixtures/players":{reason:1 for reason,_,_ in cases},
+                                        "fixtures/statistics":{"explicit_empty_proof":1}}
+    assert imp.calls==len(cases)+4
