@@ -291,17 +291,27 @@ def _with(leg, **kwargs):
     return cp
 
 
+def _missing_provider_receipt_fields(leg):
+    """Aggregate field names only; one rejected leg can miss several fields."""
+    ids = {key: str(getattr(leg, key, "") or "").strip()
+           for key in ("fixture_id", "home_id", "away_id", "player_id", "quote_id")}
+    missing = {key for key, value in ids.items() if not value}
+    if ids["home_id"] and ids["home_id"] == ids["away_id"]:
+        missing.add("home_away_id_conflict")
+    if getattr(leg, "odds_observed", None) is not True:
+        missing.add("odds_observed_not_true")
+    if not str(getattr(leg, "quote_observed_at", "") or "").strip():
+        missing.add("quote_observed_at")
+    return missing
+
+
 def _check_leg(leg, day, neon, engine, cards, *, cheap_first=False):
     """Per-leg card requirements. Returns (updated_leg_or_None, reasons)."""
     reasons = set()
     if cheap_first:
         # Dieselbe Pflicht wie netrattler_premium_live_bridge.builder_candidate_record:
         # ohne Anbieter-IDs und beobachtete Quote kann die Karte nie gesendet werden.
-        ids = [str(getattr(leg, k, "") or "").strip()
-               for k in ("fixture_id", "home_id", "away_id", "player_id", "quote_id")]
-        if (not all(ids) or ids[1] == ids[2]
-                or getattr(leg, "odds_observed", None) is not True
-                or not str(getattr(leg, "quote_observed_at", "") or "").strip()):
+        if _missing_provider_receipt_fields(leg):
             return None, {"missing_provider_receipt"}
     match, player = str(getattr(leg, "match", "") or ""), str(getattr(leg, "player", "") or "")
     h, a = _match_teams(match)
@@ -370,6 +380,12 @@ def builder_leg_filter(day, stats=None):
         if stats is not None:
             for reason in reasons or {"ok"}:
                 stats[reason] = stats.get(reason, 0) + 1
+            if "missing_provider_receipt" in reasons:
+                # Nested multi-counts retain the independent overall rejection
+                # count; cache hits above never inflate either denominator.
+                fields = stats.setdefault("missing_provider_receipt_fields_multi_count", {})
+                for field in sorted(_missing_provider_receipt_fields(leg)):
+                    fields[field] = fields.get(field, 0) + 1
         cache[key] = not reasons
         return cache[key]
 
