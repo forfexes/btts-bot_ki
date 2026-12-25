@@ -188,21 +188,60 @@ def fetch_all():
         off += 1000
 
 
-def fetch_existing_keys():
-    """{event_id: (player_key, match_date)} der vorhandenen Zeilen; None wenn nicht lesbar (dann Vollschreiben)."""
-    out, off = {}, 0
+def fetch_existing_keys(out, today, refresh_days):
+    """Inventory only old canonical target keys; the recent rows are refreshed anyway.
+
+    Bounds follow the date prefix of the event_id itself, NOT the stored
+    match_date column. A legacy row with a wrong/null match_date must still
+    be recognised by its exact (player_key,event_id) conflict identity.
+    No pruning; unexpected input or unusable inventory fails closed.
+    """
+    from datetime import date, timedelta
+    cutoff = (today - timedelta(days=refresh_days)).isoformat()
+    wanted, days = set(), []
+    for row in out:
+        key, event, day = row.get("player_key"), row.get("event_id"), row.get("match_date")
+        if not isinstance(key, str) or not key or not isinstance(day, str):
+            return None
+        try:
+            if date.fromisoformat(day).isoformat() != day or event != f"{day}:{key}":
+                return None
+        except ValueError:
+            return None
+        if day < cutoff:
+            wanted.add((key, event))
+            days.append(day)
+    if not wanted:
+        return {}
+    lower = min(days)
+    upper = (date.fromisoformat(max(days)) + timedelta(days=1)).isoformat()
+    inventory, off = {}, 0
     while True:
         r = requests.get(f"{SB}/rest/v1/player_game_log", headers=H, timeout=60, params={
-            "select": "player_key,event_id,match_date", "order": "event_id.asc",
-            "limit": "1000", "offset": str(off)})
+            "select": "player_key,event_id", "order": "event_id.asc,player_key.asc",
+            "limit": "1000", "offset": str(off),
+            "and": f"(event_id.gte.{lower},event_id.lt.{upper})"})
         if not r.ok:
             return None
-        part = r.json()
+        try:
+            part = r.json()
+        except ValueError:
+            return None
+        if not isinstance(part, list):
+            return None
         if not part:
-            return out
-        for x in part:
-            out[str(x.get("event_id"))] = (x.get("player_key"), str(x.get("match_date") or "")[:10])
-        off += 1000
+            return inventory
+        for item in part:
+            if not isinstance(item, dict):
+                return None
+            key, event = item.get("player_key"), item.get("event_id")
+            if not isinstance(key, str) or not isinstance(event, str):
+                return None
+            if (key, event) in wanted:
+                if event in inventory:
+                    return None  # duplicate page/unstable inventory
+                inventory[event] = (key, event[:10])
+        off += len(part)
 
 
 def plan_writes(out, existing, today=None, refresh_days=None):
@@ -218,7 +257,9 @@ def plan_writes(out, existing, today=None, refresh_days=None):
         today = _date.fromisoformat(today)
     cutoff = (today - timedelta(days=refresh_days)).isoformat()
     wanted = {o["event_id"] for o in out}
-    write = [o for o in out if o["event_id"] not in existing or str(o.get("match_date") or "")[:10] >= cutoff]
+    write = [o for o in out if o["event_id"] not in existing
+             or existing[o["event_id"]][0] != o.get("player_key")
+             or str(o.get("match_date") or "")[:10] >= cutoff]
     stale = sorted(e for e in existing if e not in wanted)
     return write, stale
 
@@ -269,11 +310,13 @@ def main():
     if not out:
         print("NO_CANDIDATES: no player history to sync")
         return 0
-    existing = fetch_existing_keys()
+    today = datetime.now(timezone.utc).date()
+    refresh_days = int(os.getenv("GAME_LOG_REFRESH_DAYS", "7"))
+    existing = fetch_existing_keys(out, today, refresh_days)
     if existing is None:
         print("READ_FAILED: no existing-key inventory; refusing bulk writes and prune")
         return 1
-    write, _ = plan_writes(out, existing)
+    write, _ = plan_writes(out, existing, today=today, refresh_days=refresh_days)
     run_start = datetime.now(timezone.utc).isoformat()
     for o in write:
         o["updated_at"] = run_start
