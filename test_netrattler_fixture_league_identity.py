@@ -16,14 +16,16 @@ def adapter():
                    any(isinstance(k, ast.Name) and k.id == "API_FOOTBALL_LEAGUES" for k in n.targets))
     identities = next(n for n in tree.body if isinstance(n, ast.Assign) and
                       any(isinstance(k, ast.Name) and k.id == "API_FOOTBALL_LEAGUE_IDENTITIES" for k in n.targets))
+    countries = next(n for n in tree.body if isinstance(n, ast.Assign) and
+                     any(isinstance(k, ast.Name) and k.id == "API_FOOTBALL_LEAGUE_COUNTRIES" for k in n.targets))
     func = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "fetch_api_football")
     response = Mock(ok=True, status_code=200)
     get = Mock(return_value=response)
     ns = {"datetime": datetime, "timezone": timezone, "API_FOOTBALL_KEYS": ["offline"],
           "APIFOOTBALL_KEY_OFFSET": 0, "APIFOOTBALL_DEAD_KEYS": set(),
           "requests": SimpleNamespace(get=get), "get_dynamic_season": lambda *_: 2026,
-          "get_local_time": lambda kickoff: kickoff}
-    exec(compile(ast.Module(body=[mapping, identities, func], type_ignores=[]), str(source), "exec"), ns)
+          "get_local_time": lambda kickoff: kickoff, "log": Mock()}
+    exec(compile(ast.Module(body=[mapping, identities, countries, func], type_ignores=[]), str(source), "exec"), ns)
     return ns["fetch_api_football"], response, get
 
 
@@ -60,7 +62,10 @@ def test_corrected_competition_ids_are_unique(adapter):
     assert ids["Qatar Stars League"] == 305
     assert ids["Belgium Challenger"] == 145
     assert "La Liga U19" not in ids
-    assert "Honduras Liga" not in ids
+    assert ids["Honduras Liga"] == 234
+    assert ids["Swiss Challenge"] == 208
+    assert ids["UEFA Youth League"] == 14
+    assert ids["Israeli Liga Leumit"] == 382
     assert "Tajikistan League" not in ids
 
 
@@ -84,3 +89,26 @@ def test_missing_competition_metadata_rejected(adapter):
     get.reset_mock()
     assert fetch("La Liga U19", datetime.now(timezone.utc).date()) == []
     get.assert_not_called()
+
+
+def test_correct_score_provider_metadata_regression(adapter):
+    fetch, response, get = adapter
+    now = datetime.now(timezone.utc).date()
+    for label, league_id, country, name in (
+        ("Swiss Challenge", 208, "Switzerland", "Challenge League"),
+        ("Honduras Liga", 234, "Honduras", "Liga Nacional"),
+        ("UEFA Youth League", 14, "World", "UEFA Youth League"),
+        ("Israeli Liga Leumit", 382, "Israel", "Liga Leumit"),
+    ):
+        response.json.return_value = {"response": [fixture({"id": league_id, "country": country, "name": name})]}
+        assert len(fetch(label, now)) == 1
+        assert get.call_args.kwargs["params"]["league"] == league_id
+
+
+def test_country_guard_for_unverified_legacy_competition(adapter):
+    fetch, response, get = adapter
+    today = datetime.now(timezone.utc).date()
+    response.json.return_value = {"response": [fixture({"id": 120, "country": "Morocco", "name": "Botola Pro"}),
+                                               fixture({"id": 120, "country": "Denmark", "name": "1. Division"})]}
+    assert len(fetch("Danish 1. Division", today)) == 1
+    assert fetch.__globals__["log"].call_count == 1
