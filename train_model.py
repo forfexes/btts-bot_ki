@@ -294,6 +294,77 @@ def _fetch_supabase_rows(table, select="*", order=None, limit_total=50000):
     return rows
 
 
+_SETTLED_TIP_SELECT = "id,date,league,home_team,away_team,actual_score,result"
+
+
+def _load_settled_tip_rows(limit_total=10000):
+    """Read settled tips in a stable bounded ID order, proving each REST page.
+
+    Request the exact total once, stop at the deliberate training cap, and
+    never treat a failed/short page or repeated ID as a complete cohort.
+    This is a checked paginated read, not a transactional database snapshot.
+    """
+    if not SUPABASE_URL or not SUPABASE_KEY:
+        return []
+    if type(limit_total) is not int or not 0 < limit_total <= 10000:
+        raise TrainingReadError("invalid settled-tip row cap")
+    headers = {"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}"}
+    offset = 0
+    target = None
+    count_total = None
+    rows = []
+    last_id = None
+    while target is None or offset < target:
+        page_limit = min(1000, (target if target is not None else limit_total) - offset)
+        first = target is None
+        try:
+            r = requests.get(
+                f"{SUPABASE_URL.rstrip('/')}/rest/v1/ml_tips",
+                headers={**headers, **({"Prefer": "count=exact"} if first else {})},
+                params={"settled": "eq.true", "select": _SETTLED_TIP_SELECT,
+                        "order": "id.asc", "limit": str(page_limit), "offset": str(offset)},
+                timeout=15,
+            )
+            batch = _training_rows(r, "ml_tips", page_limit, select=_SETTLED_TIP_SELECT)
+            content_range = str(r.headers.get("content-range") or "")
+            match = re.fullmatch(r"(?:(\d+)-(\d+)|\*)/(\d+|\*)", content_range)
+            if not match:
+                raise TrainingReadError("Supabase ml_tips invalid Content-Range")
+            low, high, total = match.groups()
+            if first:
+                if not total.isdigit():
+                    raise TrainingReadError("Supabase ml_tips exact count unavailable")
+                count_total = int(total)
+                target = min(limit_total, count_total)
+            elif total != "*" and int(total) != count_total:
+                raise TrainingReadError("Supabase ml_tips count changed during paging")
+            expected = min(page_limit, target - offset)
+            if len(batch) != expected or (
+                expected == 0 and (low is not None or high is not None)
+            ) or (
+                expected > 0 and (low is None or int(low) != offset or int(high) != offset + expected - 1)
+            ):
+                raise TrainingReadError("Supabase ml_tips incomplete exact-count response")
+            for row in batch:
+                native_id = row["id"]
+                if type(native_id) is str and re.fullmatch(r"[1-9][0-9]{0,18}", native_id):
+                    native_id = int(native_id)
+                if type(native_id) is not int or not 0 < native_id <= 2**63 - 1:
+                    raise TrainingReadError("Supabase ml_tips invalid native ID")
+                if last_id is not None and native_id <= last_id:
+                    raise TrainingReadError("Supabase ml_tips duplicate or unordered native ID")
+                last_id = native_id
+            rows.extend(batch)
+            offset += len(batch)
+        except TrainingReadError:
+            raise
+        except Exception as exc:
+            raise TrainingReadError(f"Supabase ml_tips page failed at offset {offset}; no partial input") from exc
+    if count_total > limit_total:
+        print(f"   ⚠️ Supabase ml_tips: intentional training row cap {limit_total} reached")
+    return rows
+
+
 def _normalize_result_row(row, default_source="supabase"):
     home = row.get("home") or row.get("home_team")
     away = row.get("away") or row.get("away_team")
@@ -354,7 +425,7 @@ def _load_odds_history(limit_total: int = 200000):
     raw = _fetch_supabase_rows(
         "odds_history",
         select="match_date,home_team,away_team,market,bookmaker,selection,odds,captured_date,source",
-        order="match_date.asc,captured_date.asc", limit_total=limit_total,
+        order="match_date.asc,captured_date.asc,source.asc,match_id.asc,market.asc,bookmaker.asc,selection.asc", limit_total=limit_total,
     )
     by_key = {}
     for row in raw:
@@ -605,21 +676,7 @@ def load_all_matches():
         print("📥 Lade Supabase ml_tips (eigene Bot-Ergebnisse)...")
         supabase_count = 0
         try:
-            select = "date,league,home_team,away_team,actual_score,result"
-            r = requests.get(
-                f"{SUPABASE_URL}/rest/v1/ml_tips",
-                headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}",
-                         "Prefer": "count=exact"},
-                params={"settled": "eq.true", "select": select, "limit": "10000"},
-                timeout=15,
-            )
-            tips = _training_rows(r, "ml_tips", 10000, select=select)
-            # A gateway may cap the single request below the deliberate
-            # 10k request limit; an incomplete settled cohort is not evidence.
-            count_range = str(r.headers.get("content-range") or "")
-            total = count_range.rsplit("/", 1)[-1] if "/" in count_range else ""
-            if not total.isdigit() or len(tips) != min(10000, int(total)):
-                raise TrainingReadError("Supabase ml_tips incomplete exact-count response")
+            tips = _load_settled_tip_rows()
             for tip in tips:
                 try:
                     if not tip.get("actual_score") or not tip.get("result"):
@@ -652,7 +709,7 @@ def load_all_matches():
 # ── 5. Supabase match_results (Result-Scraper/Source-Hub Output) ───────
     print("📥 Lade Supabase match_results...")
     mr_count = 0
-    for row in _fetch_supabase_rows("match_results", select="source,match_date,home_team,away_team,home_score,away_score,ht_home,ht_away,league,event_id", order="match_date.asc", limit_total=30000):
+    for row in _fetch_supabase_rows("match_results", select="source,match_date,home_team,away_team,home_score,away_score,ht_home,ht_away,league,event_id", order="match_date.asc,id.asc", limit_total=30000):
         norm = _normalize_result_row(row, "supabase_match_results")
         if norm:
             all_rows.append(norm)
