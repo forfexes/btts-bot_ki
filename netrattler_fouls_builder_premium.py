@@ -251,7 +251,10 @@ def bind_api_football_scorer_starter(row, fixture, lineup, *, now, max_quote_age
         if not isinstance(max_quote_age, timedelta) or max_quote_age <= timedelta(0):
             return None
         from netrattler_clean_card_renderer import PREMATCH_MAX_AGE
-        max_quote_age = min(max_quote_age, PREMATCH_MAX_AGE, MAX_QUOTE_AGE)
+        from netrattler_apif_scorer_quotes import APIF_SCORER_SNAPSHOT_MAX_AGE, APIF_SCORER_SNAPSHOT_SOURCE
+        if row.get("quote_snapshot_source") != APIF_SCORER_SNAPSHOT_SOURCE or row.get("provider_player_name") != row.get("player"):
+            return None
+        max_quote_age = min(max_quote_age, PREMATCH_MAX_AGE, APIF_SCORER_SNAPSHOT_MAX_AGE)
         if not isinstance(lineup, dict) or lineup.get("source") != "api_football":
             return None
         _lineup(fixture, lineup, clock)

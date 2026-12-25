@@ -184,7 +184,7 @@ class OriginalFoulsBuilderQA(unittest.TestCase):
         self.assertIsNotNone(bind_api_football_scorer_starter(
             shifted,self.fixture,stored,now=NOW,max_quote_age=timedelta(minutes=20)))
 
-    def test_unicode_identity_and_builder_age_ceiling(self):
+    def test_unicode_identity_and_api_snapshot_age_ceiling(self):
         from unicodedata import normalize
         provider = [
             {"team":{"id":10}, "startXI":[{"player":{"id":100+i,"name":name}}
@@ -200,11 +200,12 @@ class OriginalFoulsBuilderQA(unittest.TestCase):
                  player_side="home",category="score",market="Anytime Goalscorer (goals)",
                  provider_bookmaker_id=7,provider_market_id=111,
                  provider_market_name="Home Anytime Goal Scorer",
+                 quote_snapshot_source="api-football-prematch-scorer",
                  quote_observed=True,odds_observed=True,price_estimated=False,odds=2.5,
                  bookmaker_odds=2.5,bookmaker="Pinnacle",_source="Pinnacle",
                  quote_observed_at=(NOW-timedelta(minutes=4)).isoformat(),kickoff=self.fixture["kickoff"])
         def candidate(name, **extra):
-            return dict(row,player=name,quote_id="80001:7:111:"+name,**extra)
+            return dict(row,player=name,provider_player_name=name,quote_id="80001:7:111:"+name,**extra)
         exact=normalize("NFD",canonical).replace(" ","  ")
         for name in (canonical, exact):
             original=candidate(name)
@@ -221,9 +222,91 @@ class OriginalFoulsBuilderQA(unittest.TestCase):
             self.assertFalse(confirmed_api_football_starter(
                 dict(original,player_id="100",player_team_id="10"),
                 self.fixture,lineup,now=NOW))
-        stale=dict(candidate(canonical),quote_observed_at=(NOW-timedelta(minutes=21)).isoformat())
-        self.assertIsNone(bind_api_football_scorer_starter(stale,self.fixture,lineup,
-            now=NOW,max_quote_age=timedelta(hours=12)))
+        boundary=dict(candidate(canonical),quote_observed_at=(NOW-timedelta(hours=12)).isoformat())
+        from unittest.mock import patch
+        import netrattler_clean_card_renderer as clean
+        with patch.object(clean,"PREMATCH_MAX_AGE",timedelta(hours=24)):
+            bound=bind_api_football_scorer_starter(boundary,self.fixture,lineup,
+                now=NOW,max_quote_age=timedelta(hours=24))
+            self.assertIsNotNone(bound)
+            self.assertEqual(bound["quote_observed_at"],boundary["quote_observed_at"])
+            self.assertIsNone(bind_api_football_scorer_starter(boundary,self.fixture,lineup,
+                now=NOW,max_quote_age=timedelta(minutes=20)))
+            stale=dict(boundary,quote_observed_at=(NOW-timedelta(hours=12,seconds=1)).isoformat())
+            self.assertIsNone(bind_api_football_scorer_starter(stale,self.fixture,lineup,
+                now=NOW,max_quote_age=timedelta(hours=24)))
+            for change in ({"quote_observed_at":"invalid"},{"quote_observed_at":NOW.replace(tzinfo=None).isoformat()},
+                           {"quote_observed_at":(NOW+timedelta(seconds=1)).isoformat()},
+                           {"fixture_provider":"sportsgameodds"},{"quote_observed":False},
+                           {"quote_snapshot_source":None}):
+                self.assertIsNone(bind_api_football_scorer_starter(dict(boundary,**change),self.fixture,lineup,
+                    now=NOW,max_quote_age=timedelta(hours=24)))
+
+    def test_actual_prematch_snapshot_parser_receipt_and_card_age_label(self):
+        from unittest.mock import patch
+        import netrattler_apif_scorer_quotes as source
+        import netrattler_five_owner_dynamic_qa as gate
+        from netrattler_candidate_dispatch import receipt_fields
+        from netrattler_goal_hunter_card import quote_stand_title
+        ko=self.fixture["kickoff"]
+        fx={"fixture":{"id":80001,"date":ko,"status":{"short":"NS"}},
+             "teams":{"home":{"id":10,"name":self.fixture["home"]},
+                      "away":{"id":20,"name":self.fixture["away"]}}}
+        item={"fixture":{"id":80001},"update":(NOW-timedelta(hours=12)).isoformat(),
+              "bookmakers":[{"id":7,"name":"Pinnacle","bets":[
+                  {"id":111,"name":"Home Anytime Goal Scorer",
+                   "values":[{"value":HOME[0],"odd":"2.50"}]}]}]}
+        with patch.object(source,"PREMATCH_MAX_AGE",timedelta(hours=24)), \
+             patch.object(gate,"PREMATCH_MAX_AGE",timedelta(hours=24)), \
+             patch.object(source.apif,"_fixtures",return_value=[fx]), \
+             patch.object(source.apif,"_ODDS_CACHE",{80001:[item]}), \
+             patch.object(source.apif,"_get",side_effect=AssertionError("No network")):
+            (row,) = source.observed_scorer_quotes(self.fixture["home"],self.fixture["away"],
+                                                   NOW.date().isoformat(),now=NOW)
+            old_timestamp=row["quote_observed_at"]
+            # Same metadata copy used by actual scorer analysis; no timestamp replacement.
+            tip=dict(receipt_fields(row),match=row["match"],team=row["team"],player=row["player"])
+            self.assertEqual(tip["quote_observed_at"],old_timestamp)
+            self.assertEqual(gate._observed(tip,NOW),datetime.fromisoformat(ko))
+            self.assertEqual(quote_stand_title(tip),"QUOTE-STAND 22.11. 01:00")
+            self.assertEqual(quote_stand_title({"quote_observed_at":old_timestamp}),"QUOTE")
+            # Actual current Goal Hunter compositor uses the timestamp on new
+            # snapshots and the historical title for records without a marker.
+            from PIL import Image
+            import netrattler_goal_hunter_card as goal
+            from unittest.mock import Mock
+            record=dict(tip,home=self.fixture["home"],away=self.fixture["away"],
+                        player_photo=None,home_crest=None,away_crest=None)
+            make_image=lambda:Image.new("RGBA",(1122,1402),(8,20,35,255))
+            for marked,expected in ((record,"QUOTE-STAND 22.11. 01:00"),
+                                    ({k:v for k,v in record.items() if k!="quote_snapshot_source"},"QUOTE")):
+                labels=Mock()
+                with patch.object(goal,"_master",side_effect=make_image), \
+                     patch.object(goal,"_floating"),patch.object(goal,"_text",labels):
+                    png=goal._render_neon_goal(marked,datetime.fromisoformat(ko),HOME[0],
+                                              2.50,"60 %",None,None,[])
+                self.assertTrue(png.startswith(b"\x89PNG"))
+                self.assertTrue(any(call.args[1]==expected for call in labels.call_args_list))
+
+            for change in ({"fixture_provider":"sportsgameodds"},{"quote_id":"bad"},
+                           {"player":"Different Player"},{"team":self.fixture["away"]},
+                           {"quote_observed":False},{"odds_observed":False},
+                           {"quote_observed_at":(NOW-timedelta(hours=12,seconds=1)).isoformat()},
+                           {"quote_observed_at":(NOW+timedelta(seconds=1)).isoformat()},
+                           {"quote_observed_at":"invalid"},{"kickoff":NOW.isoformat()}):
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    gate._observed(dict(tip,**change),NOW)
+            item["update"]=(NOW-timedelta(hours=12,seconds=1)).isoformat()
+            self.assertEqual(source.observed_scorer_quotes(self.fixture["home"],self.fixture["away"],
+                                                            NOW.date().isoformat(),now=NOW),[])
+            item["update"]=(NOW-timedelta(minutes=1)).isoformat()
+            item["bookmakers"][0]["bets"][0]["values"][0]["available"]=False
+            self.assertEqual(source.observed_scorer_quotes(self.fixture["home"],self.fixture["away"],
+                                                            NOW.date().isoformat(),now=NOW),[])
+        # Existing real-ticket foul-builder freshness remains 20 minutes.
+        stale=dict(self.quote,observed_at=(NOW-timedelta(minutes=21)).isoformat())
+        with self.assertRaises(ValueError):
+            prepare_quoted_builder(self.fixture,self.lineup,self.profiles,stale,now=NOW)
 
     def test_api_lineup_wrong_club_id_and_partial_roster_rejected(self):
         provider=[

@@ -13,6 +13,9 @@ from zoneinfo import ZoneInfo
 import netrattler_apif_corner_quotes as apif
 from netrattler_clean_card_renderer import PREMATCH_MAX_AGE
 
+APIF_SCORER_SNAPSHOT_MAX_AGE = timedelta(hours=12)
+APIF_SCORER_SNAPSHOT_SOURCE = "api-football-prematch-scorer"
+
 _MARKETS = {"home anytime goal scorer": "home", "away anytime goal scorer": "away"}
 
 
@@ -51,7 +54,7 @@ def observed_scorer_quotes(home, away, day, *, now=None):
         if str((item.get("fixture") or {}).get("id")) != str(fid):
             continue
         seen = _stamp(item.get("update"))
-        if not seen or not timedelta(0) <= clock - seen <= PREMATCH_MAX_AGE:
+        if not seen or not timedelta(0) <= clock - seen <= min(PREMATCH_MAX_AGE, APIF_SCORER_SNAPSHOT_MAX_AGE):
             continue
         for book in item.get("bookmakers") or []:
             name = str(book.get("name") or "").strip()
@@ -81,6 +84,8 @@ def observed_scorer_quotes(home, away, day, *, now=None):
                         "quote_id": ":".join(map(str, (fid, book["id"], market["id"], player))),
                         "player_side": side, "provider_bookmaker_id": book["id"],
                         "provider_market_id": market["id"], "provider_market_name": market["name"],
+                        "provider_player_name": player,
+                        "quote_snapshot_source": APIF_SCORER_SNAPSHOT_SOURCE,
                         "quote_observed_at": seen.isoformat(), "quote_observed": True,
                         "odds_observed": True, "price_estimated": False,
                         "bookmaker": name, "bookmaker_odds": price,
