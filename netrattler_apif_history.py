@@ -2,6 +2,10 @@
 import os
 import json
 import hashlib
+import hmac
+import math
+import tempfile
+import time
 import re
 from datetime import datetime, timezone, timedelta
 import requests
@@ -332,6 +336,135 @@ def team_finished_history(payload, tid, lid, cutoff, seen=None, conflicts=None):
                   key=lambda fx: (fx["fixture"]["date"], fx["fixture"]["id"]), reverse=True)[:40]
 
 
+# Non-measurement cache: never a proof of completed coverage.  Only an
+# authenticated, explicitly empty provider response may defer a repeat.
+EMPTY_HISTORY_TTL = 6 * 3600
+EMPTY_HISTORY_MAX_BYTES = 65536
+EMPTY_HISTORY_MAX_ENTRIES = 512
+
+
+def explicit_empty_fixture_response(response, path, params, rows):
+    if path not in ("/fixtures/players", "/fixtures/statistics") or rows != [] or response.status_code != 200:
+        return False
+    try:
+        body = response.json()
+        paging, echo = body.get("paging"), body.get("parameters")
+        return (isinstance(body, dict) and body.get("get") == path[1:]
+                and isinstance(echo, dict) and not isinstance(echo.get("fixture"), bool)
+                and str(echo.get("fixture")) == str(params.get("fixture"))
+                and body.get("errors") in ([], {}) and "errors" in body
+                and type(body.get("results")) is int and body["results"] == 0
+                and isinstance(paging, dict) and type(paging.get("current")) is int
+                and type(paging.get("total")) is int and paging["current"] == paging["total"] == 1
+                and body.get("response") == [])
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
+def empty_history_key(path, fx):
+    if path not in ("/fixtures/players", "/fixtures/statistics") or _fixture_identity_reason(fx):
+        return None
+    f, league, teams = fx["fixture"], fx["league"], fx["teams"]
+    kickoff = datetime.fromisoformat(f["date"].replace("Z", "+00:00")).astimezone(timezone.utc)
+    identity = [path, f["id"], league["id"], kickoff.isoformat(), teams["home"]["id"], teams["away"]["id"]]
+    return hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
+
+
+class EmptyHistoryCache:
+    """Bounded signed hashes/expiry only; unknown, missing or bad cache = no deferral."""
+    def __init__(self, path, api_key, clock=time.time):
+        self.path = path
+        self.clock = clock
+        self.entries = {}
+        self.changed = False
+        # Domain-separated MAC; no provider key or native identity is stored.
+        self._key = hmac.digest(api_key.encode(), b"netrattler-empty-history-v1", "sha256")
+        self._load()
+
+    def _encoded(self, entries):
+        return json.dumps({"version": 1, "entries": entries}, sort_keys=True, separators=(",", ":")).encode()
+
+    def _load(self):
+        if not self.path:
+            return
+        try:
+            if os.path.islink(self.path) or not os.path.isfile(self.path):
+                return
+            with open(self.path, "rb") as file:
+                data = file.read(EMPTY_HISTORY_MAX_BYTES + 1)
+            if len(data) > EMPTY_HISTORY_MAX_BYTES:
+                return
+            def unique_object(pairs):
+                result = {}
+                for key, value in pairs:
+                    if key in result:
+                        raise ValueError("duplicate cache key")
+                    result[key] = value
+                return result
+            body = json.loads(data, object_pairs_hook=unique_object)
+            if not isinstance(body, dict) or set(body) != {"version", "entries", "mac"} or type(body["version"]) is not int or body["version"] != 1:
+                return
+            entries, mac = body["entries"], body["mac"]
+            if not isinstance(entries, list) or len(entries) > EMPTY_HISTORY_MAX_ENTRIES or not isinstance(mac, str):
+                return
+            if not hmac.compare_digest(hmac.digest(self._key, self._encoded(entries), "sha256").hex(), mac):
+                return
+            now = self.clock()
+            seen, valid = set(), {}
+            for item in entries:
+                if not isinstance(item, list) or len(item) != 2:
+                    return
+                key, expiry = item
+                if (not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{64}", key) or key in seen
+                        or type(expiry) not in (int, float) or not math.isfinite(expiry)
+                        or expiry > now + EMPTY_HISTORY_TTL):
+                    return
+                seen.add(key)
+                if expiry > now:
+                    valid[key] = expiry
+            self.entries = valid
+        except (OSError, ValueError, TypeError, OverflowError):
+            return
+
+    def hit(self, path, fx):
+        key = empty_history_key(path, fx)
+        return bool(key and self.entries.get(key, 0) > self.clock())
+
+    def remember(self, path, fx):
+        key = empty_history_key(path, fx)
+        if not self.path or not key:
+            return
+        now = self.clock()
+        self.entries = {k:v for k,v in self.entries.items() if v > now}
+        self.entries[key] = now + EMPTY_HISTORY_TTL
+        self.entries = dict(sorted(self.entries.items(), key=lambda item: (item[1], item[0]), reverse=True)[:EMPTY_HISTORY_MAX_ENTRIES])
+        self.changed = True
+
+    def persist(self):
+        if not self.path or not self.changed or os.path.islink(self.path):
+            return
+        entries = sorted((k,v) for k,v in self.entries.items() if v > self.clock())
+        mac = hmac.digest(self._key, self._encoded(entries), "sha256").hex()
+        data = json.dumps({"version":1,"entries":entries,"mac":mac}, separators=(",", ":")).encode()
+        if len(data) > EMPTY_HISTORY_MAX_BYTES:
+            return
+        tmp = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=os.path.dirname(os.path.abspath(self.path)), delete=False) as file:
+                tmp = file.name
+                file.write(data)
+            os.replace(tmp, self.path)
+            tmp = None
+        except OSError:
+            print("Empty history cache unavailable; normal import remains valid")
+        finally:
+            if tmp is not None:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+
+
 class Importer:
     def __init__(self):
         self.sb = os.environ['SUPABASE_URL'].rstrip('/')
@@ -345,6 +478,7 @@ class Importer:
         self.max_calls = min(6000, int(os.getenv('APIF_HISTORY_MAX_CALLS', '2500')))
         self.ceiling = min(6000, float(os.getenv('APIF_HISTORY_MAX_MB', '6000')))
         self.initial_mb = self.capacity()
+        self.empty_cache = EmptyHistoryCache(os.getenv('APIF_HISTORY_EMPTY_CACHE',''), self.api_key)
 
     def capacity(self):
         r = requests.post(self.sb + '/rest/v1/rpc/db_size_mb', headers=self.h, json={}, timeout=30)
@@ -376,7 +510,7 @@ class Importer:
                     self._last_api_outcome = "transport_unavailable"
                     return []
         result = checked_response(r)
-        self._last_api_outcome = "provider_response"
+        self._last_api_outcome = "explicit_empty" if explicit_empty_fixture_response(r, path, params, result) else "provider_response"
         return result
 
     def rest(self, table, params):
@@ -450,6 +584,13 @@ class Importer:
             history.setdefault(fid, fx)
         # Prioritise complete team windows in target order, not random leagues.
         saved_players = saved_corners = player_calls = corner_calls = 0
+        cache = getattr(self, "empty_cache", None)
+        empty_deferred = {"players":0,"corners":0}
+        def deferred(endpoint, fx, label):
+            if cache is not None and cache.hit(endpoint, fx):
+                empty_deferred[label] += 1
+                return True
+            return False
         player_budget_full = False
         reviewed_rows, existing_coverage_unknown, rejected_payloads = [], 0, 0
         rejection_sample, rejection_counts, invalid_measurement_counts = [], {}, {}
@@ -474,10 +615,12 @@ class Importer:
                     existing=[]
                 if existing:
                     existing_coverage_unknown += 1
-                if not existing and not capture_schema_unavailable:
+                if not existing and not capture_schema_unavailable and not deferred("/fixtures/players",fx,"players"):
                     reasons=[]; invalid={}
                     self._last_api_outcome = None
                     payload = self.api('/fixtures/players', {'fixture':fid})
+                    if cache is not None and self._last_api_outcome == 'explicit_empty':
+                        cache.remember('/fixtures/players',fx)
                     if self._last_api_outcome in ("transport_budget_exhausted","transport_unavailable"):
                         reasons.append(self._last_api_outcome)
                         rows=[]
@@ -512,14 +655,18 @@ class Importer:
             if self.calls >= self.max_calls:
                 break
             existing = self.rest('netrattler_api_corner_history', {'select':'fixture_id', 'fixture_id':'eq.' + str(fid)})
-            if not existing:
+            if not existing and not deferred('/fixtures/statistics',fx,'corners'):
+                self._last_api_outcome = None
                 row = corner_row(self.api('/fixtures/statistics', {'fixture':fid}), fx)
+                if cache is not None and self._last_api_outcome == 'explicit_empty':
+                    cache.remember('/fixtures/statistics',fx)
                 corner_calls += 1
                 if row:
                     saved_corners += self.save('netrattler_api_corner_history', [row], 'fixture_id')
         report = dict(probe='apif_history', teams=len(targets), available_history_fixtures=len(history),
                       available_player_fixtures=len(player_history), available_corner_fixtures=len(corner_history),
                       api_calls=self.calls, player_calls=player_calls, corner_calls=corner_calls,
+                      explicitly_empty_deferred=empty_deferred,
                       inserted_players=saved_players, inserted_corners=saved_corners,
                       before_mb=self.initial_mb, after_mb=self.capacity(), player_row_cap=max_rows,
                       existing_coverage_unknown=existing_coverage_unknown, rejected_squad_payloads=rejected_payloads,
@@ -530,6 +677,8 @@ class Importer:
                       compact_capture_enabled=capture_proof,
                       compact_capture_schema_unavailable=capture_schema_unavailable,
                       inserted_valid_compact_observations=sum(compact_receipt_valid(r) for r in reviewed_rows) if capture_proof else 0)
+        if cache is not None:
+            cache.persist()
         print(json.dumps(report))
         return report
 
