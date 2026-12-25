@@ -22,15 +22,15 @@ jobs:
           python -m playwright install --with-deps chromium
       - name: Compile
         run: python -m py_compile netrattler_all_source_harvester.py netrattler_source_hub.py netrattler_odds_harvester.py netrattler_source_probe.py netrattler_public_source_features.py
+      - name: Verify harvester archive and probe integrity offline
+        run: python -m unittest -v test_netrattler_harvester_integrity test_lake_archive_write
       - name: Probe public sources
         env:
-          NETRATTLER_SOURCE_PROBE_BROWSER: "1"
-          NETRATTLER_PUBLIC_SOURCE_BROWSER: "1"
+          NETRATTLER_SOURCE_PROBE_BROWSER: "0"
+          NETRATTLER_PUBLIC_SOURCE_BROWSER: "0"
         run: |
           python netrattler_source_probe.py || true
           python netrattler_public_source_features.py || true
-      - name: Lake archive write test
-        run: python test_lake_archive_write.py
       - name: Run all sources; failed source continues to next
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -42,7 +42,7 @@ jobs:
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
           BETFAIR_APP_KEY: ${{ secrets.BETFAIR_APP_KEY }}
           BETFAIR_SESSION_TOKEN: ${{ secrets.BETFAIR_SESSION_TOKEN }}
-          ENABLE_SOCCERDATA: "1"
+          ENABLE_SOCCERDATA: "0"
           ENABLE_ODDSHARVESTER: "true"
           ENABLE_BET365_PUBLIC: "true"
           MAX_STATSBOMB_MATCHES: "40"

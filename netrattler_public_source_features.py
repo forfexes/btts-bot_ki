@@ -13,7 +13,13 @@ import requests
 
 UA="NETRATTLER-PublicFeatures/1.4 (+https://github.com/forfexes/btts-bot_ki)"
 TIMEOUT=int(os.getenv("NETRATTLER_PUBLIC_SOURCE_TIMEOUT","20"))
-USE_BROWSER=os.getenv("NETRATTLER_PUBLIC_SOURCE_BROWSER","1")=="1"
+USE_BROWSER=os.getenv("NETRATTLER_PUBLIC_SOURCE_BROWSER","0")=="1"
+# These sources have no currently verified permitted path for this probe.
+PROBE_SKIP={"understat":"invalid_response", "22bet":"source_not_authorized", "betandyou":"source_not_authorized"}
+
+def _access_challenge(html):
+    low=(html or "").lower()
+    return any(marker in low for marker in ("just a moment", "verify you are human", "captcha challenge", "cf-chl-", "access denied"))
 
 # Round 1 + round 2 discovery. Bookmaker pages stay shadow-only here: they are
 # NOT accepted as REAL_ODDS until a dedicated parser can prove event+market+
@@ -52,8 +58,12 @@ SOURCES={
 def fetch_public(url):
     try:
         r=requests.get(url,headers={"User-Agent":UA,"Accept":"text/html,application/xhtml+xml"},timeout=TIMEOUT,allow_redirects=True)
-        if r.ok and len(r.text)>1000:
+        if r.status_code in (401, 403, 429) or _access_challenge(r.text):
+            return "","blocked",r.status_code
+        if r.status_code == 200 and len(r.text)>1000:
             return r.text,"requests",r.status_code
+        if r.status_code != 200:
+            return "","unverified_http",r.status_code
     except Exception:
         pass
     if not USE_BROWSER:
@@ -66,7 +76,10 @@ def fetch_public(url):
             resp=page.goto(url,wait_until="domcontentloaded",timeout=TIMEOUT*1000)
             page.wait_for_timeout(3500)
             html=page.content(); b.close()
-            return html,"playwright",resp.status if resp else None
+            status=resp.status if resp else None
+            if status != 200 or _access_challenge(html):
+                return "","blocked" if status in (401,403,429) or _access_challenge(html) else "unverified_http",status
+            return html,"playwright",status
     except Exception:
         return "","failed",None
 
@@ -114,8 +127,21 @@ def extract_labelled_tables(html):
 def probe_all():
     rows=[]
     for name,url in SOURCES.items():
-        started=time.monotonic(); html,mode,status=fetch_public(url)
-        row={"source":name,"url":url,"mode":mode,"status":status,"ok":bool(html),"elapsed_s":round(time.monotonic()-started,2),"collected_at":datetime.now(timezone.utc).isoformat()}
+        started=time.monotonic()
+        if name in PROBE_SKIP:
+            html,mode,status="","skipped",None
+        else:
+            html,mode,status=fetch_public(url)
+        content_ok=bool(html) and status==200 and not _access_challenge(html)
+        if not content_ok:
+            html=""
+        row={"source":name,"url":url,"mode":mode,"status":status,"ok":content_ok,
+             "http_reachable":status is not None,"content_available":content_ok,
+             "evidence_scope":"public_page_context","imported_rows_verified":False,
+             "bookmaker_odds_verified":False,
+             "elapsed_s":round(time.monotonic()-started,2),"collected_at":datetime.now(timezone.utc).isoformat()}
+        if name in PROBE_SKIP:
+            row["skip_reason"]=PROBE_SKIP[name]
         row.update(text_features(html) if html else {})
         row["labelled_tables"] = extract_labelled_tables(html) if html else []
         from netrattler_structured_pages import parse_public_page
