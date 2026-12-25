@@ -13801,21 +13801,116 @@ def fetch_odds_api(league_name, target_date):
 # 🎯 THE ODDS API — SOCCER PLAYER PROPS
 # ============================================================
 _ODDS_API_PROPS_CACHE = {}
+# Documented soccer markets (The Odds API v4, soccer section).
 _ODDS_API_PLAYER_PROPS_MARKETS = [
-    "player_goal_scorer", "player_shots", "player_shots_on_target",
-    "player_cards", "player_assists", "player_tackles",
+    "player_goal_scorer_anytime", "player_shots", "player_shots_on_target",
+    "player_to_receive_card", "player_assists",
 ]
+_ODDS_API_SOCCER_PROP_SPORTS = {
+    "soccer_epl", "soccer_france_ligue_one", "soccer_germany_bundesliga",
+    "soccer_italy_serie_a", "soccer_spain_la_liga", "soccer_usa_mls",
+}
+
+
+def _odds_api_parse_soccer_props(event, payload, league_name, observed_at):
+    """Keep exact observed offer dimensions, without inventing a player receipt.
+
+    The documented response identifies an event, bookmaker, market and player
+    description, but not the player's official ID or team ID. Consequently these
+    prices remain diagnostics until a separate exact identity proof is available.
+    """
+    import math
+    from datetime import datetime as _dt
+
+    def _timestamp(value):
+        if not isinstance(value, str):
+            return None
+        try:
+            stamp = _dt.fromisoformat(value.replace("Z", "+00:00"))
+            if stamp.tzinfo is None:
+                return None
+            return value
+        except ValueError:
+            return None
+
+    if not isinstance(event, dict) or not isinstance(payload, dict):
+        return []
+    event_id = event.get("id")
+    home, away = event.get("home_team"), event.get("away_team")
+    kickoff = _timestamp(event.get("commence_time"))
+    if not all(isinstance(x, str) and x.strip() for x in (event_id, home, away, kickoff)):
+        return []
+    if (payload.get("id") != event_id or payload.get("home_team") != home
+            or payload.get("away_team") != away or payload.get("commence_time") != kickoff):
+        return []
+    if not isinstance(payload.get("bookmakers"), list):
+        return []
+    binary = {"player_goal_scorer_anytime", "player_to_receive_card"}
+    rows = {}
+    conflicts = set()
+    for book in payload["bookmakers"]:
+        if not isinstance(book, dict):
+            continue
+        book_key = book.get("key")
+        if not isinstance(book_key, str) or not book_key.strip():
+            continue
+        for market in book.get("markets") or []:
+            if not isinstance(market, dict):
+                continue
+            market_key = market.get("key")
+            if market_key not in _ODDS_API_PLAYER_PROPS_MARKETS:
+                continue
+            updated = _timestamp(market.get("last_update"))
+            for outcome in market.get("outcomes") or []:
+                if not isinstance(outcome, dict):
+                    continue
+                player, side, raw_line = outcome.get("description"), outcome.get("name"), outcome.get("point")
+                if not isinstance(player, str) or not player.strip():
+                    continue
+                if market_key in binary:
+                    if side != "Yes" or raw_line is not None:
+                        continue
+                    line = None
+                else:
+                    if side != "Over" or isinstance(raw_line, bool) or not isinstance(raw_line, (int, float)):
+                        continue
+                    line = float(raw_line)
+                    if not math.isfinite(line) or line < 0:
+                        continue
+                raw_price = outcome.get("price")
+                if isinstance(raw_price, bool) or not isinstance(raw_price, (int, float)):
+                    continue
+                price = float(raw_price)
+                if not math.isfinite(price) or price < 1.20:
+                    continue
+                # Different bookmaker, line and side are different offers.
+                offer_key = (event_id, book_key, market_key, player, side, line)
+                row = {"player": player, "market": market_key, "side": side,
+                       "line": line, "odds": price, "match": f"{home} vs {away}",
+                       "home": home, "away": away, "league": league_name, "kickoff": kickoff,
+                       "source": "odds_api", "_source": "odds_api",
+                       "source_event_id": event_id, "source_bookmaker_key": book_key,
+                       "source_market_key": market_key, "source_market_last_update": updated,
+                       "source_bookmaker_last_update": _timestamp(book.get("last_update")),
+                       "source_observed_at": _timestamp(observed_at),
+                       "diagnostic_only": True, "quote_observed": False,
+                       "odds_observed": False, "price_estimated": False}
+                # Conflicting copies cannot manufacture a reliable single observation.
+                if offer_key in conflicts:
+                    continue
+                if offer_key in rows and rows[offer_key] != row:
+                    conflicts.add(offer_key)
+                    del rows[offer_key]
+                else:
+                    rows[offer_key] = row
+    return list(rows.values())
 
 
 def fetch_odds_api_player_props(league_name: str, target_date) -> list:
-    """
-    Holt Soccer Player Props von The Odds API.
-    Returns: [{player, market, side, line, odds, match, league, kickoff}]
-    """
+    """Bounded diagnostic soccer player-price feed; not a native quote receipt."""
     sport_key = LEAGUE_KEYS.get(league_name)
-    if not sport_key or not ODDS_API_KEYS:
+    if sport_key not in _ODDS_API_SOCCER_PROP_SPORTS or not ODDS_API_KEYS:
         return []
-
     date_str = str(target_date)[:10]
     cache_key = (sport_key, date_str)
     if cache_key in _ODDS_API_PROPS_CACHE:
@@ -13824,159 +13919,56 @@ def fetch_odds_api_player_props(league_name: str, target_date) -> list:
     props = []
     for key in ODDS_API_KEYS:
         try:
-            # Events für diese Liga heute
             r_ev = requests.get(
                 f"https://api.the-odds-api.com/v4/sports/{sport_key}/events",
-                params={"apiKey": key, "dateFormat": "iso"},
-                timeout=12,
-            )
+                params={"apiKey": key, "dateFormat": "iso"}, timeout=12)
             if not r_ev.ok:
+                log(f"OddsAPI Props: event catalogue {league_name} HTTP {r_ev.status_code}", "WARN")
                 continue
-
+            event_payload = r_ev.json()
+            if not isinstance(event_payload, list):
+                continue
             today_events = [
-                e for e in r_ev.json()
-                if e.get("commence_time", "").startswith(date_str)
+                e for e in event_payload if isinstance(e, dict)
+                and isinstance(e.get("id"), str) and e["id"]
+                and str(e.get("commence_time", "")).startswith(date_str)
             ]
-            if not today_events:
-                break
-
-            for ev in today_events[:5]:  # Max 5 Events pro Liga (API-Calls schonen)
-                ev_id = ev.get("id")
-                home = ev.get("home_team", "")
-                away = ev.get("away_team", "")
-                kickoff = ev.get("commence_time", "")[:16].replace("T", " ")
-
+            requests_used = rejected = 0
+            for ev in today_events[:5]:  # Existing maximum: five quotes per league.
                 try:
                     r_p = requests.get(
-                        f"https://api.the-odds-api.com/v4/sports/{sport_key}/events/{ev_id}/odds",
-                        params={
-                            "apiKey": key,
-                            "regions": "eu,uk",
-                            "markets": ",".join(_ODDS_API_PLAYER_PROPS_MARKETS),
-                            "oddsFormat": "decimal",
-                        },
-                        timeout=12,
-                    )
+                        f"https://api.the-odds-api.com/v4/sports/{sport_key}/events/{ev['id']}/odds",
+                        params={"apiKey": key, "regions": "eu,uk",
+                                "markets": ",".join(_ODDS_API_PLAYER_PROPS_MARKETS),
+                                "oddsFormat": "decimal"}, timeout=12)
+                    requests_used += 1
                     if not r_p.ok:
+                        rejected += 1
                         continue
-
-                    # Beste Quote pro Spieler/Markt/Seite aus allen Buchmachern
-                    best = {}
-                    _resp = r_p.json()
-                    # API gibt manchmal Liste zurück statt Dict
-                    if isinstance(_resp, list):
-                        _bookmakers = _resp
-                    else:
-                        _bookmakers = _resp.get("bookmakers", [])
-                    for bm in _bookmakers:
-                        for market in bm.get("markets", []):
-                            mkey = market.get("key", "")
-                            for out in market.get("outcomes", []):
-                                player = out.get("description") or out.get("name", "")
-                                side = out.get("name", "")
-                                line = out.get("point")
-                                odds = float(out.get("price", 0) or 0)
-                                if odds < 1.20:
-                                    continue
-                                pk = (player, mkey, side)
-                                if odds > best.get(pk, {}).get("odds", 0):
-                                    best[pk] = {
-                                        "player": player, "market": mkey,
-                                        "side": side, "line": line, "odds": odds,
-                                        "match": f"{home} vs {away}",
-                                        "home": home, "away": away,
-                                        "league": league_name, "kickoff": kickoff,
-                                    }
-                    props.extend(best.values())
+                    captured_at = datetime.now(timezone.utc).isoformat()
+                    props.extend(_odds_api_parse_soccer_props(ev, r_p.json(), league_name, captured_at))
                 except Exception:
-                    continue
-
+                    rejected += 1
             remaining = r_ev.headers.get("x-requests-remaining", "?")
-            log(f"   🎯 OddsAPI Props: {len(props)} Props für {league_name} (verbleibend: {remaining})")
-            break
-        except Exception as _e:
-            log(f"   🎯 OddsAPI Props Error: {str(_e)[:60]}", "WARN")
+            log(f"OddsAPI Props: {league_name} events={len(today_events)} requests={requests_used} "
+                f"errors={rejected} price_observations={len(props)} verified_receipts=0 "
+                f"remaining={remaining}")
+            break  # No retry against other keys after a successful event catalogue.
+        except Exception as exc:
+            log(f"OddsAPI Props: {league_name} error={type(exc).__name__}", "WARN")
             continue
-
     _ODDS_API_PROPS_CACHE[cache_key] = props
     return props
 
 
 def get_odds_api_player_prop_candidates(fixtures_cache: dict, target_date) -> list:
-    """
-    Holt Player Props für alle Ligen mit Odds-API-Abdeckung.
-    Gibt direkt verwendbare Prop-Builder-Kandidaten zurück.
-    """
-    candidates = []
-    processed = set()
-
-    # Robuster gegen Liste statt Dict (kann passieren wenn falsch übergeben)
-    if isinstance(fixtures_cache, list):
-        fixtures_cache = {}
-    for league in list((fixtures_cache or {}).keys()):
-        if league in processed or league not in LEAGUE_KEYS:
-            continue
-        processed.add(league)
-
-        for p in fetch_odds_api_player_props(league, target_date):
-            market = p.get("market", "")
-            odds = p.get("odds", 0)
-            side = p.get("side", "")
-            line = p.get("line")
-            player = p.get("player", "")
-
-            if "goal" in market and odds >= 1.50:
-                candidates.append({
-                    "player": player, "team": "", "match": p["match"],
-                    "league": league, "kickoff": p["kickoff"],
-                    "market": "Anytime Goalscorer",
-                    "stat_val": round(1/odds, 2), "mtype": "shots",
-                    "odds": odds, "_source": "odds_api",
-                })
-            elif "shots_on_target" in market and side == "Over":
-                candidates.append({
-                    "player": player, "team": "", "match": p["match"],
-                    "league": league, "kickoff": p["kickoff"],
-                    "market": f"{line}+ Shots on Target" if line else "1+ SOT",
-                    "stat_val": round(1/odds, 2), "mtype": "shots",
-                    "odds": odds, "_source": "odds_api",
-                })
-            elif "shots" in market and "on_target" not in market and side == "Over":
-                candidates.append({
-                    "player": player, "team": "", "match": p["match"],
-                    "league": league, "kickoff": p["kickoff"],
-                    "market": f"{line}+ Shots" if line else "2+ Shots",
-                    "stat_val": round(1/odds, 2), "mtype": "shots",
-                    "odds": odds, "_source": "odds_api",
-                })
-            elif "card" in market and odds >= 2.50:
-                candidates.append({
-                    "player": player, "team": "", "match": p["match"],
-                    "league": league, "kickoff": p["kickoff"],
-                    "market": "Player to be Booked",
-                    "stat_val": round(1/odds, 2), "mtype": "booking",
-                    "odds": odds, "_source": "odds_api",
-                })
-            elif "assist" in market and odds >= 2.00:
-                candidates.append({
-                    "player": player, "team": "", "match": p["match"],
-                    "league": league, "kickoff": p["kickoff"],
-                    "market": "Anytime Assist",
-                    "stat_val": round(1/odds, 2), "mtype": "shots",
-                    "odds": odds, "_source": "odds_api",
-                })
-            elif "tackle" in market and side == "Over":
-                candidates.append({
-                    "player": player, "team": "", "match": p["match"],
-                    "league": league, "kickoff": p["kickoff"],
-                    "market": f"{line}+ Tackles" if line else "2+ Tackles",
-                    "stat_val": round(1/odds, 2), "mtype": "tackles",
-                    "odds": odds, "_source": "odds_api",
-                })
-
-    if candidates:
-        log(f"   🎯 OddsAPI: {len(candidates)} Player Prop Kandidaten total")
-    return candidates
+    """Capture diagnostics, never turn anonymous prices into player candidates."""
+    if not isinstance(fixtures_cache, dict):
+        return []
+    for league in fixtures_cache:
+        if LEAGUE_KEYS.get(league) in _ODDS_API_SOCCER_PROP_SPORTS:
+            fetch_odds_api_player_props(league, target_date)
+    return []
 
 
 # 🆕 Round-Robin Counter für Football-Data Keys
@@ -21658,7 +21650,9 @@ def run_corners_and_scorer_bots(target_date, active_leagues, odds_data_cache, fi
                 # Quoten werden einmal pro Liga geladen/gecacht und nur als beobachtete
                 # Anytime-Goalscorer-Preise an die Scorer-Analyse weitergereicht.
                 _league_pin = _ntr_props_for_fixtures(_pinnacle_scorer_props, fixtures)
-                observed_scorer_props = list(fetch_odds_api_player_props(league, target_date) or []) + _league_pin
+                _odds_api_diagnostics = fetch_odds_api_player_props(league, target_date) or []
+                _sd["odds_api_diagnostic_prices"] = _sd.get("odds_api_diagnostic_prices", 0) + len(_odds_api_diagnostics)
+                observed_scorer_props = list(_league_pin)
                 if env("NETRATTLER_SCORER_KAMBI", "true").lower() in ("1", "true", "yes", "on"):
                     _kam = _ntr_kambi_scorer_props(fixtures, _kambi_state, int(env("NETRATTLER_SCORER_KAMBI_MATCHES", "40")))
                     _sd["kambi_scorer_quotes"] = _sd.get("kambi_scorer_quotes", 0) + len(_kam)
