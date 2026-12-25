@@ -198,7 +198,7 @@ def fetch_existing_keys(out, today, refresh_days):
     """
     from datetime import date, timedelta
     cutoff = (today - timedelta(days=refresh_days)).isoformat()
-    wanted, days = set(), []
+    wanted, days = {}, []
     for row in out:
         key, event, day = row.get("player_key"), row.get("event_id"), row.get("match_date")
         if not isinstance(key, str) or not key or not isinstance(day, str):
@@ -209,7 +209,7 @@ def fetch_existing_keys(out, today, refresh_days):
         except ValueError:
             return None
         if day < cutoff:
-            wanted.add((key, event))
+            wanted[event] = key
             days.append(day)
     if not wanted:
         return {}
@@ -237,9 +237,9 @@ def fetch_existing_keys(out, today, refresh_days):
             key, event = item.get("player_key"), item.get("event_id")
             if not isinstance(key, str) or not isinstance(event, str):
                 return None
-            if (key, event) in wanted:
-                if event in inventory:
-                    return None  # duplicate page/unstable inventory
+            if event in wanted:
+                if key != wanted[event] or event in inventory:
+                    return None  # conflicting identity or duplicate/unstable page
                 inventory[event] = (key, event[:10])
         off += len(part)
 
@@ -257,8 +257,10 @@ def plan_writes(out, existing, today=None, refresh_days=None):
         today = _date.fromisoformat(today)
     cutoff = (today - timedelta(days=refresh_days)).isoformat()
     wanted = {o["event_id"] for o in out}
+    if any(o["event_id"] in existing and existing[o["event_id"]][0] != o.get("player_key")
+           for o in out):
+        raise ValueError("conflicting game-log identity")
     write = [o for o in out if o["event_id"] not in existing
-             or existing[o["event_id"]][0] != o.get("player_key")
              or str(o.get("match_date") or "")[:10] >= cutoff]
     stale = sorted(e for e in existing if e not in wanted)
     return write, stale
@@ -316,7 +318,11 @@ def main():
     if existing is None:
         print("READ_FAILED: no existing-key inventory; refusing bulk writes and prune")
         return 1
-    write, _ = plan_writes(out, existing, today=today, refresh_days=refresh_days)
+    try:
+        write, _ = plan_writes(out, existing, today=today, refresh_days=refresh_days)
+    except ValueError:
+        print("READ_FAILED: conflicting game-log identity; refusing writes")
+        return 1
     run_start = datetime.now(timezone.utc).isoformat()
     for o in write:
         o["updated_at"] = run_start
