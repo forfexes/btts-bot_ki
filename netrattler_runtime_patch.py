@@ -86,9 +86,17 @@ def fetch_kambi_player_props_rich(home: str, away: str, brand: str = "ub") -> Li
                 params={"lang": "en_GB", "market": "GB"},
             )
         data = prop_sources._KAMBI_LIST_CACHE.get(list_key)
+        count = lambda stage: prop_sources._count_path(host, "kambi_prop_" + stage)
         if not data:
+            count("list_unavailable")
             continue
-        selected_event = prop_sources._select_kambi_prop_event(data, home, away)
+        if not isinstance(data, dict) or not isinstance(data.get("events"), list):
+            count("list_shape_invalid")
+            continue
+        if not data["events"]:
+            count("list_empty")
+            continue
+        selected_event = prop_sources._select_kambi_prop_event(data, home, away, count=count)
         if selected_event:
             event_id = selected_event["id"]
             host_used = host
@@ -100,36 +108,62 @@ def fetch_kambi_player_props_rich(home: str, away: str, brand: str = "ub") -> Li
 
     offer_key = (host_used, brand, str(event_id))
     offer, observed_at = prop_sources._kambi_prop_offer(offer_key, refresh_stale=True)
+    count = lambda stage: prop_sources._count_path(host_used, "kambi_prop_" + stage)
     if isinstance(offer, dict) and prop_sources._kambi_event_live(offer):
+        count("detail_live")
         return []
     if not offer:
+        count("detail_unavailable")
         return []
+    if not isinstance(offer, dict) or not isinstance(offer.get("betOffers"), list):
+        count("detail_shape_invalid")
+        return []
+    if not offer["betOffers"]:
+        count("detail_empty")
+        return []
+    count("detail_with_offers")
 
     match_name = f"{home} vs {away}"
     for bet_offer in offer.get("betOffers") or []:
+        count("offer_seen")
         market_text = _market_text(bet_offer)
         category = prop_sources.map_category(market_text)
         from netrattler_prop_routing import valid_market
         if not valid_market(category, market_text):
+            count("offer_unsupported")
             continue
+        count("offer_category_mapped")
         for outcome in bet_offer.get("outcomes") or []:
+            count("outcome_seen")
             label = str(outcome.get("label") or "")
             if label.lower() in {"under", "no"} or label.lower().startswith("under "):
+                count("outcome_wrong_side")
                 continue
             player = _participant(outcome)
-            if not player or not prop_sources._valid_player_candidate(player, home, away):
+            if not player:
+                count("outcome_missing_player")
+                continue
+            if not prop_sources._valid_player_candidate(player, home, away):
+                count("outcome_invalid_player")
                 continue
             try:
                 odds = float(outcome.get("odds", 0)) / 1000.0
             except (TypeError, ValueError):
+                count("outcome_price_invalid")
                 continue
             if odds <= 1.20:
+                count("outcome_price_below_minimum")
                 continue
             line = outcome.get("line")
             try:
                 line = float(line) / 1000.0 if line not in (None, "", 0) else prop_sources._line_from(label, 0.5)
             except (TypeError, ValueError):
                 line = prop_sources._line_from(label, 0.5)
+            evidence = native_quote(selected_event, bet_offer, outcome, detail=offer, brand=brand,
+                                    observed_at=observed_at, category=category, market=market_text,
+                                    player=player, line=float(line), odds=odds)
+            count("row_parsed")
+            count("row_native_evidence" if evidence.get("_kambi_observation") else "row_no_native_evidence")
             props.append({
                 "player": player,
                 "team": "",
@@ -141,9 +175,7 @@ def fetch_kambi_player_props_rich(home: str, away: str, brand: str = "ub") -> Li
                 "odds": odds,
                 "source": f"kambi_{brand}",
                 "real_observed_line": True,
-                **native_quote(selected_event, bet_offer, outcome, detail=offer, brand=brand,
-                               observed_at=observed_at, category=category, market=market_text,
-                               player=player, line=float(line), odds=odds),
+                **evidence,
             })
     return props
 
