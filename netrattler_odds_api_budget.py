@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import atexit
 import os
+import threading
 from datetime import datetime, timezone
 
 _INSTALLED = False
-_STATE = {"date": None, "used": 0, "loaded": False, "remaining": None, "dirty": False}
+_STATE = {"date": None, "used": 0, "loaded": False, "remaining": None, "dirty": False, "load_verified": False}
+_LOCAL = threading.local()
 HOST = "api.the-odds-api.com"
 PAID_MARKERS = ("/odds", "/scores", "/historical")
 
@@ -53,6 +55,7 @@ def _load(session_request):
     if _STATE["loaded"]:
         return
     _STATE["loaded"] = True
+    _STATE["load_verified"] = False
     _STATE["date"] = _today()
     url, key = _sb()
     if not (url and key):
@@ -62,11 +65,20 @@ def _load(session_request):
             "select": "info,ts", "info->>probe": "eq.odds_api_budget", "info->>date": f"eq.{_STATE['date']}",
             "order": "ts.desc", "limit": "1"},
             headers={"apikey": key, "Authorization": f"Bearer {key}"}, timeout=10)
-        rows = r.json() if r.ok else []
+        if not r.ok:
+            return
+        rows = r.json()
+        if not isinstance(rows, list):
+            return
         if rows:
             info = rows[0].get("info") or {}
-            _STATE["used"] = int(info.get("used") or 0)
-            _STATE["remaining"] = info.get("remaining")
+            used = int(info["used"])
+            remaining = info.get("remaining")
+            if used < 0 or (remaining is not None and int(remaining) < 0):
+                return
+            _STATE["used"] = used
+            _STATE["remaining"] = remaining
+        _STATE["load_verified"] = True
     except Exception:
         pass
 
@@ -97,12 +109,42 @@ def blocked() -> str:
     return ""
 
 
-def record(headers) -> None:
+def _allow_reserved_cost(max_cost, provider_remaining) -> bool:
+    """Conservative pre-call credit guard; never use an unverified day ledger."""
+    if not _STATE.get("load_verified") or _STATE.get("date") != _today():
+        return False
+    if not isinstance(max_cost, int) or isinstance(max_cost, bool) or max_cost <= 0:
+        return False
     try:
-        last = int((headers or {}).get("x-requests-last", 1) or 1)
+        rem = int(provider_remaining)
+        if _STATE["remaining"] is not None:
+            rem = min(rem, int(_STATE["remaining"]))
+        return (_STATE["used"] + max_cost <= _cap() and rem - max_cost >= _reserve())
     except (TypeError, ValueError):
-        last = 1
-    _STATE["used"] += max(0, last)
+        return False
+
+
+def reserve_player_prop_cost(max_cost, provider_remaining) -> bool:
+    """Request a thread-local reservation consumed by the installed paid wrapper."""
+    import requests
+    if not _INSTALLED:
+        return False
+    _load(requests.request)
+    if not _allow_reserved_cost(max_cost, provider_remaining):
+        return False
+    _LOCAL.player_reservation = (max_cost, provider_remaining)
+    return True
+
+
+def record(headers, fallback_last=1) -> None:
+    try:
+        raw_last = (headers or {}).get("x-requests-last")
+        last = int(raw_last) if raw_last is not None else fallback_last
+        if last < 0:
+            last = fallback_last
+    except (TypeError, ValueError):
+        last = fallback_last
+    _STATE["used"] += last
     try:
         rem = (headers or {}).get("x-requests-remaining")
         if rem is not None:
@@ -124,7 +166,11 @@ def install() -> bool:
         if not is_paid(url):
             return orig(self, method, url, *args, **kwargs)
         _load(lambda m, u, **kw: orig(self, m, u, **kw))
+        player_reservation = getattr(_LOCAL, "player_reservation", None)
+        _LOCAL.player_reservation = None
         why = blocked()
+        if player_reservation and not _allow_reserved_cost(*player_reservation):
+            why = "Player-Prop Maximalverbrauch überschreitet Budget/Reserve"
         if why:
             resp = requests.models.Response()
             resp.status_code = 429
@@ -132,8 +178,13 @@ def install() -> bool:
             resp.url = str(url)
             resp.headers["x-netrattler-budget"] = "blocked"
             return resp
-        resp = orig(self, method, url, *args, **kwargs)
-        record(resp.headers)
+        try:
+            resp = orig(self, method, url, *args, **kwargs)
+        except Exception:
+            if player_reservation:
+                record({}, fallback_last=player_reservation[0])
+            raise
+        record(resp.headers, fallback_last=player_reservation[0] if player_reservation else 1)
         return resp
 
     rs.Session.request = request
