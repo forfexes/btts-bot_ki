@@ -99,7 +99,9 @@ def test_missing_provider_receipt_is_rejected_first(monkeypatch):
     stats = {}
     assert gate.builder_leg_filter("2026-12-14", stats)(Leg(quote_id="")) is False
     assert gate.builder_leg_filter("2026-12-14", stats)(Leg(odds_observed=None)) is False
-    assert stats == {"missing_provider_receipt": 2} and calls == []
+    assert stats == {"missing_provider_receipt": 2,
+                     "missing_provider_receipt_fields_multi_count": {
+                         "quote_id": 1, "odds_observed_not_true": 1}} and calls == []
 
 
 def test_funnel_keeps_card_gate_count_after_clear():
@@ -128,5 +130,31 @@ def test_anonymous_and_observed_alternative_never_share_gate_verdict(monkeypatch
         for leg, accepted in (reversed(legs) if reverse else legs):
             assert allow(leg) is accepted
         assert allow(legs[1][0]) is True  # exact duplicate is still cached
-        assert stats == {"missing_provider_receipt": 1, "ok": 1}
+        assert stats == {"missing_provider_receipt": 1, "ok": 1,
+                         "missing_provider_receipt_fields_multi_count": {
+                             "quote_id": 1, "odds_observed_not_true": 1}}
         assert calls == ["photo"]
+
+
+def test_same_leg_is_checked_once_for_missing_receipt_columns(monkeypatch):
+    calls = _patch(monkeypatch)
+    stats = {}
+    allow = gate.builder_leg_filter("2026-12-14", stats)
+    absent = Leg(fixture_id="", home_id=None, away_id=" ", player_id="", quote_id="",
+                 odds_observed="true", quote_observed_at=None)
+    assert allow(absent) is False
+    assert allow(absent) is False  # exact same receipt is cached
+    assert allow(Leg(away_id="2")) is False
+    assert allow(Leg(fixture_id="")) is False
+    assert stats == {
+        "missing_provider_receipt": 3,
+        "missing_provider_receipt_fields_multi_count": {
+            "fixture_id": 2, "home_id": 1, "away_id": 1, "player_id": 1,
+            "quote_id": 1, "odds_observed_not_true": 1, "quote_observed_at": 1,
+            "home_away_id_conflict": 1,
+        },
+    }
+    assert calls == []
+    assert allow(Leg()) is True
+    assert stats["ok"] == 1
+    assert calls == ["photo"]
