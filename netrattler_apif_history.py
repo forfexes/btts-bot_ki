@@ -337,11 +337,13 @@ class Importer:
         return mb
 
     def api(self, path, params):
+        self._last_api_outcome = None
         if self.calls >= self.max_calls:
             raise RuntimeError('History API budget reached')
         r = None
         for attempt in range(2):
             if self.calls >= self.max_calls:
+                self._last_api_outcome = "transport_budget_exhausted"
                 return []  # a retry may not exceed the same actual request cap
             self.calls += 1
             try:
@@ -350,8 +352,11 @@ class Importer:
             except (requests.exceptions.Timeout, requests.exceptions.ConnectionError):
                 if attempt == 1:
                     print('API timeout, skipping call:', path)
+                    self._last_api_outcome = "transport_unavailable"
                     return []
-        return checked_response(r)
+        result = checked_response(r)
+        self._last_api_outcome = "provider_response"
+        return result
 
     def rest(self, table, params):
         r = requests.get(self.sb + '/rest/v1/' + table, headers=self.h, params=params, timeout=30)
@@ -443,7 +448,13 @@ class Importer:
                     existing_coverage_unknown += 1
                 if not existing and not capture_schema_unavailable:
                     reasons=[]
-                    rows = verified_fixture_player_rows(self.api('/fixtures/players', {'fixture':fid}), fx, reasons)
+                    self._last_api_outcome = None
+                    payload = self.api('/fixtures/players', {'fixture':fid})
+                    if self._last_api_outcome in ("transport_budget_exhausted","transport_unavailable"):
+                        reasons.append(self._last_api_outcome)
+                        rows=[]
+                    else:
+                        rows = verified_fixture_player_rows(payload, fx, reasons)
                     if capture_proof and rows:
                         rows = compact_fixture_observations(rows, fx, today.isoformat())
                         if rows and not all(compact_receipt_valid(row) for row in rows):
