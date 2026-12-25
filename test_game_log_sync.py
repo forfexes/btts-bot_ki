@@ -247,3 +247,218 @@ class BoundedInventoryTests(unittest.TestCase):
         self.assertEqual(get.call_count, 2)
         self.assertEqual(get.call_args_list[0].kwargs["params"]["and"], f"(event_id.gte.{old_day},event_id.lt.{(day - timedelta(days=9)).isoformat()})")
         delete.assert_not_called()
+
+
+class PassBridgeTests(unittest.TestCase):
+    def setUp(self):
+        from datetime import datetime,timedelta,timezone
+        self.today=datetime.now(timezone.utc).date()
+        self.day=(self.today-timedelta(days=1)).isoformat()
+
+    def raw(self,**extra):
+        row={"source":"apif","match_id":"apif:92","player_id":15630,"player_name":"K. Mendoza",
+             "team":"Home","league":"League","match_date":self.day,"minutes":90}
+        row.update(extra)
+        return row
+
+    def target(self,**extra):
+        row=dict(g.to_log_row(self.raw()),passes=None)
+        row.update(extra)
+        return row
+
+    def source(self,**extra):
+        row={"fixture_id":92,"player_id":15630,"player_name":"K. Mendoza","team":"Home",
+             "match_date":self.day,"minutes":90,"passes":0}
+        row.update(extra)
+        return row
+
+    def page(self,rows,status=200,cr=None):
+        from unittest.mock import Mock
+        headers={"Content-Range":cr} if cr else {}
+        return Mock(status_code=status,headers=headers,json=lambda:rows)
+
+    def run_bridge(self,targets,raw,source,returned,canonical=None,source_cr=None,source_status=200,patch_status=200,native=None):
+        from unittest.mock import patch
+        if canonical is None: canonical=g.build_canonical(raw)
+        cr=source_cr or (f"0-{len(source)-1}/{len(source)}" if source else "*/0")
+        native=[self.raw()] if native is None else native
+        native_cr=f"0-{len(native)-1}/{len(native)}" if native else "*/0"
+        with patch.multiple(g,SB="https://example.invalid",SK="fake"), \
+             patch.object(g,"_pass_windows",return_value=[(self.day,self.day)]), \
+             patch.object(g.requests,"get",side_effect=[self.page(targets),self.page(native,cr=native_cr),self.page(source,source_status,cr)]) as get, \
+             patch.object(g.requests,"patch",return_value=self.page(returned,patch_status)) as write, \
+             patch.object(g.requests,"post") as post:
+            n=g.repair_recent_passes(raw,canonical,self.today)
+        post.assert_not_called()
+        return n,get,write
+
+    def test_exact_measured_zero_and_positive_minimal_null_only_patch(self):
+        for passes in (0,37):
+            with self.subTest(passes=passes):
+                target=self.target()
+                n,get,write=self.run_bridge([target],[self.raw()],[self.source(passes=passes)],
+                                            [dict(target,passes=float(passes))])
+                self.assertEqual(n,1)
+                self.assertEqual(get.call_count,3); write.assert_called_once()
+                params=get.call_args_list[2].kwargs["params"]
+                self.assertEqual(params["match_date"],"eq."+self.day)
+                self.assertEqual(params["player_id"],"in.(15630)")
+                self.assertNotIn("fixture_id",params) # detect same-day second fixture
+                self.assertEqual(get.call_args_list[2].kwargs["headers"]["Prefer"],"count=exact")
+                self.assertEqual(write.call_args.kwargs["json"],{"passes":passes})
+                filters=write.call_args.kwargs["params"]
+                self.assertEqual(filters,{"player_key":"eq.k mendoza","event_id":"eq."+self.day+":k mendoza",
+                    "player_id":"eq.15630","player_name":"eq.K. Mendoza","source":"eq.apif","match_date":"eq."+self.day,
+                    "team":"eq.Home","league":"eq.League","minutes":"eq.90","passes":"is.null","select":g.PASS_TARGET_FIELDS})
+                self.assertEqual(write.call_args.kwargs["headers"]["Prefer"],"return=representation")
+
+    def test_raw_or_canonical_same_day_identity_conflicts_never_query_source(self):
+        original=self.raw(); target=self.target()
+        cases=[
+            [original,self.raw(match_id="apif:999")],
+            [original,self.raw(player_id=2)],
+            [original,self.raw(source="espn",match_id="espn:12",player_id=23)],
+            [original,self.raw(match_id="apif:5",player_name="Different Name")],
+            [self.raw(match_id="unknown:92")],
+            [self.raw(team="Other")],
+            [self.raw(minutes=70)],
+        ]
+        for raw in cases:
+            with self.subTest(raw=raw):
+                n,get,write=self.run_bridge([target],raw,[self.source()],[])
+                self.assertEqual(n,0); get.assert_called_once(); write.assert_not_called()
+        n,get,write=self.run_bridge([target],[original],[self.source()],[],
+                                    canonical=[dict(target,source="apif+history")])
+        self.assertEqual(n,0); get.assert_called_once(); write.assert_not_called()
+
+    def test_native_history_recheck_rejects_new_conflict_or_missing_row(self):
+        target=self.target()
+        for native in ([],[self.raw(match_id="apif:999")],[self.raw(),self.raw(match_id="apif:999")],
+                       [self.raw(team="Other")],[self.raw(minutes=89)]):
+            n,get,write=self.run_bridge([target],[self.raw()],[self.source()],[],native=native)
+            self.assertEqual(n,0); self.assertEqual(get.call_count,2); write.assert_not_called()
+
+    def test_source_missing_wrong_fixture_id_or_same_day_duplicate_never_patch(self):
+        target=self.target()
+        for source in ([],[self.source(fixture_id=12)],[self.source(player_id=8)],
+                       [self.source(team="Other")],[self.source(minutes=80)],
+                       [self.source(passes=None)],[self.source(passes=False)],[self.source(passes=-1)],
+                       [self.source(),self.source(fixture_id=999)]):
+            with self.subTest(source=source):
+                n,get,write=self.run_bridge([target],[self.raw()],source,[])
+                self.assertEqual(n,0); write.assert_not_called()
+
+    def test_incomplete_source_scan_denial_and_patch_readback_race(self):
+        target=self.target()
+        for cr,status in (("0-0/2",206),("0-0/*",206),("0-0/1",402)):
+            with self.subTest(cr=cr,status=status):
+                n,get,write=self.run_bridge([target],[self.raw()],[self.source()],[],
+                                            source_cr=cr,source_status=status)
+                self.assertEqual(n,0); write.assert_not_called()
+        for returned,status in (([],200),([dict(target,passes=1)],200),([],402)):
+            n,get,write=self.run_bridge([target],[self.raw()],[self.source()],returned,patch_status=status)
+            self.assertEqual(n,0); write.assert_called_once()
+        # A stored measurement fails the candidate predicate; never overwritten.
+        n,get,write=self.run_bridge([dict(target,passes=12)],[self.raw()],[self.source()],[])
+        self.assertEqual(n,0); get.assert_called_once(); write.assert_not_called()
+
+    def test_missing_identity_candidate_does_not_block_other_valid_target(self):
+        target=self.target()
+        missing=dict(target,event_id=self.day+":other",player_key="other",player_name="Other",league=None)
+        n,get,write=self.run_bridge([missing,target],[self.raw()],[self.source()],[dict(target,passes=0)])
+        self.assertEqual(n,1); write.assert_called_once()
+
+    def test_actual_main_schedule_runs_bridge_after_successful_normal_sync(self):
+        from unittest.mock import Mock,patch
+        row=self.raw(); target=self.target()
+        with patch.multiple(g,SB="https://example.invalid",SK="fake",fetch_all=Mock(return_value=[row]),
+                            fetch_existing_keys=Mock(return_value={}),sync_update=Mock(return_value=(1,0))), \
+             patch.dict(g.os.environ,{"GAME_LOG_REPAIR_PASSES":"1"}), \
+             patch.object(g,"_pass_windows",return_value=[(self.day,self.day)]), \
+             patch.object(g.requests,"get",side_effect=[self.page([target]),self.page([row],cr="0-0/1"),self.page([self.source()],cr="0-0/1")]) as get, \
+             patch.object(g.requests,"patch",return_value=self.page([dict(target,passes=0)])) as write:
+            self.assertEqual(g.main(),0)
+            self.assertNotIn("passes",g.sync_update.call_args.args[0][0])
+        self.assertEqual(get.call_count,3); write.assert_called_once()
+        with patch.multiple(g,SB="https://example.invalid",SK="fake",fetch_all=Mock(return_value=[row]),
+                            fetch_existing_keys=Mock(return_value={}),sync_update=Mock(return_value=(0,75))), \
+             patch.dict(g.os.environ,{"GAME_LOG_REPAIR_PASSES":"1"}), patch.object(g,"repair_recent_passes") as repair:
+            self.assertEqual(g.main(),75); repair.assert_not_called()
+
+    def test_caps_count_attempts_and_native_fixture_limit(self):
+        from unittest.mock import patch
+        # First run: 51 players, one native fixture. Race removes all matching NULLs:
+        # cap attempts, not just acknowledged writes.
+        raw=[]; target=[]; daily=[]
+        for i in range(51):
+            name=f"Player {chr(65+i//26)}{chr(65+i%26)}"
+            r=self.raw(player_id=100+i,player_name=name)
+            raw.append(r); target.append(dict(g.to_log_row(r),passes=None))
+            daily.append(self.source(player_id=100+i,player_name=name))
+        with patch.multiple(g,SB="https://example.invalid",SK="fake"), \
+             patch.object(g,"_pass_windows",return_value=[(self.day,self.day)]), \
+             patch.object(g.requests,"get",side_effect=[self.page(target),self.page(raw,cr="0-50/51"),
+                                                        self.page(daily,cr="0-50/51")]) as get, \
+             patch.object(g.requests,"patch",return_value=self.page([])) as write:
+            self.assertEqual(g.repair_recent_passes(raw,g.build_canonical(raw),self.today),0)
+        self.assertEqual(get.call_count,3); self.assertEqual(write.call_count,50)
+        # Second run: six distinct fixtures; only first five are confirmed/queried.
+        raw=[];target=[];daily=[]
+        for i in range(6):
+            name=f"Player {chr(65+i)}"
+            r=self.raw(player_id=100+i,match_id=f"apif:{92+i}",player_name=name)
+            raw.append(r);target.append(dict(g.to_log_row(r),passes=None))
+            daily.append(self.source(player_id=100+i,fixture_id=92+i,player_name=name))
+        with patch.multiple(g,SB="https://example.invalid",SK="fake"), \
+             patch.object(g,"_pass_windows",return_value=[(self.day,self.day)]), \
+             patch.object(g.requests,"get",side_effect=[self.page(target),self.page(raw[:5],cr="0-4/5"),
+                                                        self.page(daily[:5],cr="0-4/5")]) as get, \
+             patch.object(g.requests,"patch",return_value=self.page([])) as write:
+            self.assertEqual(g.repair_recent_passes(raw,g.build_canonical(raw),self.today),0)
+        self.assertEqual(write.call_count,5)
+        self.assertEqual(get.call_args_list[1].kwargs["params"]["player_id"],"in.(100,101,102,103,104)")
+
+    def test_rotating_windows_cover_each_recent_day(self):
+        from datetime import date,timedelta
+        starts=[]
+        for i in range(14):
+            today=self.today+timedelta(days=i)
+            windows=list(g._pass_windows(today))
+            starts.append((date.fromisoformat(windows[0][0])-(today-timedelta(days=14))).days)
+            days=[]
+            for low,high in windows:
+                a,b=date.fromisoformat(low),date.fromisoformat(high)
+                days.extend(a+timedelta(days=j) for j in range((b-a).days+1))
+            self.assertEqual(sorted(days),[today-timedelta(days=j) for j in range(14,0,-1)])
+        self.assertEqual(set(starts),set(range(14)))
+
+    def test_sync_unknown_passes_never_sent_as_null(self):
+        from unittest.mock import Mock,patch
+        target=self.target()
+        with patch.object(g.requests,"post",return_value=Mock(ok=True)) as post:
+            self.assertEqual(g.sync_update([target]),(1,0))
+        self.assertNotIn("passes",post.call_args.kwargs["json"][0])
+        self.assertIsNone(target["passes"])
+
+
+class PassRepairQuotaScopeTests(unittest.TestCase):
+    def test_real_wrapper_scoped_single_transport_and_restored_normal_retry(self):
+        from unittest.mock import Mock,patch
+        import netrattler_quota_retry as q
+        for method in ("GET","PATCH"):
+            with self.subTest(method=method), \
+                 patch.dict(q.os.environ,{"NETRATTLER_QUOTA_RETRY":"1","NETRATTLER_QUOTA_RETRIES":"1"}), \
+                 patch.object(q,"_INSTALLED",False),patch.object(q,"_FAILED_ROUNDS",0), \
+                 patch.object(q.time,"sleep") as sleep, \
+                 patch.object(g.requests.sessions.Session,"send",side_effect=[
+                    Mock(status_code=402),Mock(status_code=402),Mock(status_code=200)]) as send:
+                self.assertTrue(q.install())
+                request=Mock(method=method,url="https://example.invalid/rest/v1/player_game_log")
+                # Exception still restores default wrapper policy.
+                with self.assertRaises(ValueError):
+                    with q.without_retries():
+                        self.assertEqual(g.requests.sessions.Session().send(request).status_code,402)
+                        send.assert_called_once(); sleep.assert_not_called()
+                        raise ValueError("test")
+                self.assertEqual(g.requests.sessions.Session().send(request).status_code,200)
+                self.assertEqual(send.call_count,3); sleep.assert_called_once()
