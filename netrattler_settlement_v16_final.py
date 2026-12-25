@@ -2833,6 +2833,11 @@ def settle_tip(tip: Dict[str, Any], results: Sequence[Dict[str, Any]], player_st
     tid = tip_id(tip)
     result = find_result(tip, results)
     leg_payload: List[Dict[str, Any]] = []
+    from netrattler_learning_receipts import learning_leg_from_result
+    learning_single_kind = None
+    learning_leg_evidence = []
+    team_result_categories = {"corners", "team_corners", "match_corners", "team_cards", "match_cards", "team_shots", "match_sot"}
+    score_result_categories = {"btts", "btts_ht", "over_goals", "half_goals_1st", "half_goals_2nd", "match_goals", "result", "double_chance"}
 
     if group in {"combo", "combo_multi", "builder"}:
         legs = legs_of(tip)
@@ -2853,10 +2858,16 @@ def settle_tip(tip: Dict[str, Any], results: Sequence[Dict[str, Any]], player_st
                         and _strict_team_match(base_away, leg_away)):
                     leg_result = result
             category = category_of(merged)
+            learning_kind = None
             if category or group == "builder":
                 status, reason = settle_player_market(merged, player_stats, leg_result)
+                if category in team_result_categories:
+                    learning_kind = "team_stat"
+                elif category in score_result_categories:
+                    learning_kind = "score"
             elif leg_result:
                 status, reason = settle_score_market(merged, leg_result)
+                learning_kind = "score"
             else:
                 status, reason = "pending", "kein exaktes Result gefunden"
             wins += status == "win"
@@ -2867,6 +2878,9 @@ def settle_tip(tip: Dict[str, Any], results: Sequence[Dict[str, Any]], player_st
             leg_payload.append({"leg": leg, "status": status, "reason": reason,
                                 "result_source": str((leg_result or {}).get("result_source") or raw_leg_result.get("_result_table") or raw_leg_result.get("source") or ""),
                                 "result_fixture_id": str(raw_leg_result.get("fixture_id") or raw_leg_result.get("event_id") or "")})
+            proof = learning_leg_from_result(leg, leg_result, status, learning_kind)
+            if proof:
+                learning_leg_evidence.append({"index": len(leg_payload)-1, "receipt": proof})
         # void-Beine (Spieler ohne Einsatz) zaehlen nicht; nur voids -> void statt faelschlich "win"
         status = "loss" if losses else "pending" if pending else "void" if not wins else "win"
         reason = f"{wins}/{len(legs)} Legs gewonnen · {losses} verloren · {pending} offen" + (f" · {voids} void" if voids else "")
@@ -2874,8 +2888,13 @@ def settle_tip(tip: Dict[str, Any], results: Sequence[Dict[str, Any]], player_st
         category = category_of(tip)
         if category and group in {"props", "corners", "scorer"}:
             status, reason = settle_player_market(tip, player_stats, result)
+            if category in team_result_categories:
+                learning_single_kind = "team_stat"
+            elif category in score_result_categories:
+                learning_single_kind = "score"
         elif result:
             status, reason = settle_score_market(tip, result)
+            learning_single_kind = "score"
         else:
             status, reason = "pending", "kein exaktes Result gefunden"
 
@@ -2924,6 +2943,13 @@ def settle_tip(tip: Dict[str, Any], results: Sequence[Dict[str, Any]], player_st
     ht_away = result.get("away_score_ht") if isinstance(result, dict) else None
     raw_result = (result.get("raw") if isinstance(result, dict) else None) or {}
     result_source = str((result or {}).get("result_source") or unpack(raw_result).get("_result_table") or unpack(raw_result).get("source") or "")
+    raw_evidence = {"result_source": result_source, "strict_match": True,
+                    "result_fixture_id": str(unpack(raw_result).get("fixture_id") or unpack(raw_result).get("event_id") or "")}
+    proof = learning_leg_from_result(data, result, status, learning_single_kind)
+    if proof:
+        raw_evidence["learning_result_leg"] = proof
+    if learning_leg_evidence:
+        raw_evidence["learning_result_legs"] = learning_leg_evidence
 
     return {
         "settlement_id": stable_settlement_id(tip),
@@ -2951,8 +2977,7 @@ def settle_tip(tip: Dict[str, Any], results: Sequence[Dict[str, Any]], player_st
         "group_key": str(data.get("group_key") or group),
         "telegram_chat_id": anyv(data, ["telegram_chat_id", "chat_id", "tg_chat_id", "channel_id"], None),
         "telegram_msg_id": anyv(data, ["telegram_msg_id", "telegram_message_id", "message_id", "tg_message_id"], None),
-        "raw": {"result_source": result_source, "strict_match": True,
-                "result_fixture_id": str(unpack(raw_result).get("fixture_id") or unpack(raw_result).get("event_id") or "")},
+        "raw": raw_evidence,
         "settled_at": NOW.isoformat() if status in {"win", "loss", "void"} else None,
     }
 
@@ -3655,6 +3680,10 @@ _MATCH_RESULT_VOLATILE = ("raw", "match_score", "result_source", "_result_table"
 
 
 def _cmp_field(key: str, value: Any) -> str:
+    # Learning-only evidence accompanies actual new/changed settlements. It
+    # must never by itself rewrite a historical row or trigger a Telegram edit.
+    if key == "raw" and isinstance(value, dict):
+        value = {k: v for k, v in value.items() if k not in ("learning_result_leg", "learning_result_legs")}
     # match_result is a TEXT column: the stored value comes back as a JSON string.
     if key == "match_result" and isinstance(value, str) and value.strip()[:1] in ("{", "["):
         try:

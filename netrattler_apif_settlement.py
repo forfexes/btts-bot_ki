@@ -7,6 +7,7 @@ from datetime import datetime,timedelta,timezone
 import requests
 from netrattler_apif_response import checked_response,number
 from netrattler_apif_history import player_rows,corner_row
+from netrattler_learning_receipts import native_apif_receipt
 
 BASE='https://v3.football.api-sports.io'
 # Markets that the full-time/half-time score already decides: no detail calls needed.
@@ -93,6 +94,9 @@ def collect(tips,match_parts,row_date,same,log=print):
                  'event_id':str(fid),'match_date':day,'home_team':home,'away_team':away,
                  'home_score':hs,'away_score':aw,'home_score_ht':number(half.get('home')),
                  'away_score_ht':number(half.get('away'))}
+            native_learning_result=native_apif_receipt(fx)
+            if native_learning_result:
+                row['_native_learning_result']=native_learning_result
             if need_players and calls<ceiling:
                 try:
                     for p in player_rows(api('/fixtures/players',{'fixture':fid}),fx):

@@ -216,7 +216,7 @@ jobs:
           python-version: '3.11'
       - run: python -m pip install -r requirements_train.txt
       - name: Chronological calibration and actual XGBoost holdout tests
-        run: python -m unittest -v test_netrattler_day_calibration test_train_honest_eval
+        run: python -m unittest -v test_netrattler_day_calibration test_train_honest_eval test_netrattler_autolearn_promotion test_netrattler_learning_receipts
   telegram-sandbox:
     runs-on: ubuntu-latest
     timeout-minutes: 15

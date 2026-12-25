@@ -18,16 +18,18 @@ import math
 import os
 import re
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timezone, time as day_time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from netrattler_learning_engine import SupabaseRest, clamp, norm, to_float
+from netrattler_learning_receipts import valid_learning_leg
 
 MODEL_FILE = Path(os.getenv("NETRATTLER_AUTOML_MODEL_FILE", "netrattler_autolearn_registry.json"))
 REPORT_FILE = Path(os.getenv("NETRATTLER_AUTOML_REPORT_FILE", "netrattler_autolearn_report.json"))
 MIN_GLOBAL = int(os.getenv("NETRATTLER_AUTOML_MIN_GLOBAL", "80"))
 MIN_GROUP = int(os.getenv("NETRATTLER_AUTOML_MIN_GROUP", "60"))
+PROMOTION_EVALUATION = "fixture_day_later_holdout_v1"
 N_HASH = 32
 NUMERIC_FEATURES = (
     "raw_probability", "implied_probability", "log_odds", "edge",
@@ -115,13 +117,68 @@ def _market_group(value: Any) -> str:
     return (text.replace(" ", "_")[:48] or "unknown")
 
 
+def _aware_time(value: Any) -> Optional[datetime]:
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return parsed.astimezone(timezone.utc) if parsed.tzinfo is not None else None
+    except ValueError:
+        return None
+
+
+def _promotion_receipt(event, payload, y, legs):
+    """Exact source-native leg result receipts; old pick hashes are not fixtures."""
+    event_id = event.get("event_id")
+    if not isinstance(event_id, str) or not re.fullmatch(r"[a-f0-9]{40}", event_id):
+        return None
+    # Use the original tip's timestamp, never the learning import's created_at.
+    issued = _aware_time(payload.get("issued_at") or payload.get("created_at"))
+    settled = _aware_time(payload.get("settled_at"))
+    top_settled = _aware_time(event.get("settled_at"))
+    if not issued or not settled or (event.get("settled_at") and top_settled != settled):
+        return None
+    raw_legs = payload.get("legs_payload")
+    if not isinstance(raw_legs, list) or len(raw_legs) != legs or not raw_legs:
+        return None
+    ids, kickoffs, outcomes = set(), [], []
+    for item in raw_legs:
+        if not valid_learning_leg(item):
+            return None
+        leg = item.get("leg")
+        if not isinstance(leg, Mapping):
+            return None
+        fixture = leg.get("fixture_id")
+        result = item.get("result_fixture_id")
+        # Direct provider evidence only; generic match_results is not an ID namespace.
+        if (str(leg.get("fixture_provider") or "") != "api-football"
+                or item.get("result_source") != "apifootball_settlement"
+                or isinstance(fixture, bool) or isinstance(result, bool)
+                or not re.fullmatch(r"[1-9][0-9]*", str(fixture))
+                or str(fixture) != str(result)):
+            return None
+        kickoff = _aware_time(leg.get("kickoff"))
+        quote_at = _aware_time(leg.get("quote_observed_at"))
+        if not kickoff or not quote_at or not quote_at <= issued < kickoff < settled:
+            return None
+        ids.add("api-football:" + str(fixture))
+        kickoffs.append(kickoff)
+        outcomes.append(item["status"] == "win")
+    # A cross-day ticket could share fixtures across partitions; defer it.
+    if len({kickoff.date() for kickoff in kickoffs}) != 1 or int(all(outcomes)) != y:
+        return None
+    return {"event_id": event_id, "fixtures": sorted(ids),
+            "fixture_day": kickoffs[0].date().isoformat(),
+            "settled_at": settled.isoformat(), "issued_at": issued.isoformat()}
+
+
 def _canonical_event(event: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     outcome = event.get("outcome")
     try:
         y = int(outcome)
     except (TypeError, ValueError):
         return None
-    if y not in (0, 1):
+    if y not in (0, 1) or isinstance(outcome, bool) or str(outcome) not in ("0", "1"):
         return None
     payload = _payload(event)
     odds = to_float(_first(event, payload, "odds", "bet365_quote", "oddsYes"), 0.0)
@@ -140,6 +197,7 @@ def _canonical_event(event: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     implied = _clip(1.0 / odds)
     return {
         "y": y,
+        "promotion_receipt": _promotion_receipt(event, payload, y, legs),
         "date": date_value,
         "market": market,
         "market_group": _market_group(market),
@@ -167,13 +225,22 @@ def load_training_rows(db: Optional[SupabaseRest] = None, limit: int = 100000) -
     db = db or SupabaseRest()
     raw = db.get("netrattler_learning_events", order="tip_date.asc", limit_total=limit) if db.enabled else []
     rows = [row for row in (_canonical_event(item) for item in raw) if row]
-    dedup: Dict[str, Dict[str, Any]] = {}
+    # Preserve native learning-event identity; do not collapse different fixtures
+    # just because odds, probability, date and observed label happen to match.
+    dedup = {}
+    conflicted = set()
+    unproven = []
     for row in rows:
-        key = "|".join(str(row.get(k, "")) for k in (
-            "date", "market_group", "league", "player", "source", "odds_bucket", "raw_probability", "y"
-        ))
+        receipt = row.get("promotion_receipt")
+        if not receipt:
+            unproven.append(row)
+            continue
+        key = receipt["event_id"]
+        if key in dedup and dedup[key] != row:
+            conflicted.add(key)
         dedup[key] = row
-    return sorted(dedup.values(), key=lambda row: row.get("date") or "")
+    return sorted(unproven + [row for key, row in dedup.items() if key not in conflicted],
+                  key=lambda row: row.get("date") or "")
 
 
 def _vector(row: Mapping[str, Any]) -> List[float]:
@@ -224,7 +291,25 @@ def _serialise(pipe: Any, calibrator: Any, metrics: Mapping[str, Any], n: int) -
     }
 
 
-def _fit_candidate(rows: List[Dict[str, Any]], folds: int = 5) -> Optional[Dict[str, Any]]:
+def _independent_receipt_rows(rows):
+    """Reject overlapping fixture sets instead of giving repeated tickets extra credit."""
+    candidates = []
+    counts = {}
+    for row in rows:
+        receipt = row.get("promotion_receipt")
+        if not isinstance(receipt, Mapping):
+            continue
+        candidates.append(row)
+        for fixture in receipt["fixtures"]:
+            counts[fixture] = counts.get(fixture, 0) + 1
+    return sorted([row for row in candidates
+                   if all(counts[fixture] == 1 for fixture in row["promotion_receipt"]["fixtures"])],
+                  key=lambda row: (row["promotion_receipt"]["fixture_day"], row["promotion_receipt"]["event_id"]))
+
+
+def _fit_candidate(rows: List[Dict[str, Any]], folds: int = 5,
+                   champion: Optional[Mapping[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    rows = _independent_receipt_rows(rows)
     if len(rows) < 40 or len({row["y"] for row in rows}) < 2:
         return None
     try:
@@ -237,50 +322,95 @@ def _fit_candidate(rows: List[Dict[str, Any]], folds: int = 5) -> Optional[Dict[
         return None
     X = np.asarray([_vector(row) for row in rows], dtype=float)
     y = np.asarray([row["y"] for row in rows], dtype=int)
+    if not np.isfinite(X).all():
+        return None
     n = len(rows)
+    days = [r["promotion_receipt"]["fixture_day"] for r in rows]
+    known = [_aware_time(r["promotion_receipt"]["settled_at"]) for r in rows]
+    issued = [_aware_time(r["promotion_receipt"]["issued_at"]) for r in rows]
+
+    def day_start(day):
+        return datetime.combine(datetime.fromisoformat(day).date(), day_time.min, tzinfo=timezone.utc)
+
+    # Original approximate fold sizes, but never cut a fixture day in half.
     test_size = max(10, n // (folds + 2))
     first = max(30, n - folds * test_size)
-    starts = list(range(first, n, test_size))
-    oof_y: List[int] = []
-    oof_raw: List[float] = []
-    oof_indices: List[int] = []
-    for start in starts:
-        end = min(n, start + test_size)
-        if end <= start or len(set(y[:start])) < 2:
+    boundaries = sorted({next(i for i, day in enumerate(days) if day == days[j])
+                         for j in range(first, n, test_size)})
+    boundaries = [i for i in boundaries if i >= 30] + [n]
+    if len(boundaries) < 3:
+        return None
+    eval_start = boundaries[-2]
+    eval_idxs = list(range(eval_start, n))
+    cutoff = min(day_start(days[eval_start]), *(issued[i] for i in eval_idxs))
+    if len(eval_idxs) < 10 or len(set(y[eval_idxs])) < 2:
+        return None
+
+    def fit_indices(start, end):
+        instant = min(day_start(days[start]), *(issued[i] for i in range(start, end)))
+        return [i for i in range(start) if known[i] and known[i] < instant]
+
+    def new_pipe():
+        return Pipeline([("scale", StandardScaler()),
+                         ("model", LogisticRegression(max_iter=1500, C=0.30, class_weight="balanced"))])
+
+    oof_y, oof_raw, oof_indices = [], [], []
+    for start, end in zip(boundaries[:-2], boundaries[1:-1]):
+        fit = fit_indices(start, end)
+        # Delayed results cannot train the pre-holdout calibration layer.
+        cal = [i for i in range(start, end) if known[i] and known[i] < cutoff]
+        if len(fit) < 30 or not cal or len(set(y[fit])) < 2:
             continue
-        pipe = Pipeline([
-            ("scale", StandardScaler()),
-            ("model", LogisticRegression(max_iter=1500, C=0.30, class_weight="balanced")),
-        ])
-        pipe.fit(X[:start], y[:start])
-        pred = pipe.predict_proba(X[start:end])[:, 1]
-        oof_y.extend(y[start:end].tolist())
+        pipe = new_pipe()
+        pipe.fit(X[fit], y[fit])
+        pred = pipe.predict_proba(X[cal])[:, 1]
+        oof_y.extend(y[cal].tolist())
         oof_raw.extend(pred.tolist())
-        oof_indices.extend(range(start, end))
-    if len(oof_y) < 20 or len(set(oof_y)) < 2:
+        oof_indices.extend(cal)
+    if len(oof_y) < 10 or len(oof_y) + len(eval_idxs) < 20 or len(set(oof_y)) < 2:
         return None
     logits = np.asarray([[math.log(_clip(p) / (1 - _clip(p)))] for p in oof_raw], dtype=float)
     calibrator = Pipeline([("model", LogisticRegression(max_iter=800, C=0.5))])
     calibrator.fit(logits, np.asarray(oof_y))
-    calibrated = calibrator.predict_proba(logits)[:, 1].tolist()
-    candidate_metrics = _metrics(oof_y, calibrated)
-    baseline_implied = [rows[index]["implied_probability"] for index in oof_indices]
-    baseline_raw = [rows[index]["raw_probability"] for index in oof_indices]
-    implied_metrics = _metrics(oof_y, baseline_implied)
-    raw_metrics = _metrics(oof_y, baseline_raw)
+
+    # Serialize the exact candidate evaluated on the untouched final block.
+    # Never refit with its labels after scoring.
+    fit = fit_indices(eval_start, n)
+    if len(fit) < 30 or len(set(y[fit])) < 2:
+        return None
+    final_pipe = new_pipe()
+    final_pipe.fit(X[fit], y[fit])
+    raw_eval = final_pipe.predict_proba(X[eval_idxs])[:, 1].tolist()
+    eval_logits = np.asarray([[math.log(_clip(p) / (1 - _clip(p)))] for p in raw_eval], dtype=float)
+    calibrated = [_clip(p, 0.02, 0.98) for p in calibrator.predict_proba(eval_logits)[:, 1].tolist()]
+    y_eval = y[eval_idxs].tolist()
+    candidate_metrics = _metrics(y_eval, calibrated)
+    implied_metrics = _metrics(y_eval, [rows[i]["implied_probability"] for i in eval_idxs])
+    raw_metrics = _metrics(y_eval, [rows[i]["raw_probability"] for i in eval_idxs])
+    eval_fingerprint = hashlib.sha256(json.dumps([rows[i]["promotion_receipt"]["event_id"]
+                                                for i in eval_idxs]).encode()).hexdigest()
     candidate_metrics.update({
-        "baseline_brier": implied_metrics["brier"],
-        "baseline_logloss": implied_metrics["logloss"],
-        "raw_brier": raw_metrics["brier"],
-        "raw_logloss": raw_metrics["logloss"],
-        "oof_samples": len(oof_y),
+        "baseline_brier": implied_metrics["brier"], "baseline_logloss": implied_metrics["logloss"],
+        "raw_brier": raw_metrics["brier"], "raw_logloss": raw_metrics["logloss"],
+        "oof_samples": len(oof_y), "evaluation_samples": len(eval_idxs),
+        "evaluation_scheme": PROMOTION_EVALUATION,
+        "evaluation_start_day": days[eval_start], "evaluation_end_day": days[-1],
+        "evaluation_cutoff": cutoff.isoformat(),
+        "evaluation_fingerprint": eval_fingerprint,
+        "fit_last_settlement": max(known[i] for i in fit).isoformat(),
+        "fit_last_fixture_day": max(days[i] for i in fit),
     })
-    final_pipe = Pipeline([
-        ("scale", StandardScaler()),
-        ("model", LogisticRegression(max_iter=1500, C=0.30, class_weight="balanced")),
-    ])
-    final_pipe.fit(X, y)
-    return _serialise(final_pipe, calibrator, candidate_metrics, n)
+    if champion:
+        old = champion.get("metrics") or {}
+        old_fit = _aware_time(old.get("fit_last_settlement"))
+        if (old.get("evaluation_scheme") == PROMOTION_EVALUATION and old_fit
+                and old_fit < cutoff and old.get("fit_last_fixture_day", "") < days[eval_start]):
+            predictions = [_predict_model(champion, X[i]) for i in eval_idxs]
+            if all(p is not None and math.isfinite(p) for p in predictions):
+                old_eval = _metrics(y_eval, predictions)
+                candidate_metrics["champion_same_holdout_brier"] = old_eval["brier"]
+                candidate_metrics["champion_same_holdout_logloss"] = old_eval["logloss"]
+    return _serialise(final_pipe, calibrator, candidate_metrics, len(fit))
 
 
 def _groups(rows: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
@@ -296,18 +426,25 @@ def _groups(rows: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
 
 def _promote(candidate: Mapping[str, Any], champion: Optional[Mapping[str, Any]]) -> Tuple[bool, str]:
     metrics = candidate.get("metrics") or {}
+    if metrics.get("evaluation_scheme") != PROMOTION_EVALUATION or not metrics.get("evaluation_fingerprint"):
+        return False, "independent-fixture-evaluation-unavailable"
     brier = float(metrics.get("brier", 99))
     logloss = float(metrics.get("logloss", 99))
     baseline_brier = float(metrics.get("baseline_brier", 99))
     baseline_logloss = float(metrics.get("baseline_logloss", 99))
+    if not all(math.isfinite(v) for v in (brier, logloss, baseline_brier, baseline_logloss)):
+        return False, "nonfinite-evaluation"
     beats_market = brier <= baseline_brier - 0.001 and logloss <= baseline_logloss + 0.002
     if not beats_market:
         return False, "does-not-beat-implied-baseline"
     if not champion:
         return True, "first-champion"
-    old_metrics = champion.get("metrics") or {}
-    old_brier = float(old_metrics.get("brier", 99))
-    old_logloss = float(old_metrics.get("logloss", 99))
+    if "champion_same_holdout_brier" not in metrics or "champion_same_holdout_logloss" not in metrics:
+        return False, "champion-comparable-holdout-unavailable"
+    old_brier = float(metrics["champion_same_holdout_brier"])
+    old_logloss = float(metrics["champion_same_holdout_logloss"])
+    if not all(math.isfinite(v) for v in (old_brier, old_logloss)):
+        return False, "nonfinite-champion-evaluation"
     improves_brier = brier <= old_brier - 0.0005 and logloss <= old_logloss + 0.003
     improves_logloss = logloss <= old_logloss - 0.001 and brier <= old_brier + 0.001
     return (improves_brier or improves_logloss), (
@@ -350,7 +487,7 @@ def train_and_promote(db: Optional[SupabaseRest] = None) -> Dict[str, Any]:
     rows = load_training_rows(db)
     old_payload = _safe_json_load(MODEL_FILE, {}) or {}
     fingerprint = hashlib.sha256(json.dumps([
-        (row.get("date"), row.get("market_group"), row.get("league"), row.get("odds_bucket"), row.get("raw_probability"), row.get("y"))
+        (PROMOTION_EVALUATION, row.get("promotion_receipt"), row.get("date"), row.get("market_group"), row.get("league"), row.get("odds_bucket"), row.get("raw_probability"), row.get("y"))
         for row in rows
     ], separators=(",", ":"), default=str).encode("utf-8")).hexdigest()
 
@@ -382,9 +519,17 @@ def train_and_promote(db: Optional[SupabaseRest] = None) -> Dict[str, Any]:
         if len(group_rows) < minimum:
             report["groups"][key] = {"status": "insufficient", "n": len(group_rows)}
             continue
-        candidate = _fit_candidate(group_rows)
+        proof_count = len(_independent_receipt_rows(group_rows))
+        if proof_count < minimum:
+            report["groups"][key] = {"status": "not_trainable", "n": len(group_rows),
+                                     "independent_receipt_rows": proof_count,
+                                     "reason": "insufficient_exact_fixture_day_evidence"}
+            continue
+        candidate = _fit_candidate(group_rows, champion=champions.get(key))
         if not candidate:
-            report["groups"][key] = {"status": "not_trainable", "n": len(group_rows)}
+            report["groups"][key] = {"status": "not_trainable", "n": len(group_rows),
+                                     "independent_receipt_rows": proof_count,
+                                     "reason": "insufficient_exact_fixture_day_evidence"}
             continue
         candidate["training_fingerprint"] = fingerprint
         candidate["model_key"] = key
