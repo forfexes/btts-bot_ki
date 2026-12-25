@@ -455,6 +455,17 @@ def _repair_provider(H, path, params, budget, deadline):
     return rows
 
 
+def repair_scan_windows(today):
+    """Rotate the first day daily; wrap around without an unbounded scan."""
+    lower = today - dt.timedelta(days=14)
+    upper = today - dt.timedelta(days=1)
+    pivot = lower + dt.timedelta(days=today.toordinal() % 14)
+    windows = [(pivot.isoformat(), upper.isoformat())]
+    if pivot > lower:
+        windows.append((lower.isoformat(), (pivot - dt.timedelta(days=1)).isoformat()))
+    return windows
+
+
 def repair_recent_shots(H, today, budget):
     """At most 5 exact fixtures / 50 NULL-only PATCHes using spare daily quota."""
     if budget[0] < 2:
@@ -462,31 +473,33 @@ def repair_recent_shots(H, today, budget):
     deadline = time.monotonic() + SHOT_REPAIR_SECONDS
     # Bounded recent window; no complete-history scan. A missing value remains
     # unknown if the source does not explicitly supply it on this cycle.
-    lower = (today - dt.timedelta(days=14)).isoformat()
-    upper = (today - dt.timedelta(days=1)).isoformat()
     url = f"{SB}/rest/v1/apif_player_match"
     fixed = 0
     attempted = 0
     try:
-        response = requests.get(url, headers=_sb(), timeout=_repair_timeout(deadline), params={
-            "select": SHOT_REPAIR_FIELDS, "shots": "is.null", "minutes": "gt.0", "shots_on": "gte.0",
-            "and": f"(match_date.gte.{lower},match_date.lte.{upper})",
-            "order": "match_date.asc,fixture_id.asc,player_id.asc", "limit": SHOT_REPAIR_SCAN,
-        })
-        if response.status_code != 200 and response.status_code != 206:
-            raise RuntimeError(f"shots candidate HTTP {response.status_code}")
-        rows = response.json()
-        if not isinstance(rows, list) or len(rows) > SHOT_REPAIR_SCAN:
-            raise RuntimeError("invalid shots repair candidate page")
         groups, seen = {}, set()
-        for row in rows:
-            identity = _shot_identity(row)
-            if identity is None or "shots" not in row or row["shots"] is not None or not lower <= identity[3] <= upper:
-                raise RuntimeError("invalid shots repair candidate identity")
-            if identity[:2] in seen:
-                raise RuntimeError("duplicate shots repair candidate identity")
-            seen.add(identity[:2])
-            groups.setdefault(identity[0], []).append(row)
+        for lower, upper in repair_scan_windows(today):
+            remaining = SHOT_REPAIR_SCAN - len(seen)
+            if remaining <= 0 or len(groups) >= SHOT_REPAIR_FIXTURES:
+                break
+            response = requests.get(url, headers=_sb(), timeout=_repair_timeout(deadline), params={
+                "select": SHOT_REPAIR_FIELDS, "shots": "is.null", "minutes": "gt.0", "shots_on": "gte.0",
+                "and": f"(match_date.gte.{lower},match_date.lte.{upper})",
+                "order": "match_date.asc,fixture_id.asc,player_id.asc", "limit": remaining,
+            })
+            if response.status_code not in (200, 206):
+                raise RuntimeError(f"shots candidate HTTP {response.status_code}")
+            rows = response.json()
+            if not isinstance(rows, list) or len(rows) > remaining:
+                raise RuntimeError("invalid shots repair candidate page")
+            for row in rows:
+                identity = _shot_identity(row)
+                if identity is None or "shots" not in row or row["shots"] is not None or not lower <= identity[3] <= upper:
+                    raise RuntimeError("invalid shots repair candidate identity")
+                if identity[:2] in seen:
+                    raise RuntimeError("duplicate shots repair candidate identity")
+                seen.add(identity[:2])
+                groups.setdefault(identity[0], []).append(row)
         for fid, candidates in list(groups.items())[:SHOT_REPAIR_FIXTURES]:
             if budget[0] < 2 or attempted >= SHOT_REPAIR_ROWS:
                 break
