@@ -9,10 +9,11 @@ def snapshot(rows, team, before):
     # A date-only source cannot safely include another fixture on kickoff day.
     # Keep duplicates from inflating the count and omit ambiguous dates.
     from netrattler_crest_identity import identity
+    from netrattler_result_source_guard import malformed_worldcup_result
 
     days = {}
     for row in rows:
-        if not isinstance(row, dict) or row.get("status") != "finished":
+        if not isinstance(row, dict) or row.get("status") != "finished" or malformed_worldcup_result(row):
             continue
         home, away = row.get("home_team"), row.get("away_team")
         if not home or not away or (home == team) == (away == team):
@@ -70,7 +71,7 @@ def attach(tip):
                            for team in (home, away))
         response = requests.get(url.rsplit("/", 1)[0] + "/match_results",
                                 headers=headers, timeout=(2, 3), params={
-            "select": "match_date,home_team,away_team,home_score,away_score,status",
+            "select": "match_date,home_team,away_team,home_score,away_score,status,source",
             "status": "eq.finished", "or": "(" + filters + ")",
             "and": f"(match_date.gte.{day - timedelta(days=120)},match_date.lte.{day})",
             "order": "match_date.desc", "limit": "100",

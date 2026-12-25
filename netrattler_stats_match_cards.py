@@ -2620,6 +2620,7 @@ def _espn_logo(team, league=""):
 
 # ---------------------------------------------------------------- history context (Supabase)
 def _load_results():
+    from netrattler_result_source_guard import malformed_worldcup_result
     url, hdr = _sb()
     if not url:
         return []
@@ -2627,12 +2628,12 @@ def _load_results():
     rows, off = [], 0
     while off < 20000:
         r = requests.get(base, headers=hdr, timeout=25, params={
-            "select": "match_date,home_team,away_team,home_score,away_score,league",
+            "select": "match_date,home_team,away_team,home_score,away_score,league,source",
             "status": "eq.finished", "order": "match_date.desc", "limit": "1000", "offset": str(off)})
         if not r.ok:
             break
         chunk = r.json()
-        rows += chunk
+        rows += [row for row in chunk if not malformed_worldcup_result(row)]
         if len(chunk) < 1000:
             break
         off += 1000
