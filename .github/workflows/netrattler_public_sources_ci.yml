@@ -60,6 +60,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         env:
           NETRATTLER_SOURCE_PROBE_BROWSER: "1"
+          NETRATTLER_SOURCE_PROBE_ARTIFACT_ONLY: "1"
           NETRATTLER_PUBLIC_SOURCE_BROWSER: "1"
           NETRATTLER_SOURCE_PROBE_TIMEOUT: "12"
           NETRATTLER_PUBLIC_SOURCE_TIMEOUT: "12"
