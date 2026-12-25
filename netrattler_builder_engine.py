@@ -350,6 +350,71 @@ def builder_pool_quote_counts(rows: Iterable[Dict[str, Any]]) -> Dict[str, int]:
     return counts
 
 
+def select_builder_window_cohort(rows, contexts, target_day, win_start, win_end, *, now):
+    """Reuse one engine call: tomorrow only if its verified cohort is exclusive.
+
+    Mixed-date generation needs a shared cross-date ranking and dedupe budget;
+    do not create a second engine invocation or relabel unverified rows here.
+    """
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    def stamp(value):
+        try:
+            d = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
+            return d if d.tzinfo is not None and d.utcoffset() is not None else None
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    legacy = (str(target_day), rows, contexts)
+    try:
+        today = date.fromisoformat(str(target_day))
+        tomorrow = (today + timedelta(days=1)).isoformat()
+        tz = ZoneInfo("Europe/Zurich")
+        now, start, end = stamp(now), stamp(win_start), stamp(win_end)
+        if not (now and start and end and max(now, start) < end
+                and now.astimezone(tz).date() == today):
+            return legacy
+    except (TypeError, ValueError, OverflowError):
+        return legacy
+
+    next_rows = []
+    fixture_scope = {}
+    for row in rows:
+        if not isinstance(row, dict) or builder_pool_quote_counts([row])["receipt_fields_present"] != 1:
+            continue
+        # No fallback from game names or midnight inference; only original
+        # provider identity and mutually agreeing offset-aware timestamps.
+        provider = str(row.get("fixture_provider") or "").strip().casefold()
+        fixture, home, away, player_team = (str(row.get(k) or "").strip()
+            for k in ("fixture_id", "home_id", "away_id", "player_team_id"))
+        kickoff_fields = [row[k] for k in ("kickoff", "commence_time", "_kickoff",
+                           "kickoff_utc", "fixture_kickoff", "kickoff_at", "ko") if row.get(k)]
+        kickoff_values = {stamp(value) for value in kickoff_fields}
+        observed = stamp(row.get("quote_observed_at"))
+        if (not provider or player_team not in (home, away) or not kickoff_values
+                or None in kickoff_values or len(kickoff_values) != 1 or not observed):
+            return legacy  # a complete-shaped but ambiguous receipt blocks date switching
+        kickoff = next(iter(kickoff_values))
+        if observed > now or observed >= kickoff:
+            return legacy
+        scope = (provider, fixture)
+        identity = (home, away, kickoff)
+        if scope in fixture_scope and fixture_scope[scope] != identity:
+            return legacy
+        fixture_scope[scope] = identity
+        if not (max(start, now) <= kickoff < end and kickoff > now):
+            continue
+        if kickoff.astimezone(tz).date().isoformat() != tomorrow:
+            return legacy
+        next_rows.append(row)
+    if not next_rows:
+        return legacy
+    # Name-only match contexts carry no exact fixture/date key, so do not
+    # apply today's contextual assumptions to a different calendar day.
+    return tomorrow, next_rows, []
+
+
 def max_sane_leg_odds(category: str) -> float:
     """Sanity ceiling for one observed decimal quote.
 

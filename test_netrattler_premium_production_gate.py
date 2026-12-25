@@ -183,6 +183,13 @@ class ProductionTelegramRoutes(unittest.TestCase):
         import sys
         from types import ModuleType, SimpleNamespace
         from unittest.mock import patch
+        from datetime import datetime, timezone
+        from netrattler_builder_engine import select_builder_window_cohort
+
+        class FixedClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2030, 1, 1, 15, 52, tzinfo=timezone.utc).astimezone(tz)
 
         root = WORKFLOW.parents[2]
         def parse(filename):
@@ -197,21 +204,29 @@ class ProductionTelegramRoutes(unittest.TestCase):
         card_module = ModuleType("netrattler_builder_cards")
         exec(compile(ast.Module(body=[card], type_ignores=[]), "<card dispatcher>", "exec"),
              card_module.__dict__)
-        def run(builder_chat, combo_chat, *, transport_ok=True, pool_size=5):
+        def run(builder_chat, combo_chat, *, transport_ok=True, pool_size=5, next_day=False):
             ns, text_calls = self.production(TELEGRAM_GROUP_BUILDER=builder_chat,
                                              TELEGRAM_GROUP_PLAYER_PROPS=builder_chat,
                                              TELEGRAM_GROUP_COMBOS=combo_chat)
             calls, receipts, engine_calls = [], [], []
             def fake_engine(**kwargs):
                 engine_calls.append(kwargs["raw_props"])
+                self.assertEqual(kwargs["match_date"], "2030-01-02" if next_day else "2030-01-01")
+                if next_day:
+                    self.assertEqual(kwargs["raw_props"], ns["_builder_prop_pool"])
+                    self.assertTrue(all(a is b for a, b in zip(kwargs["raw_props"], ns["_builder_prop_pool"])))
+                else:
+                    self.assertIs(kwargs["raw_props"], ns["_builder_prop_pool"])
                 self.assertEqual(len(kwargs["raw_props"]), pool_size)
                 if pool_size == 2:
                     self.assertEqual([r["quote_id"] for r in kwargs["raw_props"]], ["quote-0", "quote-1"])
                     self.assertTrue(all(r["odds_observed"] is True and r["quote_observed"] is True
                                         and r["fixture_id"] == "123" for r in kwargs["raw_props"]))
-                for style, category in (("LIBRARY CROSS MIX", "cross_mix"),
-                                        ("LIBRARY CROSS MATCH", "cross_mix"),
-                                        ("NATE ALT-LINE 5L", "builder")):
+                families = (("LIBRARY CROSS MIX", "cross_mix"), ("LIBRARY CROSS MATCH", "cross_mix"),
+                            ("NATE ALT-LINE 5L", "builder"))
+                if next_day:
+                    families = (("PLAYER PROP ALTERNATE", "builder"),)
+                for style, category in families:
                     pick = SimpleNamespace(legs=[object()] * 5, style=style, category=category)
                     result = kwargs["send_pick"](pick, "")
                     if result:
@@ -237,7 +252,8 @@ class ProductionTelegramRoutes(unittest.TestCase):
                                                                 "legs": [{} for _ in pick.legs]}),
                 "netrattler_visual_gate": module("netrattler_visual_gate",
                     validate_builder=lambda pick: (pick, []), builder_leg_filter=lambda *_: None),
-                "netrattler_builder_engine": module("netrattler_builder_engine"),
+                "netrattler_builder_engine": module("netrattler_builder_engine",
+                    select_builder_window_cohort=select_builder_window_cohort),
                 "netrattler_model_builders": module("netrattler_model_builders"),
             }
             # Receipt-shaped fixtures: no real bookmaker access or delivery.
@@ -246,10 +262,13 @@ class ProductionTelegramRoutes(unittest.TestCase):
                          fixture_provider="apifootball", fixture_id="123", home_id="10", away_id="20",
                          player_id=str(100+i), player_team_id="10", quote_id=f"quote-{i}",
                          source="kambi_ub", quote_observed=True, odds_observed=True, price_estimated=False,
-                         kickoff="2030-01-01T20:00:00Z", quote_observed_at="2030-01-01T15:50:00Z",
+                         kickoff="2030-01-02T08:40:00Z" if next_day else "2030-01-01T20:00:00Z",
+                         quote_observed_at="2030-01-01T15:50:00Z",
                          hit_rate=80, games=15) for i in range(pool_size)]
             ns.update(_builder_prop_pool=pool, TELEGRAM_TOKEN="mock", target_date="2030-01-01",
-                      _builder_contexts=[], run_builder_engine=fake_engine)
+                      _builder_contexts=[], run_builder_engine=fake_engine, datetime=FixedClock,
+                      _win_start_utc=datetime(2030, 1, 1, 19, tzinfo=timezone.utc),
+                      _win_end_utc=datetime(2030, 1, 2, 11, tzinfo=timezone.utc))
             with patch.dict(sys.modules, mocks), patch.dict(os.environ, {"NETRATTLER_ORIGINAL_ONLY": "1"}):
                 exec(code, ns)
             self.assertEqual(text_calls, [])
@@ -266,6 +285,7 @@ class ProductionTelegramRoutes(unittest.TestCase):
         self.assertEqual(run("", ""), [])
         self.assertEqual(run("-101", "-201", pool_size=2),
                          [("-201", "cross_mix"), ("-201", "cross_mix"), ("-101", "builder")])
+        self.assertEqual(run("-101", "-201", pool_size=2, next_day=True), [("-101", "builder")])
         self.assertEqual(run("-101", "-201", pool_size=1), [])
         self.assertEqual(run("-101", "-201", pool_size=0), [])
         self.assertEqual(run("-101", "-201", transport_ok=False),
