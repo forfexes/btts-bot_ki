@@ -32,6 +32,7 @@ jobs:
         run: python -m py_compile train_model.py netrattler_autolearn_v36.py netrattler_model_registry_v37.py
       - name: Offline ML tests (honest holdout, quality gate)
         run: |
+          python test_netrattler_day_calibration.py
           python test_train_honest_eval.py
           python test_model_quality.py
       - name: Train from all normalized source tables and bookmaker odds

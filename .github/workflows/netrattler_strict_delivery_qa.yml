@@ -19,6 +19,11 @@ name: NETRATTLER Strict Card Delivery QA
       - .github/workflows/netrattler_all_source_harvester.yml
       - netrattler_*.py
       - test_netrattler_*.py
+      - test_model_quality.py
+      - train_model.py
+      - test_train_honest_eval.py
+      - requirements_train.txt
+      - .github/workflows/train_model.yml
       - .github/workflows/netrattler_strict_delivery_qa.yml
       - .github/workflows/btts_tips.yml
   push:
@@ -66,6 +71,8 @@ jobs:
         run: python -m pytest -q test_netrattler_espn_daily_results.py test_settlement_lenient_match.py
       - name: Harvester source health and archive integrity offline
         run: python -m unittest -v test_netrattler_harvester_integrity test_lake_archive_write
+      - name: Model metadata and runtime player loader finite gate offline
+        run: python -m unittest -v test_model_quality
       - run: python -m py_compile btts_bot.py netrattler_strict_delivery.py
       - run: python -m pytest -q test_netrattler_strict_delivery.py test_netrattler_stadium_portrait.py test_netrattler_scorer_qualification.py test_netrattler_premium_live_bridge.py test_netrattler_original_release_inventory.py test_netrattler_premium_production_gate.py test_netrattler_premium_mobile_telegram_plan.py
       - name: Verify bright stadium release and historical receipt versions offline
@@ -189,6 +196,27 @@ jobs:
             output/full-transport-qa/*
           retention-days: 7
           if-no-files-found: warn
+  temporal-training-offline:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SUPABASE_URL: ''
+      SUPABASE_KEY: ''
+      SUPABASE_SERVICE_ROLE_KEY: ''
+      TELEGRAM_BOT_TOKEN: ''
+      TELEGRAM_CHAT_ID: ''
+      NETRATTLER_XGB_ESTIMATORS: '40'
+      NETRATTLER_PLAYER_XGB_ESTIMATORS: '40'
+      NETRATTLER_CALIBRATION_FOLDS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements_train.txt
+      - name: Chronological calibration and actual XGBoost holdout tests
+        run: python -m unittest -v test_netrattler_day_calibration test_train_honest_eval
   telegram-sandbox:
     runs-on: ubuntu-latest
     timeout-minutes: 15

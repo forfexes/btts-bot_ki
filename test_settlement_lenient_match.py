@@ -225,5 +225,46 @@ class CorruptWorldCupEvidence(unittest.TestCase):
         updates,_=side.derive([player],[self.bad,self.good])
         self.assertEqual(updates,{("qa","Mexico"):("Mexico","QA Opponent")})
 
+class SettlementReadFailure(unittest.TestCase):
+    def test_permanent_keyset_http_failure_aborts_without_retry_or_partial_history(self):
+        from unittest.mock import Mock, patch
+        first = Mock(status_code=200, text="rows", json=lambda: [{"settlement_id":"qa-1"}])
+        for status in (400, 401, 402, 403, 404, 422):
+            with self.subTest(status=status), patch.object(mod, "SUPABASE_URL", "https://example.test"), \
+                 patch.object(mod, "SUPABASE_KEY", "qa"), \
+                 patch.object(mod.requests, "get", side_effect=[first, Mock(status_code=status, text="error")]) as get, \
+                 patch.object(mod.time, "sleep") as sleep:
+                self.assertIsNone(mod.sb_get_keyset("netrattler_settlements", "settlement_id", {}, page_size=1))
+                self.assertEqual(get.call_count, 2)
+                self.assertEqual(get.call_args.kwargs["params"]["settlement_id"], "gt.qa-1")
+                sleep.assert_not_called()
+
+    def test_transient_keyset_failures_are_retried_with_original_cursor(self):
+        from unittest.mock import Mock, patch
+        for status in (408, 429, 500, 502, 503, 504):
+            with self.subTest(status=status), patch.object(mod, "SUPABASE_URL", "https://example.test"), \
+                 patch.object(mod, "SUPABASE_KEY", "qa"), \
+                 patch.object(mod.requests, "get", side_effect=[
+                     Mock(status_code=status, text="transient"),
+                     Mock(status_code=200, text="success", json=lambda: [{"settlement_id":"qa-2"}])
+                 ]) as get, patch.object(mod.time, "sleep") as sleep:
+                self.assertEqual(mod.sb_get_keyset("netrattler_settlements", "settlement_id", {}),
+                                 [{"settlement_id":"qa-2"}])
+                self.assertEqual(get.call_count, 2)
+                self.assertEqual(get.call_args_list[0].kwargs["params"], get.call_args_list[1].kwargs["params"])
+                sleep.assert_called_once_with(2)
+
+    def test_existing_settlements_aborts_on_payment_required_first_page(self):
+        from unittest.mock import Mock, patch
+        with patch.object(mod, "SUPABASE_URL", "https://example.test"), \
+             patch.object(mod, "SUPABASE_KEY", "qa"), \
+             patch.object(mod.requests, "get", return_value=Mock(status_code=402, text="quota")) as get, \
+             patch.object(mod.time, "sleep") as sleep:
+            with self.assertRaises(SystemExit) as exc:
+                mod.existing_settlements()
+            self.assertEqual(exc.exception.code, 3)
+            get.assert_called_once()
+            sleep.assert_not_called()
+
 if __name__ == "__main__":
     unittest.main()

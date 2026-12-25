@@ -311,6 +311,10 @@ def sb_get_keyset(table: str, key: str, params: Dict[str, str], max_rows: int = 
                     page = response.json() if response.text else []
                     break
                 log(f"GET {table} keyset {response.status_code}: {response.text[:120]}", "WARN")
+                # Permanent client/quota failures cannot succeed by retrying the same read.
+                # Return None even after earlier successful pages: callers must abort.
+                if 400 <= response.status_code < 500 and response.status_code not in (408, 429):
+                    return None
             except Exception as exc:
                 log(f"GET {table} keyset: {str(exc)[:120]}", "WARN")
             time.sleep(2 * (attempt + 1))

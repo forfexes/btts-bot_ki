@@ -26,7 +26,6 @@ from datetime import datetime, timezone
 
 # ML
 import xgboost as xgb
-from sklearn.model_selection import TimeSeriesSplit, StratifiedKFold
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.metrics import brier_score_loss, roc_auc_score
 
@@ -1059,13 +1058,56 @@ def add_market_odds_features(df):
 # 4A. ROBUSTE KALIBRIERUNG — kein Crash bei einseitigen CV-Folds
 # ═══════════════════════════════════════════════════════════════════════════════
 
-def _safe_fit_classifier(base_model, X, y, model_name, prefer_calibration=True):
+def _ordered_fixture_days(fixture_dates, n_rows):
+    """UTC calendar days in existing chronological row order, else no split."""
+    if fixture_dates is None:
+        return None
+    try:
+        days = pd.DatetimeIndex(pd.to_datetime(fixture_dates, errors="coerce", utc=True)).normalize()
+    except (TypeError, ValueError):
+        return None
+    if len(days) != n_rows or days.hasnans or not days.is_monotonic_increasing:
+        return None
+    return days
+
+
+def _day_calibration_cv(y, fixture_dates, n_splits):
+    """Expanding-window CV; entire fixture days remain on exactly one side.
+    Keep only folds with both target classes in fit and calibration. With fewer
+    than two valid folds, calibration is disabled rather than shuffling time.
     """
-    Trainiert robust:
-    - StratifiedKFold statt TimeSeriesSplit, damit jeder Fold beide Klassen hat.
-    - Wenn zu wenig Minderheitsklasse vorhanden ist: ohne Calibration trainieren.
-    - Wenn Calibration trotzdem crasht: Fallback auf unkalibrierten XGBoost.
-    """
+    y_arr = np.asarray(y)
+    days = _ordered_fixture_days(fixture_dates, len(y_arr))
+    if days is None:
+        return []
+    unique_days = days.unique()
+    if len(unique_days) < n_splits + 1:
+        return []
+    blocks = np.array_split(np.arange(len(unique_days)), n_splits + 1)
+    valid = []
+    for block in blocks[1:]:
+        cutoff = unique_days[block[0]]
+        last = unique_days[block[-1]]
+        fit = np.flatnonzero(days < cutoff)
+        calibrate = np.flatnonzero((days >= cutoff) & (days <= last))
+        if (len(np.unique(y_arr[fit])) == 2
+                and len(np.unique(y_arr[calibrate])) == 2):
+            valid.append((fit, calibrate))
+    return valid if len(valid) >= 2 else []
+
+
+def _day_holdout_split(fixture_dates, n_rows, frac=0.8):
+    """Approximate row fraction, moved to beginning of the boundary fixture day."""
+    days = _ordered_fixture_days(fixture_dates, n_rows)
+    if days is None or not 0 < frac < 1 or n_rows < 2:
+        return None
+    target = max(1, min(n_rows - 1, int(n_rows * frac)))
+    split = int(np.searchsorted(days.asi8, days[target].value, side="left"))
+    return split if 0 < split < n_rows else None
+
+
+def _safe_fit_classifier(base_model, X, y, model_name, prefer_calibration=True, fixture_dates=None):
+    """Calibrate only on strictly later fixture days; fall back without calibration."""
     y_arr = np.asarray(y).astype(int)
     classes, counts = np.unique(y_arr, return_counts=True)
     if len(classes) < 2:
@@ -1082,10 +1124,16 @@ def _safe_fit_classifier(base_model, X, y, model_name, prefer_calibration=True):
     except Exception:
         requested_folds = 2
     n_splits = max(2, min(requested_folds, minority))
-    cv = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=42)
+    cv = _day_calibration_cv(y_arr, fixture_dates, n_splits)
+    if not cv:
+        print(f"   ⚠️ Calibration AUS: {model_name}: keine zwei zeitlich getrennten Folds mit beiden Klassen")
+        base_model.fit(X, y_arr)
+        return base_model
 
     try:
-        calibrated = CalibratedClassifierCV(base_model, method="sigmoid", cv=cv)
+        # Explicit ensemble avoids cross_val_predict, which requires every row
+        # to be in a test fold (impossible for the initial historical fit block).
+        calibrated = CalibratedClassifierCV(base_model, method="sigmoid", cv=cv, ensemble=True)
         calibrated.fit(X, y_arr)
         return calibrated
     except Exception as e:
@@ -1133,17 +1181,23 @@ FEATURE_COLS = [
 ]
 
 
-def _honest_holdout(base_model, X, y, model_name, frac=0.8):
-    """Fit a clone on the chronologically first `frac` rows, score the rest.
-    Returns (brier, auc, n_eval). The production model is fitted separately on all rows,
-    so these metrics are genuinely out-of-sample (the old code scored data it had trained on)."""
+def _honest_holdout(base_model, X, y, model_name, frac=0.8, fixture_dates=None):
+    """Separate chronological day-disjoint holdout; no evaluation day used to fit.
+    Returns (brier, auc, n_eval). Production fitting happens afterwards.
+    Feature provenance is a separate requirement; this protects split chronology.
+    """
     from sklearn.base import clone
-    split = int(len(X) * frac)
+    split = _day_holdout_split(fixture_dates, len(X), frac)
+    if split is None:
+        print(f"   ⚠️ Holdout-Eval AUS: {model_name}: keine eindeutige Tagesgrenze")
+        return None, None, 0
     X_tr, y_tr, X_ev, y_ev = X[:split], y[:split], X[split:], y[split:]
     if len(X_ev) < 20 or len(np.unique(y_tr)) < 2:
         return None, None, len(X_ev)
     try:
-        ev_model = _safe_fit_classifier(clone(base_model), X_tr, y_tr, model_name + "_holdout")
+        days = _ordered_fixture_days(fixture_dates, len(X))
+        ev_model = _safe_fit_classifier(clone(base_model), X_tr, y_tr, model_name + "_holdout",
+                                        fixture_dates=days[:split])
         proba = ev_model.predict_proba(X_ev)[:, 1]
         return float(brier_score_loss(y_ev, proba)), float(_safe_auc(y_ev, proba)), len(X_ev)
     except Exception as exc:
@@ -1157,6 +1211,7 @@ def _skill_meta(brier, auc, y_eval_rate):
         "base_brier": round(base, 4),
         "no_skill": bool(brier is None or brier >= base * 0.995),
         "eval": "temporal_holdout_20pct",
+        "holdout_partition": "fixture_day",
     }
 
 
@@ -1229,15 +1284,12 @@ def train_model(df, target_col, model_name):
         n_jobs=-1,
     )
 
-    # V32B: robuste Calibration.
-    # TimeSeriesSplit kann bei schiefen Targets einzelne Folds mit nur einer Klasse erzeugen
-    # und XGBoost crasht dann: "Expected [0], got [1]".
-    # Ehrliche Evaluierung: Klon nur auf den ersten 80% (chronologisch) trainieren,
-    # auf den letzten 20% messen. Das Produktionsmodell danach auf allen Daten.
-    split = int(len(X) * 0.8)
-    brier, auc, n_eval = _honest_holdout(base_model, X, y, model_name)
-    calibrated = _safe_fit_classifier(base_model, X, y, model_name)
-    eval_rate = float(np.mean(y[split:])) if len(y[split:]) else float(y.mean())
+    # Keep the final fixture-day holdout separate from every calibration fold.
+    fixture_dates = df_clean["date"].values if "date" in df_clean.columns else None
+    split = _day_holdout_split(fixture_dates, len(X))
+    brier, auc, n_eval = _honest_holdout(base_model, X, y, model_name, fixture_dates=fixture_dates)
+    calibrated = _safe_fit_classifier(base_model, X, y, model_name, fixture_dates=fixture_dates)
+    eval_rate = float(np.mean(y[split:])) if split is not None else float(y.mean())
     skill = _skill_meta(brier, auc, eval_rate)
     if brier is None:
         brier, auc = 1.0, 0.5
@@ -1252,6 +1304,7 @@ def train_model(df, target_col, model_name):
         "roc_auc": round(auc, 4),
         **skill,
         "training_samples": len(X),
+        "holdout_samples": n_eval,
         "positive_rate": round(eval_rate, 3),
         "trained_at": datetime.now(timezone.utc).isoformat(),
         "training_fingerprint": _TRAINING_FINGERPRINT or None,
@@ -1622,10 +1675,11 @@ def train_player_prop_model(dfp, stat, line, model_name):
         random_state=42,
         n_jobs=-1,
     )
-    split = int(len(X) * 0.8)
-    brier, auc, n_eval = _honest_holdout(base_model, X, y, model_name)
-    calibrated = _safe_fit_classifier(base_model, X, y, model_name)
-    eval_rate = float(np.mean(y[split:])) if len(y[split:]) else float(y.mean())
+    fixture_dates = d["match_date"].values if "match_date" in d.columns else None
+    split = _day_holdout_split(fixture_dates, len(X))
+    brier, auc, n_eval = _honest_holdout(base_model, X, y, model_name, fixture_dates=fixture_dates)
+    calibrated = _safe_fit_classifier(base_model, X, y, model_name, fixture_dates=fixture_dates)
+    eval_rate = float(np.mean(y[split:])) if split is not None else float(y.mean())
     skill = _skill_meta(brier, auc, eval_rate)
     if brier is None:
         brier, auc = 1.0, 0.5
@@ -1641,6 +1695,7 @@ def train_player_prop_model(dfp, stat, line, model_name):
         "roc_auc": round(float(auc), 4),
         **skill,
         "training_samples": int(len(X)),
+        "holdout_samples": n_eval,
         "positive_rate": round(eval_rate, 3),
         "trained_at": datetime.now(timezone.utc).isoformat(),
         "training_fingerprint": _TRAINING_FINGERPRINT or None,

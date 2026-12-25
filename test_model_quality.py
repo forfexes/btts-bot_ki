@@ -21,7 +21,27 @@ class T(unittest.TestCase):
     def test_no_skill_flag(self):
         self.assertFalse(q.model_has_skill(M(no_skill=True), NOW)[0])
     def test_no_meta_is_legacy_allowed(self):
-        self.assertTrue(q.model_has_skill(None, NOW)[0])
+        for meta in (None, {}, "", "{}", "null"):
+            self.assertTrue(q.model_has_skill(meta, NOW)[0])
+
+    def test_nonfinite_or_impossible_metrics_never_pass(self):
+        for key, vals in {
+            "brier_score": (float("nan"), float("inf"), -float("inf"), -0.01, True),
+            "roc_auc": (float("nan"), float("inf"), -float("inf"), 1.01, True),
+            "positive_rate": (float("nan"), float("inf"), 1.01, True),
+            "base_brier": (float("nan"), float("inf"), -0.1, 0.5, "broken", True),
+        }.items():
+            for value in vals:
+                with self.subTest(metric=key, value=value):
+                    self.assertFalse(q.model_has_skill(M(**{key: value}), NOW)[0])
+
+    def test_legacy_rounded_zero_baseline_falls_back_and_valid_finite_preserved(self):
+        self.assertTrue(q.model_has_skill(M(base_brier=0), NOW)[0])
+        self.assertTrue(q.model_has_skill(M(brier_score="0.2374", roc_auc="0.62"), NOW)[0])
+
+    def test_provided_malformed_meta_is_not_legacy(self):
+        for meta in ("{bad", "[1]", [1], 2):
+            self.assertFalse(q.model_has_skill(meta, NOW)[0])
 
 
 class PlayerLoaderGate(unittest.TestCase):
@@ -33,7 +53,9 @@ class PlayerLoaderGate(unittest.TestCase):
         blob = base64.b64encode(buf.getvalue()).decode()
         good = json.dumps({"brier_score": 0.1461, "positive_rate": 0.204, "roc_auc": 0.742, "trained_at": datetime.now(timezone.utc).isoformat()})
         bad = json.dumps({"brier_score": 0.0563, "positive_rate": 0.059, "roc_auc": 0.667, "trained_at": datetime.now(timezone.utc).isoformat()})
-        metas = {"player_shots_over15_model": good, "player_assist_over05_model": bad}
+        bad_nan = json.dumps(M(brier_score=float("nan"), trained_at=datetime.now(timezone.utc).isoformat()))
+        metas = {"player_shots_over15_model": good, "player_assist_over05_model": bad,
+                 "player_sot_over05_model": bad_nan}
         calls = []
         class R:
             ok = True; status_code = 200; text = ""
@@ -50,6 +72,7 @@ class PlayerLoaderGate(unittest.TestCase):
             n = ml.load_player_models("https://x.supabase.co", "k", model_names=list(metas), batch_size=2)
             self.assertEqual(n, 1)
             self.assertIn("player_assist_over05_model", ml.player_model_load_status()["rejected"])
+            self.assertIn("player_sot_over05_model", ml.player_model_load_status()["rejected"])
             before = len(calls)
             ml.load_player_models("https://x.supabase.co", "k", model_names=list(metas), batch_size=2)
             self.assertEqual(len(calls), before)  # rejected model is not re-downloaded
