@@ -3,7 +3,7 @@ import ast
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 
 SOURCE = Path(__file__).with_name("btts_bot.py")
@@ -11,15 +11,18 @@ SOURCE = Path(__file__).with_name("btts_bot.py")
 
 def adapter():
     tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
-    assignments = {"_ODDS_API_PLAYER_PROPS_MARKETS", "_ODDS_API_SOCCER_PROP_SPORTS"}
-    funcs = {"_odds_api_parse_soccer_props", "fetch_odds_api_player_props", "get_odds_api_player_prop_candidates"}
+    assignments = {"_ODDS_API_PLAYER_PROPS_MARKETS", "_ODDS_API_SOCCER_PROP_SPORTS",
+                   "_ODDS_API_PROPS_CREDITS_USED", "_ODDS_API_PROPS_RATE_LIMITED", "_ODDS_API_PROPS_MAX_EVENT_COST"}
+    funcs = {"_odds_api_parse_soccer_props", "fetch_odds_api_player_props", "get_odds_api_player_prop_candidates",
+             "_odds_api_parse_timestamp", "_odds_api_nonnegative_int"}
     nodes = [n for n in tree.body if
              isinstance(n, ast.Assign) and any(isinstance(k, ast.Name) and k.id in assignments for k in n.targets)
              or isinstance(n, ast.FunctionDef) and n.name in funcs]
     get = Mock()
     ns = {"datetime": datetime, "timezone": timezone, "requests": SimpleNamespace(get=get),
           "log": Mock(), "LEAGUE_KEYS": {"Premier League":"soccer_epl","Other":"soccer_other"},
-          "ODDS_API_KEYS": ["offline-key-a", "offline-key-b"], "_ODDS_API_PROPS_CACHE": {}}
+          "ODDS_API_KEYS": ["offline-key-a", "offline-key-b"], "_ODDS_API_PROPS_CACHE": {},
+          "_odds_api_reserve_player_prop_cost": Mock(return_value=True)}
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(SOURCE), "exec"), ns)
     return ns, get
 
@@ -48,8 +51,8 @@ def payload(event_data, books):
     return {**event_data,"bookmakers":books}
 
 
-def reply(data, ok=True, status=200):
-    return Mock(ok=ok,status_code=status,headers={"x-requests-remaining":"500"},json=Mock(return_value=data))
+def reply(data, ok=True, status=200, remaining="500", cost="10"):
+    return Mock(ok=ok,status_code=status,headers={"x-requests-remaining":remaining,"x-requests-last":cost},json=Mock(return_value=data))
 
 
 def test_exact_event_book_market_player_and_line_preserved():
@@ -84,6 +87,7 @@ def test_wrong_event_invalid_values_and_conflicting_copies_rejected():
     assert parse(e,r,"Premier League",observed)==[]
 
 
+@patch.dict("os.environ", {"NETRATTLER_ODDS_API_PROP_CREDIT_BUDGET":"50"})
 def test_actual_fetch_supported_markets_same_region_and_existing_bounded_calls():
     ns,get=adapter()
     es=[event(f"event-{i}") for i in range(6)]
@@ -101,8 +105,83 @@ def test_actual_fetch_supported_markets_same_region_and_existing_bounded_calls()
     assert get.call_count==6  # cache, no extra query, anonymous rows never enter Builder
 
 
+@patch.dict("os.environ", {"NETRATTLER_ODDS_API_PROP_CREDIT_BUDGET":"10"})
 def test_http_failure_does_not_rotate_after_catalogue_success():
     ns,get=adapter()
     get.side_effect=[reply([event()]),reply({},ok=False,status=422)]
     assert ns["fetch_odds_api_player_props"]("Premier League","2099-11-26")==[]
     assert get.call_count==2
+
+
+@patch.dict("os.environ", {"NETRATTLER_ODDS_API_PROP_CREDIT_BUDGET":"0"})
+def test_no_configured_budget_means_zero_requests():
+    ns,get=adapter()
+    assert ns["fetch_odds_api_player_props"]("Premier League","2099-11-26")==[]
+    get.assert_not_called()
+
+
+@patch.dict("os.environ", {"NETRATTLER_ODDS_API_PROP_CREDIT_BUDGET":"15"})
+def test_budget_and_actual_cost_from_odds_response_limits_calls():
+    ns,get=adapter()
+    es=[event(f"event-{i}") for i in range(6)]
+    get.side_effect=[reply(es),reply(payload(es[0],[]),remaining="490",cost="6")]
+    assert ns["fetch_odds_api_player_props"]("Premier League","2099-11-26")==[]
+    assert get.call_count==2  # 15-6=9, cannot reserve another 10.
+    assert ns["_ODDS_API_PROPS_CREDITS_USED"]==6
+
+
+@patch.dict("os.environ", {"NETRATTLER_ODDS_API_PROP_CREDIT_BUDGET":"50"})
+def test_remaining_balance_from_odds_response_and_429_are_fail_closed():
+    ns,get=adapter()
+    es=[event("event-a"),event("event-b")]
+    get.side_effect=[reply(es),reply({},remaining="9",cost="1")]
+    ns["fetch_odds_api_player_props"]("Premier League","2099-11-26")
+    assert get.call_count==2  # provider has <10 left even though local cap allows
+    ns,get=adapter()
+    get.side_effect=[reply(es),reply({},ok=False,status=429)]
+    ns["fetch_odds_api_player_props"]("Premier League","2099-11-26")
+    ns["LEAGUE_KEYS"]["Bundesliga"]="soccer_germany_bundesliga"
+    assert ns["fetch_odds_api_player_props"]("Bundesliga","2099-11-26")==[]
+    assert get.call_count==2 and ns["_ODDS_API_PROPS_RATE_LIMITED"]
+
+
+@patch.dict("os.environ", {"NETRATTLER_ODDS_API_PROP_CREDIT_BUDGET":"20"})
+def test_swiss_target_day_future_instants_and_offset_normalization():
+    ns,get=adapter()
+    class FixedNow(datetime):
+        @classmethod
+        def now(cls,tz=None):
+            return cls(2099,11,25,22,0,tzinfo=timezone.utc)
+    ns["datetime"]=FixedNow
+    stale={**event("stale"),"commence_time":"2099-11-25T21:00:00Z"}
+    wrong_day={**event("wrong-day"),"commence_time":"2099-11-26T23:30:00Z"}
+    future={**event("future"),"commence_time":"2099-11-25T23:30:00Z"}
+    response_event={**future,"commence_time":"2099-11-26T00:30:00+01:00"}
+    get.side_effect=[reply([stale,wrong_day,future]),
+                     reply(payload(response_event,[book("fake-a",[market("player_shots",[outcome()])])]))]
+    rows=ns["fetch_odds_api_player_props"]("Premier League","2099-11-26")
+    assert len(rows)==1 and rows[0]["source_event_id"]=="future"
+    assert get.call_count==2
+
+
+@patch.dict("os.environ", {"NETRATTLER_ODDS_API_PROP_CREDIT_BUDGET":"50"})
+def test_unknown_provider_balance_or_billing_never_continues():
+    ns,get=adapter()
+    es=[event("event-a"),event("event-b")]
+    get.side_effect=[reply(es,remaining=None)]
+    assert ns["fetch_odds_api_player_props"]("Premier League","2099-11-26")==[]
+    assert get.call_count==1
+    ns,get=adapter()
+    get.side_effect=[reply(es),reply(payload(es[0],[]),cost=None)]
+    ns["fetch_odds_api_player_props"]("Premier League","2099-11-26")
+    assert get.call_count==2 and ns["_ODDS_API_PROPS_CREDITS_USED"]==10
+
+
+@patch.dict("os.environ", {"NETRATTLER_ODDS_API_PROP_CREDIT_BUDGET":"20"})
+def test_shared_daily_ledger_rejection_blocks_paid_request():
+    ns,get=adapter()
+    ns["_odds_api_reserve_player_prop_cost"].return_value=False
+    get.side_effect=[reply([event()])]
+    assert ns["fetch_odds_api_player_props"]("Premier League","2099-11-26")==[]
+    ns["_odds_api_reserve_player_prop_cost"].assert_called_once_with(10,500)
+    assert get.call_count==1
