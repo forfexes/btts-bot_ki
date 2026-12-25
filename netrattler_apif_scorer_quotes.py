@@ -79,6 +79,8 @@ def observed_scorer_quotes(home, away, day, *, now=None):
                         "fixture_id": str(fid), "fixture_provider": "api-football",
                         "home_id": str(hid), "away_id": str(aid), "kickoff": ko.isoformat(),
                         "quote_id": ":".join(map(str, (fid, book["id"], market["id"], player))),
+                        "player_side": side, "provider_bookmaker_id": book["id"],
+                        "provider_market_id": market["id"], "provider_market_name": market["name"],
                         "quote_observed_at": seen.isoformat(), "quote_observed": True,
                         "odds_observed": True, "price_estimated": False,
                         "bookmaker": name, "bookmaker_odds": price,
