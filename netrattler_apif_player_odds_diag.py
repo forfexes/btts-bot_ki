@@ -66,6 +66,29 @@ def add_player_odds_sample(samples, fixture_id, item, bookmaker, bet):
         })
 
 
+
+def log_compact_diagnostics(out):
+    """Independently parseable records; presence is shape, not verified identity."""
+    probe = out["probe"]
+    print(json.dumps({"probe": probe, "record": "summary",
+                      **{key: out[key] for key in ("fixtures_ns", "checked", "age_min", "module")},
+                      "market_count": len(out["markets"]),
+                      "catalogue_count": len(out["catalogue"])}))
+    for market in out["markets"]:
+        print(json.dumps({"probe": probe, "record": "market",
+                          "name": market["name"][:100], "fixtures": market["fixtures"],
+                          "books_sample_count": len(market["books"]), "values": market["values"]}))
+    for name in sorted(SAMPLE_MARKETS):
+        samples = out["player_market_samples"].get(name, [])
+        shapes = [{"fields": [field for field in SAMPLE_FIELDS if field in value],
+                   "home_away_placeholder": isinstance(value.get("value"), str)
+                       and value["value"].strip().casefold() in ("home", "away")}
+                  for sample in samples for value in sample["values"]]
+        print(json.dumps({"probe": probe, "record": "player_market_sample_shape",
+                          "name": name, "sample_fixtures": len(samples),
+                          "sample_values": len(shapes), "shapes": shapes}))
+
+
 def get(path,params):
     r=requests.get("https://v3.football.api-sports.io"+path,params=params,headers=AH,timeout=30); return r.json()
 out={"probe":"apif_player_odds","key":bool(AK)}
@@ -105,5 +128,6 @@ for f in fx[:70]:
     got=observed_scorer_quotes(f["teams"]["home"]["name"],f["teams"]["away"]["name"],day)
     n+=bool(got); rows+=len(got)
 out["module"]={"fixtures_with_fresh_scorer_quotes":n,"rows":rows}
-print(json.dumps(out)[:3000])
+print(json.dumps(out)[:3000])  # legacy diagnostic line
+log_compact_diagnostics(out)
 requests.post(f"{U}/rest/v1/netrattler_card_diag",headers=H,json={"info":out},timeout=20)
