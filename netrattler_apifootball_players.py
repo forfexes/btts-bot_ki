@@ -410,10 +410,19 @@ SHOT_REPAIR_SECONDS = 90
 SHOT_REPAIR_FIELDS = "fixture_id,player_id,league_id,match_date,team,minutes,shots_on,shots"
 
 
+class ShotRepairStop(RuntimeError):
+    """Only owned, bounded reason strings; no exception payloads."""
+
+
+def _repair_http_reason(stage, status):
+    # Only a real numeric HTTP status is safe to include in diagnostics.
+    return f"shots {stage} HTTP {status}" if type(status) is int and 100 <= status <= 599 else f"shots {stage} invalid HTTP status"
+
+
 def _repair_timeout(deadline):
     remaining = deadline - time.monotonic()
     if remaining <= 0:
-        raise RuntimeError("shots repair time cap reached")
+        raise ShotRepairStop("shots repair time cap reached")
     return min(20, remaining)
 
 
@@ -434,11 +443,15 @@ def _shot_identity(row):
 
 def _repair_provider(H, path, params, budget, deadline):
     if budget[0] <= 0:
-        raise RuntimeError("API-Football configured request budget exhausted")
+        raise ShotRepairStop("API-Football configured request budget exhausted")
     timeout = _repair_timeout(deadline)
     budget[0] -= 1
     r = requests.get(B + path, headers=H, params=params, timeout=timeout)
-    rows = checked_response(r)
+    try:
+        rows = checked_response(r)
+    except RuntimeError:
+        # Provider error fields may contain arbitrary text; log only an owned code.
+        raise ShotRepairStop("provider response rejected") from None
     body = r.json()
     echoed = body.get("parameters")
     # Unlike ordinary ingest, historical correction requires the exact query
@@ -488,16 +501,16 @@ def repair_recent_shots(H, today, budget):
                 "order": "match_date.asc,fixture_id.asc,player_id.asc", "limit": remaining,
             })
             if response.status_code not in (200, 206):
-                raise RuntimeError(f"shots candidate HTTP {response.status_code}")
+                raise ShotRepairStop(_repair_http_reason("candidate", response.status_code))
             rows = response.json()
             if not isinstance(rows, list) or len(rows) > remaining:
-                raise RuntimeError("invalid shots repair candidate page")
+                raise ShotRepairStop("invalid shots repair candidate page")
             for row in rows:
                 identity = _shot_identity(row)
                 if identity is None or "shots" not in row or row["shots"] is not None or not lower <= identity[3] <= upper:
-                    raise RuntimeError("invalid shots repair candidate identity")
+                    raise ShotRepairStop("invalid shots repair candidate identity")
                 if identity[:2] in seen:
-                    raise RuntimeError("duplicate shots repair candidate identity")
+                    raise ShotRepairStop("duplicate shots repair candidate identity")
                 seen.add(identity[:2])
                 groups.setdefault(identity[0], []).append(row)
         for fid, candidates in list(groups.items())[:SHOT_REPAIR_FIXTURES]:
@@ -534,18 +547,18 @@ def repair_recent_shots(H, today, budget):
                 result = requests.patch(url, headers=_sb({"Prefer": "return=representation"}),
                                         params=filters, json={"shots": value}, timeout=_repair_timeout(deadline))
                 if result.status_code != 200:
-                    raise RuntimeError(f"shots repair PATCH HTTP {result.status_code}")
+                    raise ShotRepairStop(_repair_http_reason("PATCH", result.status_code))
                 actual = result.json()
                 if actual == []:
                     continue  # concurrent correction or changed predicate: never retry
                 if (not isinstance(actual, list) or len(actual) != 1
                         or _shot_identity(actual[0]) != key
                         or type(actual[0].get("shots")) is not int or actual[0]["shots"] != value):
-                    raise RuntimeError("shots repair PATCH readback ambiguous; no retry")
+                    raise ShotRepairStop("shots repair PATCH readback ambiguous; no retry")
                 fixed += 1
     except (RuntimeError, ValueError, TypeError, KeyError, IndexError, requests.RequestException) as e:
         # Do not leak URLs, response bodies, or credentials; do not retry.
-        reason = str(e) if isinstance(e, RuntimeError) else type(e).__name__
+        reason = str(e) if isinstance(e, ShotRepairStop) else "transport or malformed response"
         print(f"::warning::shots repair stopped after {fixed} confirmed updates ({reason}); no retry")
     print(f"recent shots repair: {fixed} NULL-only updates confirmed by returned rows, {attempted} PATCH attempts; unobserved values remain unknown")
     return fixed
@@ -572,7 +585,7 @@ def run():
         if is_suspended(e):
             report_suspended()
             return 0
-        raise
+        raise RuntimeError("API-Football fixture-list response rejected") from None
     candidates = verified_daily_fixtures(resp, d)
     ids = [x["fixture"]["id"] for x in candidates]
     known = fetch_known_fixture_ids(ids)
@@ -590,14 +603,14 @@ def run():
         except RuntimeError as e:
             if is_rate_limited(e):
                 # Minutenlimit trotz Wartezeit: bereits gespeicherte Spiele bleiben, Rest folgt im naechsten Lauf.
-                print(f"rate limit, stop early with rows={saved}: {e}")
+                print(f"rate limit, stop early with rows={saved}")
                 provider_stopped = True
                 break
             if is_quota_exhausted(e):
                 print(f"QUOTA: API-Football-Tageskontingent erschoepft, stop early with rows={saved}")
                 provider_stopped = True
                 break
-            raise
+            raise RuntimeError("API-Football player response rejected") from None
         if not rows:
             partial += 1
             print(f"::warning::API-Football fixture {fx['fixture']['id']} incomplete or invalid player blocks; not written")
