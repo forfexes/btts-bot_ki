@@ -37,34 +37,78 @@ _TRAINING_STATE_SAMPLES = 0
 _INPUT_STATE_FINGERPRINT = ""
 _INPUT_STATE_SAMPLES = 0
 
+class TrainingReadError(RuntimeError):
+    """Incomplete configured training input; never promote or persist its state."""
+
+
+def _training_rows(response, table, max_rows, *, allow_missing=False, select="*"):
+    """Validate actual REST page; only a known optional table may be absent."""
+    status = response.status_code
+    if allow_missing and table == "football_historical_matches" and status == 404:
+        try:
+            body = response.json()
+        except Exception:
+            body = None
+        if isinstance(body, dict) and body.get("code") == "PGRST205":
+            return None
+    if not response.ok:
+        raise TrainingReadError(f"Supabase {table} HTTP {status}; training input unavailable")
+    try:
+        rows = response.json()
+    except Exception as exc:
+        raise TrainingReadError(f"Supabase {table} malformed JSON") from exc
+    if not isinstance(rows, list) or len(rows) > max_rows or any(not isinstance(row, dict) for row in rows):
+        raise TrainingReadError(f"Supabase {table} malformed or oversized page")
+    if select != "*":
+        required = set(select.split(","))
+        if any(not required.issubset(row) for row in rows):
+            raise TrainingReadError(f"Supabase {table} missing projected columns")
+    return rows
+
+
 def _supabase_count_state(table: str) -> dict:
-    """Cheap state probe used before expensive model fitting."""
+    """Cheap exact-count state probe; do not fetch unused raw payloads."""
     if not SUPABASE_URL or not SUPABASE_KEY:
         return {"table": table, "count": -1}
     headers = {
         "apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}",
         "Prefer": "count=exact", "Range": "0-0",
     }
+    # Existing state fingerprint uses match_date before created_at. Only
+    # the optional historical table has an unverified future schema.
+    select = {
+        "match_results": "match_date,created_at",
+        "player_game_log": "match_date",
+        "odds_history": "match_date",
+    }.get(table, "*")
     try:
         r = requests.get(
             f"{SUPABASE_URL.rstrip('/')}/rest/v1/{table}", headers=headers,
-            params={"select": "*", "limit": "1"}, timeout=10,
+            params={"select": select, "limit": "1"}, timeout=10,
         )
-        if not r.ok:
+        rows = _training_rows(r, table, 1, allow_missing=True, select=select)
+        if rows is None:
             return {"table": table, "count": -1}
         content_range = str(r.headers.get("content-range") or "")
-        count = int(content_range.rsplit("/", 1)[-1]) if "/" in content_range and content_range.rsplit("/", 1)[-1].isdigit() else len(r.json() or [])
-        row = (r.json() or [{}])[0] if isinstance(r.json(), list) else {}
+        suffix = content_range.rsplit("/", 1)[-1] if "/" in content_range else ""
+        if not suffix.isdigit():
+            raise TrainingReadError(f"Supabase {table} exact count unavailable")
+        count = int(suffix)
+        if len(rows) != min(1, count):
+            raise TrainingReadError(f"Supabase {table} inconsistent exact count")
+        row = rows[0] if rows else {}
         latest = row.get("match_date") or row.get("date") or row.get("created_at") or row.get("collected_at") or ""
         return {"table": table, "count": count, "latest": str(latest)}
-    except Exception:
-        return {"table": table, "count": -1}
+    except TrainingReadError:
+        raise
+    except Exception as exc:
+        raise TrainingReadError(f"Supabase {table} count probe failed") from exc
 
 def _quick_input_guard() -> tuple[bool, str, str, int]:
     """Cheap Supabase-only guard before downloading/rebuilding the full history frame.
 
     Weekly Actions can exit in seconds when the normalized input tables have not
-    changed. First install/no DB access remains fail-open and performs full training.
+    changed. Only explicitly unconfigured offline calls may fall back; configured\n    mandatory REST failures abort before history loading.
     """
     try:
         from netrattler_model_registry_v37 import training_fingerprint, should_retrain
@@ -222,23 +266,31 @@ def _fetch_supabase_rows(table, select="*", order=None, limit_total=50000):
     rows = []
     step = 1000  # Supabase/PostgREST free projects often cap one request at 1000
     for offset in range(0, limit_total, step):
-        params = {"select": select, "limit": step, "offset": offset}
+        page_limit = min(step, limit_total - offset)
+        params = {"select": select, "limit": page_limit, "offset": offset}
         if order:
             params["order"] = order
         try:
             r = requests.get(f"{SUPABASE_URL}/rest/v1/{table}", headers=headers, params=params, timeout=45)
-            if not r.ok:
-                print(f"  ⚠️  Supabase {table}: {r.status_code} {r.text[:200]}")
-                break
-            batch = r.json()
-            if not batch:
-                break
+            batch = _training_rows(r, table, page_limit, allow_missing=(offset == 0), select=select)
+            if batch is None:  # Only exact optional PGRST205 on the first page.
+                print(f"   ⏭️ optional Supabase {table} absent")
+                return []
+            # If a count is returned, never accept a short page inconsistent
+            # with it. Preserve intentional row caps (without claiming full history).
+            content_range = str(r.headers.get("content-range") or "")
+            suffix = content_range.rsplit("/", 1)[-1] if "/" in content_range else ""
+            if suffix.isdigit() and len(batch) < page_limit and offset + len(batch) < int(suffix):
+                raise TrainingReadError(f"Supabase {table} inconsistent short page")
             rows.extend(batch)
-            if len(batch) < step:
+            if len(batch) < page_limit:
                 break
-        except Exception as e:
-            print(f"  ⚠️  Supabase {table}: {e}")
-            break
+        except TrainingReadError:
+            raise
+        except Exception as exc:
+            raise TrainingReadError(f"Supabase {table} page failed at offset {offset}; no partial input") from exc
+    if limit_total > 0 and len(rows) == limit_total:
+        print(f"   ⚠️ Supabase {table}: intentional training row cap {limit_total} reached")
     return rows
 
 
@@ -553,44 +605,54 @@ def load_all_matches():
         print("📥 Lade Supabase ml_tips (eigene Bot-Ergebnisse)...")
         supabase_count = 0
         try:
+            select = "date,league,home_team,away_team,actual_score,result"
             r = requests.get(
                 f"{SUPABASE_URL}/rest/v1/ml_tips",
-                headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}"},
-                params={"settled": "eq.true", "select": "*", "limit": "10000"},
+                headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}",
+                         "Prefer": "count=exact"},
+                params={"settled": "eq.true", "select": select, "limit": "10000"},
                 timeout=15,
             )
-            if r.ok:
-                for tip in r.json():
-                    try:
-                        if not tip.get("actual_score") or not tip.get("result"):
-                            continue
-                        score_parts = tip["actual_score"].split("-")
-                        if len(score_parts) != 2:
-                            continue
-                        all_rows.append({
-                            "date": tip.get("date", ""),
-                            "season": "bot",
-                            "league": tip.get("league", "Bot"),
-                            "home": tip.get("home_team", ""),
-                            "away": tip.get("away_team", ""),
-                            "home_goals": int(score_parts[0]),
-                            "away_goals": int(score_parts[1]),
-                            "ht_home": None, "ht_away": None,
-                            "shots_home": None, "shots_away": None,
-                            "corners_home": None, "corners_away": None,
-                            "cards_home": None, "cards_away": None,
-                        })
-                        supabase_count += 1
-                    except Exception:
+            tips = _training_rows(r, "ml_tips", 10000, select=select)
+            # A gateway may cap the single request below the deliberate
+            # 10k request limit; an incomplete settled cohort is not evidence.
+            count_range = str(r.headers.get("content-range") or "")
+            total = count_range.rsplit("/", 1)[-1] if "/" in count_range else ""
+            if not total.isdigit() or len(tips) != min(10000, int(total)):
+                raise TrainingReadError("Supabase ml_tips incomplete exact-count response")
+            for tip in tips:
+                try:
+                    if not tip.get("actual_score") or not tip.get("result"):
                         continue
-        except Exception as e:
-            print(f"  ⚠️  Supabase ml_tips: {e}")
+                    score_parts = tip["actual_score"].split("-")
+                    if len(score_parts) != 2:
+                        continue
+                    all_rows.append({
+                        "date": tip.get("date", ""),
+                        "season": "bot",
+                        "league": tip.get("league", "Bot"),
+                        "home": tip.get("home_team", ""),
+                        "away": tip.get("away_team", ""),
+                        "home_goals": int(score_parts[0]),
+                        "away_goals": int(score_parts[1]),
+                        "ht_home": None, "ht_away": None,
+                        "shots_home": None, "shots_away": None,
+                        "corners_home": None, "corners_away": None,
+                        "cards_home": None, "cards_away": None,
+                    })
+                    supabase_count += 1
+                except Exception:
+                    continue
+        except TrainingReadError:
+            raise
+        except Exception as exc:
+            raise TrainingReadError("Supabase ml_tips read failed") from exc
         print(f"   ✅ Supabase ml_tips: {supabase_count} eigene Spiele")
 
 # ── 5. Supabase match_results (Result-Scraper/Source-Hub Output) ───────
     print("📥 Lade Supabase match_results...")
     mr_count = 0
-    for row in _fetch_supabase_rows("match_results", select="*", order="match_date.asc", limit_total=30000):
+    for row in _fetch_supabase_rows("match_results", select="source,match_date,home_team,away_team,home_score,away_score,ht_home,ht_away,league,event_id", order="match_date.asc", limit_total=30000):
         norm = _normalize_result_row(row, "supabase_match_results")
         if norm:
             all_rows.append(norm)
@@ -1326,13 +1388,15 @@ def _existing_model_meta(model_name):
             params={"select": "meta", "model_name": f"eq.{model_name}", "limit": "1"},
             timeout=20,
         )
-        rows = r.json() if r.ok else []
+        rows = _training_rows(r, "ml_models", 1, select="meta")
         if not rows:
             return None
         m = rows[0].get("meta")
         return json.loads(m) if isinstance(m, str) else (m or None)
-    except Exception:
-        return None
+    except TrainingReadError:
+        raise
+    except Exception as exc:
+        raise TrainingReadError("Supabase ml_models metadata read failed") from exc
 
 
 def _keep_existing_model(meta, existing=None):
@@ -1388,7 +1452,7 @@ def save_model_to_supabase(model, meta):
         print(f"   ✅ {meta['model_name']} in Supabase gespeichert/aktualisiert ({size_kb:.0f} KB)")
 
     else:
-        print(f"   ❌ Supabase-Fehler {r.status_code}: {r.text[:200]}")
+        raise TrainingReadError(f"Supabase ml_models HTTP {r.status_code}; model not persisted")
 
     # Additive V37 registry: feature signature + metrics + dataset fingerprint.
     try:
@@ -1478,6 +1542,8 @@ def _safe_rest_get(table, params, page_size=1000, max_pages=60, recent_day_keys=
             p["offset"] = page * page_size
         try:
             r = requests.get(f"{SUPABASE_URL}/rest/v1/{table}", headers=headers, params=p, timeout=45)
+            if r.status_code == 402:
+                raise TrainingReadError(f"Supabase {table} HTTP 402; stop training")
             if not r.ok:
                 print(f"   ⚠️ {table} GET {r.status_code}: {r.text[:300]} — Lesefehler, keine Teilmenge")
                 return None
@@ -1502,6 +1568,8 @@ def _safe_rest_get(table, params, page_size=1000, max_pages=60, recent_day_keys=
                 if recent_day_keys:
                     print(f"   ✅ {table}: vollstaendiger datierter Lesebereich {len(rows)} Zeilen")
                 return rows
+        except TrainingReadError:
+            raise
         except Exception as e:
             print(f"   ⚠️ {table} GET exception: {e} — Lesefehler, keine Teilmenge")
             return None
@@ -1648,6 +1716,8 @@ def load_player_prop_training_frame():
             except (TypeError, ValueError, OverflowError):
                 continue
             _elo_by_day.setdefault(_tn, {}).setdefault(_day, set()).add(_rating)
+    except TrainingReadError:
+        raise
     except Exception:
         _elo_by_day = {}
     _elo_map = {team: (sorted(days), days) for team, days in _elo_by_day.items()}
@@ -1863,12 +1933,13 @@ def train_all_player_prop_models():
 # 7. HAUPTPROGRAMM
 # ═══════════════════════════════════════════════════════════════════════════════
 
-if __name__ == "__main__":
+def main():
+    global _INPUT_STATE_FINGERPRINT, _INPUT_STATE_SAMPLES, _TRAINING_FINGERPRINT, _TRAINING_STATE_SAMPLES
     print("🧠 NETRATTLER ML-Training startet — TRAIN ALL SOURCES + ODDS V34...")
     print(f"   Zeitstempel: {datetime.now(timezone.utc).isoformat()}")
 
     # V37 stage-1 retraining guard: skip even the expensive history/source load when
-    # normalized Supabase input state is unchanged. Fail-open on first install/outage.
+    # normalized Supabase input state is unchanged. Configured failed reads abort.
     _quick_train, _quick_reason, _INPUT_STATE_FINGERPRINT, _INPUT_STATE_SAMPLES = _quick_input_guard()
     _FORCE = os.getenv("NETRATTLER_FORCE_RETRAIN", "0") == "1"
     if _FORCE:
@@ -1972,6 +2043,8 @@ if __name__ == "__main__":
                 continue
             save_model_to_supabase(model, meta)
             all_meta[model_name] = meta
+        except TrainingReadError:
+            raise
         except Exception as e:
             print(f"   ⚠️ {model_name} Fehler, Training läuft weiter: {str(e)[:250]}")
             all_meta[model_name] = {
@@ -1986,6 +2059,8 @@ if __name__ == "__main__":
     try:
         player_prop_meta = train_all_player_prop_models()
         all_meta.update(player_prop_meta)
+    except TrainingReadError:
+        raise
     except Exception as e:
         print(f"   ⚠️ Player-Prop Training Fehler, Match-Modelle bleiben gespeichert: {str(e)[:250]}")
         all_meta["player_props_training"] = {
@@ -2018,3 +2093,7 @@ if __name__ == "__main__":
             print(f"   {name}: AUC={meta.get('roc_auc')}, Brier={meta.get('brier_score')}")
         else:
             print(f"   {name}: meta nicht lesbar")
+
+
+if __name__ == "__main__":
+    main()
