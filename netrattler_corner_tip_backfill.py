@@ -56,6 +56,37 @@ def pick_fixture(fixtures, home, away, *, known_conflicts=()):
     return fx
 
 
+CORNER_FIELDS = ("fixture_id","league_id","match_date","home_team","away_team",
+                 "home_corners","away_corners","home_goals","away_goals")
+
+
+def competition_matches(tip_league, fx):
+    league = fx.get("league")
+    if not isinstance(league, dict) or type(league.get("id")) is not int or league["id"] <= 0:
+        return False
+    country, name = league.get("country"), league.get("name")
+    if not all(isinstance(x, str) and x.strip() for x in (country,name,tip_league)):
+        return False
+    clean = lambda x: " ".join(x.split()).casefold()
+    return clean(tip_league) == clean(country + " - " + name)
+
+
+def retained_exact(row, fx):
+    if not isinstance(row, dict) or set(row) != set(CORNER_FIELDS):
+        return False
+    if any(type(row[k]) is not int or row[k] < 0 for k in ("home_corners","away_corners","home_goals","away_goals")):
+        return False
+    if any(type(row[k]) is not int or row[k] <= 0 for k in ("fixture_id","league_id")):
+        return False
+    try:
+        h,a=fx["teams"]["home"]["id"],fx["teams"]["away"]["id"]
+        payload=[{"team":{"id":tid},"statistics":[{"type":"Corner Kicks","value":value}]}
+                 for tid,value in ((h,row["home_corners"]),(a,row["away_corners"]))]
+        return corner_row(payload,fx)==row
+    except (KeyError,TypeError):
+        return False
+
+
 def main():
     sb = os.environ["SUPABASE_URL"].rstrip("/")
     k = os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.environ["SUPABASE_KEY"]
@@ -78,13 +109,15 @@ def main():
         return body["response"]
 
     response = requests.get(sb + "/rest/v1/tips", headers=h, timeout=60, params={
-        "select": "date,match", "status": "eq.pending", "market": "eq.corners", "limit": 3000})
+        "select": "date,match,league", "status": "eq.pending", "market": "eq.corners", "limit": 3000})
     response.raise_for_status()
     tips = response.json()
     if not isinstance(tips, list) or not all(isinstance(t, dict) for t in tips):
         raise ValueError("Pending corner tips response not verified")
     day_cache, rows, nomatch = {}, {}, 0
-    seen_fixtures, fixture_conflicts, attempted = {}, set(), set()
+    selected, league_mismatch = {}, 0
+    retained_hits, retained_conflicts = 0, 0
+    seen_fixtures, fixture_conflicts = {}, set()
     try:
         for t in tips:
             home, away = split_match(t.get("match"))
@@ -101,15 +134,46 @@ def main():
                         fid = _record_fixture_copy(item, seen_fixtures, fixture_conflicts)
                         if fid in fixture_conflicts:
                             # A later cached day can invalidate an earlier row.
-                            rows.pop(fid, None)
+                            selected.pop(fid, None)
                 pool += day_cache[d]
             fx = pick_fixture(pool, home, away, known_conflicts=fixture_conflicts)
             if not fx:
                 nomatch += 1; continue
+            if not competition_matches(t.get("league"), fx):
+                # Diagnostic only: store native fixture measurements independently,
+                # never assert that they prove the original mislabeled tip.
+                league_mismatch += 1
             fid = fx["fixture"]["id"]
-            if fid in attempted:
+            if fid not in fixture_conflicts:
+                selected[fid] = fx
+
+        # Inventory the unique native IDs first, then batch-read compact proof.
+        retained = {}
+        fids = sorted(selected)
+        for pos in range(0, len(fids), 100):
+            chunk = fids[pos:pos+100]
+            r = requests.get(sb + "/rest/v1/netrattler_api_corner_history",
+                             headers=h, timeout=60, params={
+                                 "select": ",".join(CORNER_FIELDS),
+                                 "fixture_id": "in.(" + ",".join(map(str,chunk)) + ")",
+                                 "limit": 2*len(chunk)})
+            r.raise_for_status()
+            batch = r.json()
+            if (not isinstance(batch,list) or len(batch)>=2*len(chunk)
+                    or not all(isinstance(row,dict) and type(row.get("fixture_id")) is int
+                               and row["fixture_id"] in chunk for row in batch)):
+                raise ValueError("Retained corner proof response not verified")
+            for row in batch:
+                retained.setdefault(row["fixture_id"],[]).append(row)
+
+        for fid in fids:
+            fx = selected[fid]
+            if fid in retained:
+                if len(retained[fid])==1 and retained_exact(retained[fid][0], fx):
+                    retained_hits += 1
+                else:
+                    retained_conflicts += 1
                 continue
-            attempted.add(fid)
             row = corner_row(api("/fixtures/statistics", {"fixture": fid}), fx)
             if row:
                 rows[fid] = row
@@ -120,7 +184,7 @@ def main():
                           headers={**h, "Content-Type": "application/json", "Prefer": "resolution=ignore-duplicates,return=minimal"},
                           json=list(rows.values()), timeout=120)
         r.raise_for_status()
-    print(f"Offene Ecken-Tipps {len(tips)} | Spiele mit gemessenen Ecken {len(rows)} | ohne eindeutiges Spiel {nomatch} | API-Calls {calls} | dry_run={DRY} | Konflikt-IDs {len(fixture_conflicts)}")
+    print(f"Offene Ecken-Tipps {len(tips)} | Spiele mit gemessenen Ecken {len(rows)} | ohne eindeutiges Spiel {nomatch} | Wettbewerb unklar {league_mismatch} | retained_exact={retained_hits} | retained_conflict={retained_conflicts} | API-Calls {calls} | dry_run={DRY} | Konflikt-IDs {len(fixture_conflicts)}")
 
 
 if __name__ == "__main__":

@@ -47,18 +47,18 @@ def test_actual_main_never_repeats_empty_stats_and_discards_late_conflict(monkey
     def full(fid,home,away,hid,aid,day="2020-01-02"):
         return dict(fixture=dict(id=fid,status={"short":"FT"},date=day+"T15:00:00Z"),
                     teams={"home":{"id":hid,"name":home},"away":{"id":aid,"name":away}},
-                    league={"id":88},goals={"home":2,"away":1})
+                    league={"id":88,"country":"Argentina","name":"Primera"},goals={"home":2,"away":1})
     early=full(1,"Acassuso","All Boys",10,11)
     empty=full(2,"Bedford Town","Radcliffe",20,21)
     stable=full(3,"Example Home","Example Away",30,31)
     wrong=full(4,"Acassuso Reserves","All Boys",40,11)
     conflicting=copy.deepcopy(early)
     conflicting["goals"]["home"]=3
-    tips=[{"date":"2020-01-02","match":"Acassuso vs All Boys"},
-          *[{"date":"2020-01-02","match":"Bedford Town vs Radcliffe"} for _ in range(5)],
-          {"date":"2020-01-02","match":"Example Home vs Example Away"},
-          {"date":"2020-01-10","match":"Acassuso vs All Boys"},
-          {"date":"2020-01-20","match":"Acassuso vs All Boys"}]
+    tips=[{"date":"2020-01-02","match":"Acassuso vs All Boys","league":"Argentina - Primera"},
+          *[{"date":"2020-01-02","match":"Bedford Town vs Radcliffe","league":"Argentina - Primera"} for _ in range(5)],
+          {"date":"2020-01-02","match":"Example Home vs Example Away","league":"Argentina - Primera"},
+          {"date":"2020-01-10","match":"Acassuso vs All Boys","league":"Argentina - Primera"},
+          {"date":"2020-01-20","match":"Acassuso vs All Boys","league":"Argentina - Primera"}]
     fixtures={"2020-01-02":[early,empty,stable],"2020-01-11":[conflicting],
               "2020-01-20":[wrong]}
     stats_calls=Counter()
@@ -76,6 +76,7 @@ def test_actual_main_never_repeats_empty_stats_and_discards_late_conflict(monkey
             hid,aid={1:(10,11),3:(30,31)}[fid]
             return answer({"errors":[],"response":[{"team":{"id":hid},"statistics":[{"type":"Corner Kicks","value":0}]},
                                        {"team":{"id":aid},"statistics":[{"type":"Corner Kicks","value":7}]}]})
+        if url.endswith("/rest/v1/netrattler_api_corner_history"):return answer([])
         assert url.endswith("/fixtures")
         return answer({"errors":{},"response":fixtures.get(kw["params"]["date"],[])})
     def fake_post(url,**kw):
@@ -91,7 +92,7 @@ def test_actual_main_never_repeats_empty_stats_and_discards_late_conflict(monkey
     monkeypatch.setattr(backfill.requests,"post",fake_post)
     monkeypatch.setattr(backfill.time,"sleep",lambda _:None)
     backfill.main()
-    assert stats_calls=={1:1,2:1,3:1}
+    assert stats_calls=={2:1,3:1}
     assert len(posts)==1
     assert posts[0]["params"]=={"on_conflict":"fixture_id"}
     assert posts[0]["headers"]["Prefer"]=="resolution=ignore-duplicates,return=minimal"
@@ -127,11 +128,11 @@ def test_main_aborts_on_tip_http_or_malformed_source_envelope(monkeypatch):
 
     good=dict(fixture=dict(id=1,status={"short":"FT"},date="2020-01-02T15:00:00Z"),
               teams={"home":{"id":10,"name":"Home"},"away":{"id":11,"name":"Away"}},
-              league={"id":88},goals={"home":2,"away":1})
+              league={"id":88,"country":"Argentina","name":"Primera"},goals={"home":2,"away":1})
     measured=[{"team":{"id":10},"statistics":[{"type":"Corner Kicks","value":0}]},
               {"team":{"id":11},"statistics":[{"type":"Corner Kicks","value":3}]}]
-    tips=[{"date":"2020-01-02","match":"Home vs Away"},
-          {"date":"2020-01-07","match":"Other vs Team"}]
+    tips=[{"date":"2020-01-02","match":"Home vs Away","league":"Argentina - Primera"},
+          {"date":"2020-01-07","match":"Other vs Team","league":"Argentina - Primera"}]
     for bad in ({"errors":["quota exceeded"],"response":[]},{"response":[]},
                 {"errors":[],"response":None},{"errors":[],"response":[None]}):
         def fake_get(url,**kw):
@@ -139,6 +140,7 @@ def test_main_aborts_on_tip_http_or_malformed_source_envelope(monkeypatch):
                 return answer(tips)
             if url.endswith("/fixtures/statistics"):
                 return answer({"errors":[],"response":measured})
+            if url.endswith("/rest/v1/netrattler_api_corner_history"):return answer([])
             day=kw["params"]["date"]
             if day=="2020-01-06":
                 # Even after a legitimate earlier measurement was staged, no
@@ -158,3 +160,89 @@ def test_main_aborts_on_tip_http_or_malformed_source_envelope(monkeypatch):
     with pytest.raises(RuntimeError,match="HTTP"):
         backfill.main()
     assert not posts
+
+def test_retained_exact_skips_only_native_proof(monkeypatch,capsys):
+    from types import SimpleNamespace
+    import netrattler_corner_tip_backfill as b
+    from collections import Counter
+    games=[]
+    tips=[]
+    for fid in range(1,6):
+        h,a=f"Home {fid}",f"Away {fid}"
+        games.append(dict(fixture=dict(id=fid,status={"short":"FT"},date="2020-02-02T15:00:00Z"),
+                          teams={"home":{"id":fid*10,"name":h},"away":{"id":fid*10+1,"name":a}},
+                          league={"id":88,"country":"Argentina","name":"Primera"},
+                          goals={"home":2,"away":1}))
+        tips.append({"date":"2020-02-02","match":f"{h} vs {a}",
+                     "league":"Italy - Serie A U19" if fid==5 else "Argentina - Primera"})
+    def retained(fid):
+        return dict(fixture_id=fid,league_id=88,match_date="2020-02-02",
+                    home_team=f"Home {fid}",away_team=f"Away {fid}",home_goals=2,
+                    away_goals=1,home_corners=0,away_corners=7)
+    assert b.retained_exact(retained(1),games[0])
+    for key,value in (("league_id",99),("match_date","2020-02-03"),("home_goals",3),
+                      ("away_team","Other"),("home_corners",True),("away_corners",31)):
+        assert not b.retained_exact(dict(retained(1),**{key:value}),games[0])
+    assert not b.competition_matches("Primera",games[0])
+    assert not b.competition_matches("Italy - Primera",games[0])
+    calls=Counter()
+    posts=[]
+    def ans(body):return SimpleNamespace(json=lambda:body,raise_for_status=lambda:None)
+    def get(url,**kw):
+        if url.endswith("/rest/v1/tips"):return ans(tips)
+        if url.endswith("/rest/v1/netrattler_api_corner_history"):
+            assert kw["params"]["fixture_id"]=="in.(1,2,3,4,5)"
+            calls["retained"]+=1
+            return ans([retained(1),dict(retained(2),home_goals=3),retained(3),retained(3),retained(5)])
+        if url.endswith("/fixtures/statistics"):
+            fid=kw["params"]["fixture"]
+            calls[fid]+=1
+            return ans({"errors":[],"response":[{"team":{"id":fid*10},"statistics":[{"type":"Corner Kicks","value":0}]},
+                                                 {"team":{"id":fid*10+1},"statistics":[{"type":"Corner Kicks","value":7}]}]})
+        return ans({"errors":[],"response":games if kw["params"]["date"]=="2020-02-02" else []})
+    monkeypatch.setenv("SUPABASE_URL","https://db.example.test")
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY","offline")
+    monkeypatch.setenv("API_FOOTBALL_KEYS","offline")
+    monkeypatch.setattr(b,"DRY",False)
+    monkeypatch.setattr(b,"MAX_CALLS",100)
+    monkeypatch.setattr(b.requests,"get",get)
+    monkeypatch.setattr(b.requests,"post",lambda *a,**k:(posts.append(k),ans({}))[1])
+    monkeypatch.setattr(b.time,"sleep",lambda _:None)
+    b.main()
+    assert calls=={"retained":1,4:1}
+    assert posts[0]["json"]==[retained(4)]
+    out=capsys.readouterr().out
+    assert "retained_exact=2" in out and "retained_conflict=2" in out and "Wettbewerb unklar 1" in out
+
+def test_retained_read_failure_never_falls_back_to_provider(monkeypatch):
+    from types import SimpleNamespace
+    import pytest
+    import netrattler_corner_tip_backfill as b
+    fixture=dict(fixture=dict(id=1,status={"short":"FT"},date="2020-02-02T15:00:00Z"),
+                 teams={"home":{"id":10,"name":"Home"},"away":{"id":11,"name":"Away"}},
+                 league={"id":88,"country":"Argentina","name":"Primera"},goals={"home":2,"away":1})
+    monkeypatch.setenv("SUPABASE_URL","https://db.example.test")
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY","offline")
+    monkeypatch.setenv("API_FOOTBALL_KEYS","offline")
+    monkeypatch.setattr(b,"DRY",False)
+    monkeypatch.setattr(b,"MAX_CALLS",100)
+    monkeypatch.setattr(b.time,"sleep",lambda _:None)
+    def forbidden(*a,**kw):raise AssertionError("unexpected stats/write")
+    monkeypatch.setattr(b.requests,"post",forbidden)
+    for bad in (401,402,403,429,{"error":"not a row list"},[{"fixture_id":999}], [None]):
+        def get(url,**kw):
+            if url.endswith("/rest/v1/tips"):
+                body=[{"date":"2020-02-02","match":"Home vs Away","league":"Argentina - Primera"}]
+            elif url.endswith("/fixtures/statistics"):
+                forbidden()
+            elif url.endswith("/rest/v1/netrattler_api_corner_history"):
+                if type(bad) is int:
+                    def fail():raise RuntimeError(f"HTTP {bad}")
+                    return SimpleNamespace(json=lambda:[],raise_for_status=fail)
+                body=bad
+            else:
+                body={"errors":[],"response":[fixture] if kw["params"]["date"]=="2020-02-02" else []}
+            return SimpleNamespace(json=lambda:body,raise_for_status=lambda:None)
+        monkeypatch.setattr(b.requests,"get",get)
+        with pytest.raises((RuntimeError,ValueError)):
+            b.main()
