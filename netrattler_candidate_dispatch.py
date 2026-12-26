@@ -331,7 +331,10 @@ def settlement_evidence(state,settled):
     # Die tips-Zeile eines Einzeltipps speichert keine fixture_id/quote_id. Die Identitaet
     # kommt dann aus dem Original derselben Telegram-Nachricht, aber nur bei exakt gleicher
     # Auswahl (Spiel, Markt, Tipp). Das Ergebnis muss weiterhin dieselbe fixture_id tragen.
-    if not original.get("legs") and not data.get("fixture_id") and all(
+    if state.get("family")=="goal" and not original.get("legs") and not data.get("fixture_id"):
+        from netrattler_scorer_result_receipt import restore_missing_scorer_identity
+        data=restore_missing_scorer_identity(state,settled)
+    elif not original.get("legs") and not data.get("fixture_id") and all(
             str(data.get(k) or "").strip() and str(data.get(k)).strip()==str(original.get(k) or "").strip()
             for k in ("match","market","tip")):
         data={**data,"fixture_id":original.get("fixture_id"),"quote_id":original.get("quote_id")}
