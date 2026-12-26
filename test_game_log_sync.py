@@ -711,3 +711,106 @@ class CanonicalIdentityQuarantineTests(unittest.TestCase):
             self.assertEqual(len(post.call_args.kwargs["json"]),1)
             self.assertEqual(post.call_args.kwargs["json"][0]["player_key"],"independent player")
             self.assertEqual(post.call_args.kwargs["json"][0]["shots"],0)
+
+class CanonicalRewriteOnlyFallbackTests(unittest.TestCase):
+    def setUp(self):
+        from datetime import datetime, timezone
+        self.day = datetime.now(timezone.utc).date().isoformat()
+
+    def alias(self, **extra):
+        year = g.season_of(self.day)
+        row = dict(source="fplci", match_id=f"{year%100:02d}-{(year+1)%100:02d}-prem-liverpool-vs-away",
+                   player_id=42, player_name="M. Salah", team="Liverpool", league="Premier League",
+                   opponent="Away", is_home=True, match_date=self.day, minutes=90,
+                   xg=0.8, tackles=3, shots=4, shots_on=2)
+        row.update(extra)
+        return row
+
+    def native(self, **extra):
+        row = dict(source="espn", match_id="espn-123", player_id=1234, player_name="Mohamed Salah",
+                   team="Liverpool", league="Premier League", opponent="Away", is_home=True,
+                   match_date=self.day, minutes=None, goals=1, shots_on=3)
+        row.update(extra)
+        return row
+
+    def test_actual_rewrite_only_pair_emits_exact_original_native_observation(self):
+        import copy
+        from contextlib import redirect_stdout
+        from io import StringIO
+        alias, native = self.alias(), self.native()
+        original = copy.deepcopy([alias,native])
+        for rows in ([alias,native], [native,alias]):
+            with redirect_stdout(StringIO()) as log:
+                [out] = g.build_canonical(rows)
+            self.assertEqual(out, g.to_log_row(native))
+            self.assertEqual((out["source"],out["player_name"],out["player_id"]),("espn","Mohamed Salah","1234"))
+            self.assertEqual((out["goals"],out["sot"]), (1,3))
+            self.assertIsNone(out["xg"]); self.assertIsNone(out["tackles"]); self.assertIsNone(out["minutes"])
+            self.assertIn("CANONICAL_STANDALONE_FALLBACK: rewrite_only_single=1",log.getvalue())
+            self.assertNotIn("CANONICAL_IDENTITY_QUARANTINE",log.getvalue())
+        self.assertEqual([alias,native], original)
+
+    def test_two_original_names_still_quarantine_even_when_one_dominates(self):
+        native = self.native(minutes=90, goals=1, shots_on=3, xg=0.8, tackles=3)
+        other = self.alias(player_name="Mohamed Salah", minutes=90, goals=1, shots_on=3, xg=None, tackles=None, shots=None)
+        self.assertEqual(g.build_canonical([native,other]),[])
+        # Distinct raw display spelling but same normalized original key is not
+        # evidence that a legacy rewrite actually created the collision.
+        other = dict(other, player_name="Mohamed  Salah")
+        self.assertEqual(g.build_canonical([other,native]),[])
+
+    def test_rewrite_only_without_exact_context_or_valid_native_ids_is_quarantined(self):
+        for alias in (self.alias(opponent=None),self.alias(opponent="Other"),
+                      self.alias(league="Other"),self.alias(is_home=False),
+                      self.alias(match_id="unknown"),self.alias(player_id=None)):
+            with self.subTest(alias=alias):
+                self.assertEqual(g.build_canonical([alias,self.native()]),[])
+        for native in (self.native(match_id="unknown"), self.native(player_id=None),
+                       self.native(is_home=None), self.native(opponent=None)):
+            with self.subTest(native=native):
+                self.assertEqual(g.build_canonical([self.alias(),native]),[])
+
+    def test_historical_name_rewrite_cannot_rescue_conflicting_club(self):
+        from datetime import timedelta, date
+        old_day = (date.fromisoformat(self.day)-timedelta(days=1)).isoformat()
+        # Ensure previous fixture is in the same legacy season scope even on July 1.
+        if g.season_of(old_day) != g.season_of(self.day):
+            old_day = (date.fromisoformat(self.day)+timedelta(days=1)).isoformat()
+            self.skipTest("season boundary fixture")
+        old_a = self.alias(match_date=old_day)
+        old_n = self.native(match_date=old_day,match_id="espn-777")
+        conflicting = self.alias(team="Other Club")
+        out = g.build_canonical([old_a,old_n,conflicting,self.native()])
+        self.assertNotIn(self.day,{r["match_date"] for r in out})
+        self.assertEqual(out,[g.to_log_row(old_n)])
+
+    def test_repeated_provider_and_same_provider_native_conflict_never_rescued(self):
+        from itertools import permutations
+        first = self.alias()
+        for duplicate in (dict(first), self.alias(player_id=43),
+                          self.alias(match_id=first["match_id"]+"-other")):
+            for order in permutations((first,duplicate,self.native())):
+                self.assertEqual(g.build_canonical(list(order)),[])
+
+    def test_multiple_native_original_rows_and_alias_never_rescued(self):
+        native = self.native()
+        other = dict(native,source="apif",match_id="apif:456",player_id=456,minutes=90)
+        self.assertEqual(g.build_canonical([self.alias(),native,other]),[])
+
+    def test_actual_main_salvages_only_untouched_original_row_and_no_extra_reads(self):
+        from unittest.mock import Mock,patch
+        incoming=[self.alias(),self.native(),self.alias(player_name="Independent",player_id=99,shots=0)]
+        with patch.multiple(g,SB="https://example.invalid",SK="mock",fetch_all=Mock(return_value=incoming)), \
+             patch.dict(g.os.environ,{"GAME_LOG_REPAIR_PASSES":"0","GAME_LOG_REFRESH_DAYS":"7"}), \
+             patch.object(g.requests,"get") as get,patch.object(g.requests,"post",return_value=Mock(ok=True)) as post,\
+             patch.object(g.requests,"delete") as delete:
+            self.assertEqual(g.main(),0)
+            get.assert_not_called();delete.assert_not_called()
+            rows=[r for call in post.call_args_list for r in call.kwargs["json"]]
+            [salvaged]=[r for r in rows if r["player_key"]=="mohamed salah"]
+            # Sparse insert payload intentionally omits unobserved shots only;
+            # nothing from the discarded source is inherited.
+            expected={k:v for k,v in g.to_log_row(incoming[1]).items()
+                      if not (k in ("shots","passes") and v is None)}
+            self.assertEqual({k:v for k,v in salvaged.items() if k!="updated_at"},expected)
+            self.assertEqual(len(rows),2)
