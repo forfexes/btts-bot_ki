@@ -114,6 +114,11 @@ class ProductionTelegramRoutes(unittest.TestCase):
         values = {"NETRATTLER_ORIGINAL_ONLY": "1", **routes}
         today = datetime.now(timezone.utc).date().isoformat()
         response = SimpleNamespace(ok=True, json=lambda: [{"date": today, "status": "win"}])
+        def exact_report_transport(message, chat, *, exact_target):
+            self.assertIs(exact_target, True)
+            calls.append(chat)
+            return 101
+
         ns = {
             "os": SimpleNamespace(getenv=lambda k, default="": values.get(k, default)),
             "TELEGRAM_CHAT_ID": "main",
@@ -127,6 +132,7 @@ class ProductionTelegramRoutes(unittest.TestCase):
             "_claim_daily_send": lambda *_: True,
             "log": lambda *_: None,
             "send_telegram": lambda message, chat: calls.append(chat) or 101,
+            "_ntr_send_telegram_impl": exact_report_transport,
         }
         exec(self.code, ns)
         return ns, calls
