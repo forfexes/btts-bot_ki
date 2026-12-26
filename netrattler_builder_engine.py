@@ -658,9 +658,12 @@ def max_sane_builder_odds(style: str, variant: str) -> float:
 
 
 _LAST_REJECT = ['']
+# Only used by receipt-funnel diagnostics; never participates in eligibility.
+_LAST_MIN_EDGE_BUCKETS = [None]
 
 
 def normalize_prop(row: Dict[str, Any]) -> Optional[PropLeg]:
+    _LAST_MIN_EDGE_BUCKETS[0] = None
     player = str(row.get("player") or row.get("selection") or "").strip()
     match = str(row.get("match") or row.get("fixture") or "").strip()
     market = str(row.get("market") or row.get("type") or "").strip()
@@ -2490,6 +2493,7 @@ def _log_complete_receipt_funnel(raw_props, normalized, logger):
     # An exact normalized row may represent several duplicate source rows.
     counts = Counter()
     previous_reject = _LAST_REJECT[0]
+    previous_edge_buckets = _LAST_MIN_EDGE_BUCKETS[0]
     try:
         retained = {json.dumps(asdict(leg), sort_keys=True, ensure_ascii=True)
                     for leg in normalized}
@@ -2498,6 +2502,7 @@ def _log_complete_receipt_funnel(raw_props, normalized, logger):
                 continue
             counts["input_rows"] += 1
             _LAST_REJECT[0] = ""
+            _LAST_MIN_EDGE_BUCKETS[0] = None
             leg = normalize_prop(row)
             if leg is None:
                 gate = _LAST_REJECT[0]
@@ -2506,6 +2511,10 @@ def _log_complete_receipt_funnel(raw_props, normalized, logger):
                            "g_implied", "g_no_history", "g_min_edge", "g_max_edge",
                            "g_model_ratio", "g_unmodelled"}
                 counts["normalize_" + (gate if gate in allowed else "other")] += 1
+                if gate == "g_min_edge" and _LAST_MIN_EDGE_BUCKETS[0] is not None:
+                    category, raw_bucket, shrunk_bucket = _LAST_MIN_EDGE_BUCKETS[0]
+                    counts[f"min_edge_raw_pp_{category}_{raw_bucket}"] += 1
+                    counts[f"min_edge_shrunk_pp_{category}_{shrunk_bucket}"] += 1
             # PropLeg collapses quote/odds observation to one flag and
             # denotes estimated prices in one field. Check the equivalent
             # structural receipt projection before attributing dedup outcomes.
@@ -2527,6 +2536,7 @@ def _log_complete_receipt_funnel(raw_props, normalized, logger):
         counts = Counter({"unavailable": 1})
     finally:
         _LAST_REJECT[0] = previous_reject
+        _LAST_MIN_EDGE_BUCKETS[0] = previous_edge_buckets
     if "unavailable" not in counts:
         counts.setdefault("input_rows", 0)
     logger("MASTER BUILDER structural receipt funnel: "

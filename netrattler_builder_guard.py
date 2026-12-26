@@ -192,7 +192,23 @@ player_ml.model_for = model_for_exact
 _orig_normalize_prop = builder.normalize_prop
 
 
+def _edge_pp_bucket(value):
+    """Fixed-cardinality diagnostic buckets in percentage points, never EV."""
+    if not math.isfinite(value):
+        return "nonfinite"
+    if value < 0:
+        return "negative"
+    if value < 2:
+        return "0_to_lt2"
+    if value < 5:
+        return "2_to_lt5"
+    if value < 10:
+        return "5_to_lt10"
+    return "ge10"
+
+
 def normalize_prop_safe(row: Dict[str, Any]):
+    builder._LAST_MIN_EDGE_BUCKETS[0] = None
     safe_row = _sanitize_row(row)
     if safe_row is None:
         builder._LAST_REJECT[0] = 'g_sanitize'
@@ -247,6 +263,9 @@ def normalize_prop_safe(row: Dict[str, Any]):
             min_edge_pp = _as_float(os.getenv("NETRATTLER_PROP_BUILDER_MIN_EDGE_CONTACT", "-8.0"), -8.0)
         if edge_pp < min_edge_pp:
             builder._LAST_REJECT[0] = 'g_min_edge'
+            category = leg.category if leg.category in builder.PLAYER_CATEGORIES | builder.TEAM_CATEGORIES else "other"
+            builder._LAST_MIN_EDGE_BUCKETS[0] = (
+                category, _edge_pp_bucket(_raw_edge_pp), _edge_pp_bucket(edge_pp))
             return None
 
         max_edge_pp = _edge_pp_limit()
