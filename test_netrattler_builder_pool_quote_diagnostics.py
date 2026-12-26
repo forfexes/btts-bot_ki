@@ -104,3 +104,138 @@ def test_regular_builder_call_keeps_one_shared_engine_budget():
     assert isinstance(keywords["match_date"], ast.Name) and keywords["match_date"].id == "_builder_day"
     # No new cap parameter, extra engine call or duplicate budget.
     assert "max_builders" not in keywords
+
+
+def _enrichment_receipt(**changes):
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    return dict(dict(player="Example Player", team="Arsenal", match="Arsenal vs Chelsea",
+        market="Example Player Shots Over 1.5", category="shots", line=2, odds=1.8,
+        source="kambi_ub", fixture_provider="apifootball", fixture_id="100",
+        home_id="10", away_id="11", player_id="21", player_team_id="10",
+        quote_id="kambi:ub:40:41:42:43", quote_observed=True, odds_observed=True,
+        price_estimated=False, quote_observed_at=(now-timedelta(minutes=1)).isoformat(),
+        kickoff=(now+timedelta(hours=1)).isoformat(), games=0), **changes)
+
+
+def _legacy_enrichment(player, **changes):
+    return dict(dict(player=player, team="Arsenal", match="Arsenal vs Chelsea",
+        market="Shots Over 1.5", category="shots", odds=2, line=2, source="pinnacle",
+        games=20), **changes)
+
+
+def test_enrichment_cap_preserves_exact_provider_identity():
+    from netrattler_builder_engine import select_player_enrichment_candidates
+    base = _enrichment_receipt()
+    alternative = dict(base, quote_id="kambi:ub:40:41:44:43", odds=1.85)
+    duplicate = dict(base)
+    unproven = _legacy_enrichment(base["player"])
+    other = _legacy_enrichment("Other Player")
+    rows = [unproven, other, base, duplicate, alternative]
+    selected = select_player_enrichment_candidates(rows, 2, str.lower)
+    assert len(selected) == 2
+    assert selected[0] is alternative and selected[1] is base
+    assert select_player_enrichment_candidates(rows, 0, str.lower) == []
+    assert all(r.get("model_prob") is None for r in rows)
+
+
+def test_unproven_receipt_and_homonym_cannot_displace_legacy(monkeypatch):
+    monkeypatch.setenv("NETRATTLER_QUOTE_MAX_AGE_MIN", "720")
+    from datetime import datetime, timedelta, timezone
+    from netrattler_builder_engine import select_player_enrichment_candidates
+    legacy = _legacy_enrichment("Top Player")
+    exact = _enrichment_receipt()
+    for bad in (dict(exact, quote_id="unverified"), dict(exact, player_team_id="999"),
+                dict(exact, odds_observed=False), dict(exact, market="Shots Over 2"),
+                dict(exact, quote_observed_at=(datetime.now(timezone.utc)+timedelta(minutes=1)).isoformat()),
+                dict(exact, quote_observed_at=(datetime.now(timezone.utc)-timedelta(hours=13)).isoformat()),
+                dict(exact, bookmaker="kambi_other"),
+                dict(exact, fixture_provider="unverified"), dict(exact, price_estimated=True)):
+        assert select_player_enrichment_candidates([legacy, bad], 1, str.lower) == [legacy]
+    # A valid issued observation can remain fresh under the final card age.
+    still_fresh = dict(exact, quote_observed_at=(datetime.now(timezone.utc)-timedelta(minutes=20)).isoformat())
+    assert select_player_enrichment_candidates([legacy, still_fresh], 1, str.lower) == [still_fresh]
+    # Same display name with two independently resolved athlete IDs is unsafe
+    # for the existing name-keyed model. Keep the old order for that key.
+    different = dict(exact, player_id="88", quote_id="kambi:ub:40:41:42:84")
+    assert select_player_enrichment_candidates([legacy, exact, different], 1, str.lower) == [legacy]
+    anon = _legacy_enrichment("Anon Player", games=1)
+    anon_duplicate = dict(anon, games=99)
+    assert select_player_enrichment_candidates([anon, anon_duplicate, legacy], 2, str.lower) == [legacy, anon]
+
+
+def test_existing_sgo_native_receipt_remains_prioritized():
+    from netrattler_builder_engine import select_player_enrichment_candidates
+    exact = _enrichment_receipt(source="sgo_example", bookmaker="sgo_example",
+        fixture_provider="sportsgameodds", quote_id="eventX:outcomeY:example",
+        fixture_id="eventX", home_id="homeA", away_id="awayB", player_id="playerX",
+        player_team_id="homeA", market="shots Over 1.5")
+    legacy = _legacy_enrichment("Top Player")
+    assert select_player_enrichment_candidates([legacy, exact], 1, str.lower) == [exact]
+    assert select_player_enrichment_candidates(
+        [legacy, dict(exact, bookmaker="sgo_other")], 1, str.lower) == [legacy]
+
+
+def test_actual_ml_enrichment_keeps_existing_cap_and_source_receipt(monkeypatch):
+    """Run the actual production caller, stubbing only data/model I/O."""
+    import ast
+    import sys
+    from pathlib import Path
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    tree = ast.parse(Path("btts_bot.py").read_text(encoding="utf-8"))
+    func = next(x for x in tree.body if isinstance(x, ast.FunctionDef)
+                and x.name == "_ntr_enrich_prop_pool_with_player_ml")
+    exact = _enrichment_receipt()
+    anonymous = _legacy_enrichment(exact["player"])
+    other = _legacy_enrichment("Other Player")
+    model_load = Mock(return_value=1)
+    predict = Mock(return_value=.65)
+    empirical = Mock(return_value=.65)
+    monkeypatch.setitem(sys.modules, "netrattler_ml_player", SimpleNamespace(
+        load_player_models=model_load, predict_player_prop=predict,
+        empirical_player_prop_probability=empirical, model_for=lambda *a: "test_model",
+        player_model_load_status=lambda: {}))
+    monkeypatch.setitem(sys.modules, "netrattler_role_context", SimpleNamespace(
+        load_team_elo=Mock(), team_elo=lambda *a: 1500, favorite=lambda *a: None))
+    import netrattler_builder_engine as engine
+    monkeypatch.setattr(engine, "LEG_HISTORY", {})
+    get_logs = Mock()
+    values = dict(shots={"avg": 2, "games": 15, "series": [2]*15})
+    get_avg = Mock(return_value=values)
+    ns = dict(SUPABASE_URL="TEST", SUPABASE_KEY="TEST",
+        env=lambda k, default=None: "1" if k=="NETRATTLER_FAST_PLAYER_ML_CAP" else default,
+        normalize_team_name=str.lower, _supabase_game_log_stats=get_logs,
+        get_supabase_player_avg_stats=get_avg, _GL_DEBUG={})
+    exec(compile(ast.Module(body=[func],type_ignores=[]), "<actual-entrypoint>", "exec"), ns)
+    before = dict(exact)
+    result = ns[func.name]([anonymous, other, exact])
+    assert result["eligible"] == result["enriched"] == 1
+    assert result["receipt_candidates"] == result["receipt_selected"] == 1
+    assert exact["games"] == 15 and exact["model_prob"] == .65
+    assert exact["probability_source"] == "player_ml+history"
+    assert "model_prob" not in anonymous and "model_prob" not in other
+    assert all(exact[k] == before[k] for k in before if k != "games")
+    model_load.assert_called_once()
+    get_logs.assert_called_once_with([exact["player"]])
+    get_avg.assert_called_once_with(exact["player"])
+    predict.assert_called_once()
+    empirical.assert_called_once()
+
+
+def test_same_native_quote_price_variants_still_use_engine_dedupe(monkeypatch):
+    from netrattler_builder_engine import select_player_enrichment_candidates, deduplicate_props
+    monkeypatch.setenv("NETRATTLER_BUILDER_STRICT_EDGE","false")
+    monkeypatch.setenv("NETRATTLER_BUILDER_ALLOW_UNMODELLED","1")
+    base = _enrichment_receipt(games=15, model_prob=.65, probability=.65, hit_rate=.65)
+    other_price = dict(base, odds=1.9)
+    # Same native quote ID, time, player/category/line: different prices are
+    # not exact duplicate observations and must not be collapsed at enrichment.
+    candidates = select_player_enrichment_candidates([base, other_price], 2, str.lower)
+    assert len(candidates)==2 and {r["odds"] for r in candidates}=={1.8,1.9}
+    expected = deduplicate_props([base, other_price])
+    assert len(expected)==1
+    assert deduplicate_props(candidates)==expected
+    assert expected[0].odds in (1.8,1.9)
+    assert expected[0].quote_id == base["quote_id"]
+    assert expected[0].quote_observed_at == base["quote_observed_at"]

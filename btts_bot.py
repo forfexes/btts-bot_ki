@@ -22950,43 +22950,11 @@ def _ntr_enrich_prop_pool_with_player_ml(rows: list) -> dict:
     if cap <= 0:
         return stats
 
-    # Build the candidate set before loading models so we do not download
-    # 18 large blobs when this run only needs 3-6 categories.
-    candidates = []
-    seen = set()
-    for row in rows:
-        try:
-            if float(row.get("odds") or 0) <= 1:
-                continue
-        except Exception:
-            continue
-        player = str(row.get("player") or "").strip()
-        category = str(row.get("category") or "").strip()
-        if not player or category in {
-            "btts", "btts_ht", "over_goals", "result", "double_chance",
-            "team_corners", "match_corners", "team_cards", "match_cards",
-            "match_goals", "half_goals_1st", "half_goals_2nd",
-        }:
-            continue
-        try:
-            line = float(row.get("line") or 0.5)
-        except Exception:
-            line = 0.5
-        key = (normalize_team_name(player), str(row.get("match") or ""), category, line)
-        if key in seen:
-            continue
-        seen.add(key)
-        candidates.append(row)
-
-    # Plausible legs first (quote near 2.0), not longshots; cap is generous because
-    # without an independent probability a leg can never enter a builder.
-    candidates.sort(
-        key=lambda r: (
-            -int(float(r.get("games") or 0)),
-            abs(float(r.get("odds") or 0) - 2.0),
-        ),
-    )
-    candidates = candidates[:cap]
+    # Within the existing cap, retain exact provider-backed rows before
+    # anonymous legacy rows can consume their enrichment slots. Never grants
+    # eligibility; the independent model/history and image gates still run.
+    from netrattler_builder_engine import select_player_enrichment_candidates
+    candidates = select_player_enrichment_candidates(rows, cap, normalize_team_name, stats=stats)
     stats["eligible"] = len(candidates)
     if not candidates:
         return stats
@@ -23020,6 +22988,7 @@ def _ntr_enrich_prop_pool_with_player_ml(rows: list) -> dict:
     if stats["models_loaded"] <= 0:
         candidates = candidates[:min(len(candidates), 24)]
         stats["eligible"] = len(candidates)
+        stats["receipt_selected"] = min(stats.get("receipt_selected", 0), len(candidates))
 
     try:
         from netrattler_role_context import load_team_elo, team_elo, favorite
@@ -28751,6 +28720,7 @@ def main():
                 f"   🧠 Player ML: models={_pml.get('models_loaded',0)} "
                 f"(required={_pml.get('required_models',0)}) · "
                 f"eligible={_pml.get('eligible',0)} · enriched={_pml.get('enriched',0)} · "
+                f"receipt_candidates={_pml.get('receipt_candidates',0)} · receipt_selected={_pml.get('receipt_selected',0)} · "
                 f"history_fallback={_pml.get('empirical',0)}"
             )
             if _pml.get("load_error"):
