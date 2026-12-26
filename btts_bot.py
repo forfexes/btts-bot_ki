@@ -15294,9 +15294,20 @@ def call_groq(prompt):
 # ANALYSIS
 # ============================================================
 
-def merge_fixtures(*sources):
+def merge_fixtures(*sources, unbound_evidence=None):
     all_fixtures = []
     seen = set()
+    candidate_sets = {}
+    native_groups = {}
+
+    def native_id(value):
+        # ESPN uses decimal strings; AF uses integers. Never infer identities.
+        if type(value) is int and 0 < value < 10**32:
+            return str(value)
+        if (type(value) is str and 0 < len(value) <= 32 and value.isascii()
+                and value.isdecimal() and value[0] != "0"):
+            return value
+        return None
 
     def norm(name):
         n = name.lower().strip()
@@ -15317,12 +15328,45 @@ def merge_fixtures(*sources):
             key = (home_norm, away_norm)
             key_rev = (away_norm, home_norm)
 
+            # The legacy name bucket is only a cluster, NOT a fixture binding.
+            # Collect provider-native candidates before legacy duplicate removal.
+            # No row is copied onto the winner or passed downstream as identity.
+            if type(unbound_evidence) is dict:
+                try:
+                    source_name = f.get("source")
+                    raw_home, raw_away = f.get("home"), f.get("away")
+                    if (type(source_name) is str and source_name in ("api-football", "espn")
+                            and type(raw_home) is str and type(raw_away) is str):
+                        ids = tuple(native_id(f.get(k)) for k in ("match_id", "home_id", "away_id"))
+                        stamp = f.get("time_utc")
+                        kickoff = datetime.fromisoformat(stamp.replace("Z", "+00:00")) if type(stamp) is str else None
+                        kickoff = kickoff.astimezone(timezone.utc).isoformat() if kickoff is not None and kickoff.tzinfo is not None else None
+                        if all(ids) and ids[1] != ids[2] and kickoff:
+                            bucket = min(key, key_rev)
+                            candidate = (source_name, *ids, kickoff, raw_home, raw_away)
+                            candidate_sets.setdefault(bucket, {})[candidate] = None
+                            native_groups.setdefault(candidate[:2], set()).add((bucket, candidate))
+                except Exception:
+                    # Optional observation must never interrupt legacy selection.
+                    pass
+
             if key in seen or key_rev in seen:
                 continue
 
             seen.add(key)
             all_fixtures.append(f)
 
+    if type(unbound_evidence) is dict:
+        unbound_evidence.clear()
+        for bucket, candidates in candidate_sets.items():
+            rows = list(candidates)
+            # Multiple source records are unbound even if they seem to agree.
+            # Same native ID with altered ordered teams or kickoff is ambiguous,
+            # including when the conflicting record falls in another name bucket.
+            unbound_evidence[bucket] = {
+                "unbound_candidates": rows,
+                "ambiguous": len(rows) > 1 or any(len(native_groups[row[:2]]) > 1 for row in rows),
+            }
     return all_fixtures
 
 
@@ -16535,7 +16579,7 @@ def fetch_oddsjet_international(target_date) -> list:
     except Exception:
         return []
 
-def fetch_league_data_once(league, target_date):
+def fetch_league_data_once(league, target_date, *, unbound_evidence=None):
     """
     Holt alle Daten für eine Liga nur EINMAL pro Run.
     """
@@ -16570,7 +16614,7 @@ def fetch_league_data_once(league, target_date):
     src_fix = fetch_sportsrc_fixtures(league, target_date)       # 🔥 SportSRC
     pm_fix = fetch_promiedos_fixtures(league, target_date)       # 🌍 Promiedos
 
-    fixtures = merge_fixtures(fd_fix, af_fix, fj_fix, ol_fix, bsd_fix, sm_fix, sdb_fix, sofa_fix, espn_fix, asp_fix, flash_fix, ls_fix, ninjas_fix, tsdb_fix, sw_fix, gh_fix, fbd_fix, fbde_fix, fl_fix, pw_sofa, pw_wfdb, fm_fix, src_fix, pm_fix, m42_fix)
+    fixtures = merge_fixtures(fd_fix, af_fix, fj_fix, ol_fix, bsd_fix, sm_fix, sdb_fix, sofa_fix, espn_fix, asp_fix, flash_fix, ls_fix, ninjas_fix, tsdb_fix, sw_fix, gh_fix, fbd_fix, fbde_fix, fl_fix, pw_sofa, pw_wfdb, fm_fix, src_fix, pm_fix, m42_fix, **({"unbound_evidence": unbound_evidence} if type(unbound_evidence) is dict else {}))
 
     log(
         f"   Quellen: Odds={len(odds)}, FD={len(fd_fix)}, "
@@ -27725,6 +27769,8 @@ def main():
     tips_by_market = {m: [] for m in MARKETS_TO_RUN}
     total_analyzed = 0
     _fixtures_cache = {}
+    # Run-local sidecar only. Never attach to selected fixtures, odds or tips.
+    _unbound_fixture_evidence = {}
     _m42_sent_today = set()  # Dedup: martj42-Match nur einmal analysieren, nicht für jede intl. Liga
 
     # ── Pinnacle global laden ──
@@ -28420,7 +28466,13 @@ def main():
         _league_budget = float(env("NETRATTLER_LEAGUE_BUDGET_SEC", "150"))
 
         try:
-            odds, fixtures = fetch_league_data_once(league, target_date)
+            _league_evidence = _unbound_fixture_evidence.setdefault(league, {})
+            odds, fixtures = fetch_league_data_once(league, target_date, unbound_evidence=_league_evidence)
+            if _league_evidence:
+                try:
+                    log(f"   Unbound fixture evidence: clusters={len(_league_evidence)} candidates={sum(len(v['unbound_candidates']) for v in _league_evidence.values())} ambiguous={sum(v['ambiguous'] for v in _league_evidence.values())}")
+                except Exception:
+                    pass  # Optional diagnostic must not block the league.
             if fixtures:
                 _fixtures_cache[league] = fixtures  # Speichern für Corners/Scorer
 
