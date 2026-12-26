@@ -25014,7 +25014,7 @@ def run_pinnacle_props_bot(win_start_utc=None, win_end_utc=None, ch_tz=None, top
     # Wenn Pinnacle einzelne Matches (z.B. Nationalteam-/AFC-/Copa-Spiele) nicht
     # mit echten Player-Props abdeckt, werden genau diese Fixtures ergänzt.
     try:
-        from netrattler_prop_sources import collect_extra_player_props
+        from netrattler_prop_sources import collect_extra_player_props, kambi_target_context, merge_kambi_target_context
         from netrattler_kambi_builder_receipt import attach_kambi_receipts
         from netrattler_crest_identity import same_club
         from netrattler_candidate_dispatch import receipt_fields
@@ -25072,7 +25072,7 @@ def run_pinnacle_props_bot(win_start_utc=None, win_end_utc=None, ch_tz=None, top
                 "_verified_market": (str(_xp.get("category") or ""), int(_line) + 1) if _verified else None,
             }
 
-        _fx, _seen_fx = [], set()
+        _fx, _seen_fx = [], {}
         for _league, _fixtures in (fixtures_cache or {}).items():
             for _f in (_fixtures or []):
                 _h = str(_f.get("home") or "").strip()
@@ -25080,9 +25080,13 @@ def run_pinnacle_props_bot(win_start_utc=None, win_end_utc=None, ch_tz=None, top
                 if not _h or not _a:
                     continue
                 _k = f"{normalize_team_name(_h)}|{normalize_team_name(_a)}"
-                if not _k or _k in _seen_fx:
+                if not _k:
                     continue
-                _seen_fx.add(_k)
+                _target = kambi_target_context(_f)
+                if _k in _seen_fx:
+                    _existing = _seen_fx[_k]
+                    _existing["_kambi_target"] = merge_kambi_target_context(_existing["_kambi_target"], _target)
+                    continue
                 _src = str(_f.get("source") or "")
                 _intl = any(x in str(_league).lower() for x in (
                     "international", "nations", "world cup", "wm ", "copa",
@@ -25092,8 +25096,10 @@ def run_pinnacle_props_bot(win_start_utc=None, win_end_utc=None, ch_tz=None, top
                 _fx.append({
                     "home": _h, "away": _a, "league": _league,
                     "source": _src,
+                    "_kambi_target": _target,
                     "_supplement_priority": 0 if _src == "oddspapi_recovery" else (1 if _intl else 2),
                 })
+                _seen_fx[_k] = _fx[-1]
         _fx.sort(key=lambda row: row.get("_supplement_priority", 2))
 
         # Nur Matches als "abgedeckt" zählen, für die Pinnacle tatsächlich einen

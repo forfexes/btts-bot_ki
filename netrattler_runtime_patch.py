@@ -69,9 +69,11 @@ def _participant(outcome: Dict[str, Any]) -> str:
     return ""
 
 
-def fetch_kambi_player_props_rich(home: str, away: str, brand: str = "ub") -> List[Dict[str, Any]]:
+def fetch_kambi_player_props_rich(home: str, away: str, brand: str = "ub", *, expected_kickoff=None) -> List[Dict[str, Any]]:
     """Same public Kambi feed as before, but classify from the full market metadata."""
-    from netrattler_kambi_builder_receipt import native_quote
+    from netrattler_kambi_builder_receipt import native_quote, _stamp
+    if expected_kickoff is not None and _stamp(expected_kickoff) is None:
+        return []
 
     props: List[Dict[str, Any]] = []
     event_id = None
@@ -96,7 +98,11 @@ def fetch_kambi_player_props_rich(home: str, away: str, brand: str = "ub") -> Li
         if not data["events"]:
             count("list_empty")
             continue
-        selected_event = prop_sources._select_kambi_prop_event(data, home, away, count=count)
+        selected_event = prop_sources._select_kambi_prop_event(
+            data, home, away, count=count, expected_kickoff=expected_kickoff)
+        if expected_kickoff is not None and not selected_event and prop_sources._select_kambi_prop_event(data, home, away):
+            count("requested_kickoff_mismatch")
+            return []
         if selected_event:
             event_id = selected_event["id"]
             host_used = host

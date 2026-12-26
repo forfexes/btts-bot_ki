@@ -224,7 +224,7 @@ class KambiBuilderReceipt(unittest.TestCase):
                  patch.object(sources, "fetch_footymetrics_player_props", return_value=[]):
                 def attach(vals):
                     counters.append(attach_kambi_receipts(vals, get=getter or api(), same_club=same, now=NOW))
-                rows = sources.collect_extra_player_props([{"home": "Pafos FC", "away": "Hearts"}],
+                rows = sources.collect_extra_player_props([{"home": "Pafos FC", "away": "Hearts", "kickoff": START}],
                                                           prepare_receipts=attach)
             return {(r["player"], r["category"]): r for r in rows}, counters[0]
 
@@ -261,7 +261,7 @@ class KambiBuilderReceipt(unittest.TestCase):
         from contextlib import ExitStack
         native = dict(ROW, **receipt())
         anonymous = dict(ROW, source="1xbet", odds=5.0)
-        fx = [{"home": "Pafos FC", "away": "Hearts"}]
+        fx = [{"home": "Pafos FC", "away": "Hearts", "kickoff": START}]
 
         def run(getter):
             with ExitStack() as stack:
