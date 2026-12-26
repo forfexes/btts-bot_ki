@@ -550,6 +550,127 @@ def bounded_player_extension(team_windows, upcoming_by_team, markers, primary_id
     return out,eligible_teams
 
 
+WINDOW_PILOT_MAX_ATTEMPTS = 48
+WINDOW_PILOT_MAX_SEASONS = 2
+
+
+def planned_window_pilot(importer, team_windows, upcoming, missing, yields, history_ids, cache, now):
+    """Plan ONLY observed primary-window marker deficits; not a full L15 claim.
+    Discovery+detail nominations fit inside the existing local call cap.
+    """
+    from netrattler_apif_window_planner import (
+        ENDPOINTS, MAX_WINDOWS, fixture_identity, parse_coverage, parse_window, plan_details, Window,
+    )
+    if not isinstance(cache, EmptyHistoryCache) or not cache.path:
+        return (), {}, 0
+    start_calls = importer.calls
+    limit = min(WINDOW_PILOT_MAX_ATTEMPTS, importer.max_calls-start_calls)
+    if limit < 3:
+        return (), {}, 0
+    stamp = now.isoformat()
+    exact_upcoming = []
+    upcoming_keys = set()
+    for fx in upcoming:
+        try:
+            _, lid, season, kickoff, home, away = fixture_identity(fx, statuses=("NS",))
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+        if not now < kickoff <= now+timedelta(days=3):
+            continue
+        exact_upcoming.append(fx)
+        upcoming_keys.update((lid,season,team) for team in (home,away))
+    gaps, ranked = {}, []
+    for (team,lid,season), recent in team_windows.items():
+        if (lid,season,team) not in upcoming_keys:
+            continue
+        dates = []
+        exact_primary = []
+        for position, fx in enumerate(recent):
+            try:
+                ident=fixture_identity(fx)
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+            fid, fl, fs, kickoff, home, away = ident
+            if (fl,fs)!=(lid,season) or team not in (home,away) or fid not in history_ids:
+                continue
+            dates.append(kickoff.date())
+            if position<15:
+                exact_primary.append(fid)
+        if not dates:
+            continue
+        total_gap = total_yield = 0
+        for endpoint in ENDPOINTS:
+            gap = len(set(exact_primary) & missing[endpoint])
+            measured = yields.get((lid,season,endpoint),0)
+            if gap>0 and measured>0:
+                gaps[(lid,season,team,endpoint)] = gap
+                total_gap+=gap
+                total_yield+=measured
+        if total_gap:
+            # One exact older weekly interval preceding the oldest observed
+            # same-season fixture, not arbitrary bulk league scanning.
+            end=min(dates)-timedelta(days=1)
+            start=end-timedelta(days=6)
+            ranked.append((-total_gap,-total_yield,lid,season,start,end))
+    if not ranked:
+        return (), {}, 0
+    candidates=[]
+    seasons=[]
+    for _,_,lid,season,first,last in sorted(ranked):
+        key=(lid,season,first,last)
+        if key in candidates:
+            continue
+        if season not in seasons:
+            if len(seasons)>=WINDOW_PILOT_MAX_SEASONS:
+                continue
+            seasons.append(season)
+        candidates.append(key)
+        if len(candidates)>=MAX_WINDOWS:
+            break
+    coverage={}
+    windows=[]
+    for season in seasons:
+        if importer.calls-start_calls+2>=limit:
+            break
+        try:
+            body,status=importer.api("/leagues", {"season":season}, return_envelope=True)
+            coverage.update(parse_coverage(body,season=season,http_status=status,observed_at=stamp,now=stamp))
+        except (ValueError, KeyError, TypeError, AttributeError, PlanLimitError):
+            # Incomplete/unsupported coverage is not eligible.
+            continue
+    for lid,season,first,last in candidates:
+        if importer.calls-start_calls+1>=limit:
+            break
+        flags=coverage.get((lid,season))
+        if flags is None or not any(
+                flag is True and any(key[:2]==(lid,season) and key[3]==endpoint for key in gaps)
+                for endpoint,flag in zip(ENDPOINTS,(flags.players,flags.corners))):
+            continue
+        params={"league":lid,"season":season,"from":first.isoformat(),"to":last.isoformat(),"status":"FT"}
+        try:
+            body,status=importer.api("/fixtures",params,return_envelope=True)
+            window=parse_window(body,league=lid,season=season,start=params["from"],end=params["to"],
+                                http_status=status,now=stamp)
+            # Never repeat a fixture already seen by the normal importer, even
+            # if its stored marker was incomplete or its prior payload rejected.
+            fresh=tuple(fx for fx in window.fixtures if fx["fixture"]["id"] not in history_ids)
+            windows.append(Window(window.league,window.season,window.start,window.end,fresh))
+        except (ValueError, KeyError, TypeError, AttributeError, PlanLimitError):
+            continue
+    remaining=limit-(importer.calls-start_calls)
+    if remaining<=0 or not windows:
+        return (), {}, importer.calls-start_calls
+    try:
+        details=plan_details(windows,coverage,exact_upcoming,gaps,set(),cache,now=stamp,
+                             reserve_remaining=remaining,observed_yield=yields)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return (), {}, importer.calls-start_calls
+    # Planner already removes conflicting fixture IDs, exact identity is the
+    # key used to bind each nominated measured detail to this source fixture.
+    by_identity={fixture_identity(fx):fx for w in windows for fx in w.fixtures}
+    return details,by_identity,importer.calls-start_calls
+
+
 class HistoryQuotaPaused(RuntimeError):
     """Stop secondary history work; never rotate keys or guess provider resets."""
 
@@ -706,9 +827,10 @@ class Importer:
         guard.observe(response, started, status=path == "/status")
         return response
 
-    def api(self, path, params):
+    def api(self, path, params, *, return_envelope=False):
         self._last_api_outcome = None
-        if path not in ("/fixtures", "/fixtures/players", "/fixtures/statistics"):
+        if path not in ("/fixtures", "/fixtures/players", "/fixtures/statistics") and not (
+                return_envelope and path == "/leagues"):
             raise ValueError("Unsupported history API endpoint")
         if self.calls >= self.max_calls:
             raise RuntimeError('History API budget reached')
@@ -731,7 +853,24 @@ class Importer:
             counts = self._empty_detail_envelopes.setdefault(path[1:], {})
             key = reason if reason is not None else "explicit_empty_proof"
             counts[key] = counts.get(key, 0) + 1
-        return result
+        return (r.json(), r.status_code) if return_envelope else result
+
+    def window_detail_payload(self, endpoint, fx):
+        fid=fx['fixture']['id']
+        from netrattler_apif_window_planner import _envelope
+        params={"fixture":fid}
+        body,status=self.api(endpoint,params,return_envelope=True)
+        try:
+            rows=_envelope(body,endpoint[1:],params,status)
+            if rows:
+                expected={fx["teams"][side]["id"] for side in ("home","away")}
+                teams=[item["team"]["id"] for item in rows]
+                if len(teams)!=2 or any(type(tid) is not int for tid in teams) or set(teams)!=expected:
+                    raise ValueError("wrong fixture teams")
+            return rows
+        except (ValueError, KeyError, TypeError, AttributeError):
+            self._last_api_outcome="provider_response"
+            return []
 
     def rest(self, table, params):
         r = requests.get(self.sb + '/rest/v1/' + table, headers=self.h, params=params, timeout=30)
@@ -801,6 +940,7 @@ class Importer:
         player_history, corner_history, conflicts, history_seen = {}, {}, set(), {}
         team_windows={}
         extension_enabled=os.getenv("APIF_HISTORY_PLAYER_EXTENSION","0")=="1"
+        window_pilot_enabled=os.getenv("APIF_HISTORY_WINDOW_PILOT","0")=="1"
         for tid, lid, season in targets:
             if self.calls >= self.max_calls:
                 break
@@ -810,7 +950,7 @@ class Importer:
             recent = team_finished_history(
                 self.api('/fixtures', {'team': tid, 'league': lid, 'last': 40, 'status': 'FT'}),
                 tid, lid, today.isoformat(), history_seen, conflicts)
-            if extension_enabled:
+            if extension_enabled or window_pilot_enabled:
                 team_windows[(tid,lid,season)]=recent
             for fx in recent[:15]:
                 player_history[fx['fixture']['id']] = fx
@@ -845,20 +985,49 @@ class Importer:
         extension_ids=[]
         extension_cached_excluded=set()
         extension_teams=extension_calls=extension_attempts=extension_inserted=extension_known=0
+        primary_missing={"/fixtures/players":set(),"/fixtures/statistics":set()}
+        observed_yield={}
+        pilot_start=pilot_discovery=pilot_planned=pilot_players=pilot_corners=0
+        def player_measurement_observed(rows):
+            return all(any(row.get("is_home") is side and any(
+                row.get(stat) is not None for stat in PLAYER_STATS) for row in rows)
+                for side in (True,False))
+        def note_yield(fx, endpoint):
+            key=(fx["league"]["id"],fx["league"].get("season"),endpoint)
+            if window_pilot_enabled:
+                observed_yield[key]=observed_yield.get(key,0)+1
         def work_items():
-            nonlocal extension_ids,extension_teams
+            nonlocal extension_ids,extension_teams,pilot_start,pilot_discovery,pilot_planned
             for fid, fx in history.items():
-                yield fid,fx,False
+                yield fid,fx,False,None
             # Use only spare capacity AFTER all normal player/corner work.
             if extension_enabled and not player_budget_full and saved_players<max_rows:
                 extension_ids,extension_teams=bounded_player_extension(team_windows,upcoming_by_team,primary_markers,set(player_history),conflicts,
                     cache=cache, cache_excluded=extension_cached_excluded)
                 for fid in extension_ids:
-                    yield fid,history[fid],True
-        for fid, fx, extended in work_items():
-            if self.calls + 2 > self.max_calls or (extended and extension_attempts+2>PLAYER_EXTENSION_MAX_ATTEMPTS):
+                    yield fid,history[fid],True,None
+            if window_pilot_enabled and cache is not None and cache.path:
+                if player_budget_full or saved_players>=max_rows:
+                    primary_missing["/fixtures/players"].clear()
+                if not any(primary_missing.values()) or not observed_yield or self.max_calls-self.calls<3:
+                    return
+                # Reconfirm existing capacity guard before optional discovery.
+                self.capacity()
+                pilot_start=self.calls
+                details,by_identity,pilot_discovery=planned_window_pilot(
+                    self,team_windows,fixtures,primary_missing,observed_yield,
+                    set(history)|conflicts|set(history_seen),cache,datetime.now(timezone.utc))
+                pilot_planned=len(details)
+                for detail in details:
+                    fx=by_identity[detail.identity]
+                    yield detail.identity[0],fx,False,detail.endpoint
+        for fid, fx, extended, pilot_endpoint in work_items():
+            if pilot_endpoint:
+                if self.calls>=self.max_calls or self.calls-pilot_start>=WINDOW_PILOT_MAX_ATTEMPTS:
+                    break
+            elif self.calls + 2 > self.max_calls or (extended and extension_attempts+2>PLAYER_EXTENSION_MAX_ATTEMPTS):
                 break
-            if (fid in player_history or extended) and not player_budget_full and saved_players < max_rows:
+            if ((not pilot_endpoint and (fid in player_history or extended)) or pilot_endpoint=="/fixtures/players") and not player_budget_full and saved_players < max_rows:
                 fields='player_id' + (',' + ','.join(APIF_PROOF_FIELDS+('apif_observation_sha256',)) if capture_proof else '')
                 try:
                     existing = self.rest('fplci_player_match', {'select':fields, 'match_id':'eq.apif:' + str(fid), 'limit':'1'})
@@ -871,6 +1040,8 @@ class Importer:
                     capture_schema_unavailable=True
                     player_budget_full=True
                     existing=[]
+                if pilot_endpoint and not isinstance(existing,list):
+                    continue  # unknown inventory is not absence
                 if existing:
                     existing_coverage_unknown += 1
                     if extended:
@@ -881,7 +1052,11 @@ class Importer:
                     reasons=[]; invalid={}
                     self._last_api_outcome = None
                     before_calls=self.calls
-                    payload = self.api('/fixtures/players', {'fixture':fid})
+                    if pilot_endpoint:
+                        payload = self.window_detail_payload(pilot_endpoint,fx)
+                        pilot_players+=1
+                    else:
+                        payload = self.api('/fixtures/players', {'fixture':fid})
                     if extended:
                         extension_calls+=1
                         extension_attempts+=self.calls-before_calls
@@ -896,6 +1071,9 @@ class Importer:
                         rows = compact_fixture_observations(rows, fx, today.isoformat())
                         if rows and not all(compact_receipt_valid(row) for row in rows):
                             rows = []
+                    if pilot_endpoint and rows and not player_measurement_observed(rows):
+                        rows=[]
+                        reasons.append("window_pilot_no_bilateral_measurement")
                     if not rows:
                         rejected_payloads += 1
                         reason=reasons[0] if reasons else ("compact_receipt_invalid" if capture_proof else "unclassified")
@@ -914,6 +1092,8 @@ class Importer:
                         if extended:
                             extension_inserted+=inserted
                         if inserted == len(rows):
+                            if not pilot_endpoint and player_measurement_observed(rows):
+                                note_yield(fx,"/fixtures/players")
                             if fid in player_history:
                                 primary_markers.add(fid)
                             reviewed_rows.extend(rows)
@@ -922,22 +1102,39 @@ class Importer:
                         self.save('player_game_log', [r for r in logs if r], 'player_key,event_id')
                     elif rows:
                         player_budget_full = True
-            if extended:
+                    elif window_pilot_enabled and not extended and not pilot_endpoint and existing == []:
+                        primary_missing["/fixtures/players"].add(fid)
+            if extended or pilot_endpoint=="/fixtures/players":
                 continue  # original corner work was already completed
             if self.calls >= self.max_calls:
                 break
             existing = self.rest('netrattler_api_corner_history', {'select':'fixture_id', 'fixture_id':'eq.' + str(fid)})
+            if pilot_endpoint and not isinstance(existing,list):
+                continue  # unknown inventory is not absence
             if not existing and not deferred('/fixtures/statistics',fx,'corners'):
                 self._last_api_outcome = None
-                row = corner_row(self.api('/fixtures/statistics', {'fixture':fid}), fx)
+                if pilot_endpoint:
+                    payload=self.window_detail_payload(pilot_endpoint,fx)
+                    pilot_corners+=1
+                else:
+                    payload=self.api('/fixtures/statistics', {'fixture':fid})
+                row = corner_row(payload, fx)
                 if cache is not None and self._last_api_outcome == 'explicit_empty':
                     cache.remember('/fixtures/statistics',fx)
                 corner_calls += 1
                 if row:
-                    saved_corners += self.save('netrattler_api_corner_history', [row], 'fixture_id')
+                    inserted=self.save('netrattler_api_corner_history', [row], 'fixture_id')
+                    saved_corners+=inserted
+                    if inserted==1 and not pilot_endpoint:
+                        note_yield(fx,"/fixtures/statistics")
+                elif window_pilot_enabled and not pilot_endpoint and existing == []:
+                    primary_missing["/fixtures/statistics"].add(fid)
         report = dict(probe='apif_history', teams=len(targets), available_history_fixtures=len(history),
                       available_player_fixtures=len(player_history), available_corner_fixtures=len(corner_history),
                       api_calls=self.calls, player_calls=player_calls, corner_calls=corner_calls,
+                      window_pilot_enabled=window_pilot_enabled, window_pilot_discovery_calls=pilot_discovery,
+                      window_pilot_planned_details=pilot_planned, window_pilot_player_calls=pilot_players,
+                      window_pilot_corner_calls=pilot_corners,
                       explicitly_empty_deferred=empty_deferred,
                       player_extension_enabled=extension_enabled,
                       player_extension_candidate_fixtures=len(extension_ids or ()),
