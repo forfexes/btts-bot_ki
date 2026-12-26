@@ -1347,9 +1347,10 @@ def test_history_initial_status_mismatch_and_equal_data_fail_closed(header_left,
     assert "never-log@example.invalid" not in output
 
 
-def test_prior_signed_empty_survives_later_status_increase_only():
+def test_prior_signed_empty_survives_only_later_verified_nonmonotonic_counter():
     """Real importer and quota guard; no HTTP, database or filesystem writes."""
     import io
+    from contextlib import redirect_stdout
     from datetime import timedelta
     import netrattler_apif_history as h
     now = datetime.now(timezone.utc)
@@ -1368,7 +1369,7 @@ def test_prior_signed_empty_survives_later_status_increase_only():
                 return [prior] if "team" in params else (
                     [upcoming] if params["date"] == upcoming["fixture"]["date"][:10] else [])
             value = Importer.api(imp, path, params, **kwargs)
-            if path == "/fixtures/players" and mode != "resume":
+            if path == "/fixtures/players" and mode != "resume" and not mode.startswith("data_"):
                 clock[0] += 61
             return value
         imp.api = api
@@ -1376,16 +1377,28 @@ def test_prior_signed_empty_survives_later_status_increase_only():
         player.headers = _quota_headers(left=69999)
         corner = _empty_envelope("/fixtures/statistics", fid=9971)
         corner.headers = _quota_headers(left=69999)
-        if mode == "malformed_empty":
+        if mode in {"malformed_empty", "data_malformed_prior"}:
             player = _empty_envelope("/fixtures/players", fid=9971, paging={"current":1,"total":2})
             player.headers = _quota_headers(left=69999)
         elif mode == "other_pause":
             # Valid earlier empty; then invalid status envelope (not permitted to persist).
             bad = _refresh_reply(69999)
             bad.json = lambda: {"get":"status","errors":{"token":"invalid"}}
+        data_mode = mode.startswith("data_")
+        if data_mode:
+            # The anomalous data response has plausible body, but quota guard
+            # must never parse it, admit cache proof, or advance its snapshot.
+            if mode == "data_bad_headers":
+                corner.headers = {}
+            elif mode == "data_changed_limits":
+                corner.headers = _quota_headers(daily=75001,left=70000)
+            else:
+                corner.headers = _quota_headers(left=69999 if mode == "data_equal" else 70000)
+            corner.json = Mock(side_effect=AssertionError("anomalous response body parsed"))
         session = Mock()
         session.get.side_effect = ([_quota_status(), corner] if mode == "resume" else
-                                   [_quota_status(), player, bad if mode == "other_pause" else _refresh_reply(70000)])
+                                   [_quota_status(), player, corner if data_mode else
+                                    (bad if mode == "other_pause" else _refresh_reply(70000))])
         out = io.BytesIO()
         tmp = Mock(); tmp.__enter__ = Mock(return_value=tmp); tmp.__exit__ = Mock(return_value=False)
         tmp.name = "temporary"; tmp.write = out.write
@@ -1401,12 +1414,20 @@ def test_prior_signed_empty_survives_later_status_increase_only():
                 assert session.get.call_count == 2
                 assert session.get.call_args.args[0] == h.BASE + "/fixtures/statistics"
             else:
-                with pytest.raises(h.HistoryQuotaPaused):
+                log_out = io.StringIO()
+                with redirect_stdout(log_out), pytest.raises(h.HistoryQuotaPaused):
                     imp.run()
+                if mode in {"valid", "data_increase", "data_equal"}:
+                    expected = 69999 if mode == "data_equal" else 70000
+                    assert f"previous_daily_remaining=69999 observed_daily_remaining={expected}" in log_out.getvalue()
                 assert session.get.call_count == 3
-                assert session.get.call_args.args[0] == h.BASE + "/status"
+                assert session.get.call_args.args[0] == h.BASE + ("/fixtures/statistics" if data_mode else "/status")
                 assert imp.quota_guard.stopped
-                if mode == "valid":
+                assert imp.quota_guard.snapshot[1] == 69999
+                if data_mode:
+                    corner.json.assert_not_called()
+                    assert imp._last_api_outcome is None
+                if mode in {"valid", "data_increase", "data_equal"}:
                     replace.assert_called_once()
                 else:
                     replace.assert_not_called()
@@ -1430,6 +1451,17 @@ def test_prior_signed_empty_survives_later_status_increase_only():
     cycle("resume",restored)
     assert cycle("malformed_empty",new_cache()) == b""
     assert cycle("other_pause",new_cache()) == b""
+    for mode in ("data_increase", "data_equal"):
+        data = cycle(mode,new_cache())
+        assert 0 < len(data) <= h.EMPTY_HISTORY_MAX_BYTES
+        restored = _load_cache(data, lambda:100., key="fake-key")
+        assert restored.hit("/fixtures/players",prior)
+        assert not restored.hit("/fixtures/statistics",prior)
+        assert not restored.changed
+        cycle("resume",restored)
+    for mode in ("data_bad_headers","data_changed_limits","data_malformed_prior"):
+        assert cycle(mode,new_cache()) == b""
+    assert cycle("data_unchanged",h.EmptyHistoryCache("","fake-key",clock=lambda:100.)) == b""
 
 
 def test_scheduled_smaller_team_cap_keeps_complete_conflict_inventory_before_write():
