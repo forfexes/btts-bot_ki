@@ -85,6 +85,8 @@ class TipsScheduleWatchdogTests(unittest.TestCase):
                          datetime(2026, 12, 25, 19, 0, tzinfo=timezone.utc))
         self.assertEqual(health.expected_tips_slot(dt(9, 17)), dt(8, 17))
         self.assertEqual(health.expected_tips_slot(dt(14, 0)), dt(13, 0))
+        self.assertEqual(health.expected_tips_slot(dt(15, 43)), dt(13, 0))
+        self.assertEqual(health.expected_tips_slot(dt(15, 44)), dt(14, 44))
 
     def test_missing_due_slot_despite_previous_green_run(self):
         issues, message = health.classify_tips_schedule(
