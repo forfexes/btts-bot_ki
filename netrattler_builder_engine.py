@@ -350,7 +350,8 @@ def builder_pool_quote_counts(rows: Iterable[Dict[str, Any]]) -> Dict[str, int]:
     return counts
 
 
-def select_player_enrichment_candidates(rows, cap, normalize_name, *, now=None, stats=None, model_lines=None):
+def select_player_enrichment_candidates(rows, cap, normalize_name, *, now=None, stats=None, model_lines=None,
+                                        ambiguous_names_out=None):
     """Allocate an existing ML budget without starving resolved provider rows.
 
     Receipt-shaped rows alone never qualify for a card. Prioritize only the
@@ -479,12 +480,20 @@ def select_player_enrichment_candidates(rows, cap, normalize_name, *, now=None, 
         eligible.append((row, key, proof))
         if proof is not None:
             identities.setdefault(key[0], set()).add((proof[0], proof[4]))
-    # Name-keyed ML cannot safely privilege homonymous native IDs from
-    # different players/providers. Keep the original legacy decision there.
+    # A resolved collision is incompatible with name-keyed history. Do not
+    # send any row for the ambiguous display name through legacy enrichment.
+    ambiguous_names = {name for name, ids in identities.items() if len(ids) > 1}
+    if ambiguous_names_out is not None:
+        ambiguous_names_out.clear()
+        ambiguous_names_out.update(ambiguous_names)
+    if stats is not None:
+        stats["ambiguous_native_name"] = sum(key[0] in ambiguous_names for _, key, _ in eligible)
     promoted = {key for _, key, proof in eligible
-                if proof is not None and len(identities[key[0]]) == 1}
+                if proof is not None and key[0] not in ambiguous_names}
     seen_proofs, seen_legacy, ranked = set(), set(), []
     for row, key, proof in eligible:
+        if key[0] in ambiguous_names:
+            continue
         if key in promoted:
             if proof is None or proof in seen_proofs:
                 continue

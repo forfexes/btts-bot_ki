@@ -22846,6 +22846,26 @@ def _ntr_collect_prop(player, team, match_name, league, market, category=None,
         "games": int(games or 0),
         **receipt_fields(source_receipt or {}),
     }
+    # Native identifiers are scoped to their provider. Never move a quote,
+    # statistics or probability between a name-only row and a different
+    # (or incomplete) native identity merely because display labels agree.
+    def _pool_native_identity(item):
+        keys = ("fixture_provider", "fixture_id", "home_id", "away_id",
+                "player_id", "player_team_id")
+        values = tuple(str(item.get(key) or "").strip() for key in keys)
+        if not any(values):
+            return None
+        from datetime import datetime, timezone
+        kickoff = str(item.get("kickoff") or "").strip()
+        try:
+            dt = datetime.fromisoformat(kickoff.replace("Z", "+00:00"))
+            if dt.tzinfo is not None:
+                kickoff = dt.astimezone(timezone.utc).isoformat()
+        except (TypeError, ValueError, OverflowError):
+            pass
+        return values + (kickoff,)
+
+    native_identity = _pool_native_identity(row)
     match_key = _ntr_pool_norm(row["match"])
     player_key = _ntr_pool_norm(row["player"])
     for old in _NTR_BUILDER_PROP_POOL:
@@ -22855,6 +22875,8 @@ def _ntr_collect_prop(player, team, match_name, league, market, category=None,
                 and float(old.get("line", 0)) == row["line"]
                 and _ntr_pool_norm(old.get("match")) == match_key
                 and _ntr_pool_norm(old.get("player")) == player_key):
+            if _pool_native_identity(old) != native_identity:
+                continue
             # Do not merge homonymous players with conflicting club evidence.
             if old.get("team") and row.get("team"):
                 from netrattler_visual_gate import club_same
@@ -22887,7 +22909,6 @@ def _ntr_collect_prop(player, team, match_name, league, market, category=None,
             old["games"] = max(int(old.get("games", 0)), row["games"])
             return
     _NTR_BUILDER_PROP_POOL.append(row)
-
 
 
 def _ntr_ingest_provider_prop(p):
@@ -22960,8 +22981,15 @@ def _ntr_enrich_prop_pool_with_player_ml(rows: list) -> dict:
     # eligibility; the independent model/history and image gates still run.
     from netrattler_builder_engine import select_player_enrichment_candidates
     native_model_lines = {}
+    ambiguous_names = set()
     candidates = select_player_enrichment_candidates(rows, cap, normalize_team_name,
-                                                      stats=stats, model_lines=native_model_lines)
+                                                      stats=stats, model_lines=native_model_lines,
+                                                      ambiguous_names_out=ambiguous_names)
+    if ambiguous_names:
+        # No downstream normalization/gate may reuse a name-only model or
+        # history for a demonstrated collision of distinct native athlete IDs.
+        rows[:] = [row for row in rows if not isinstance(row, dict)
+                   or normalize_team_name(str(row.get("player") or "").strip()) not in ambiguous_names]
     stats["native_model_lines"] = len(native_model_lines)
     stats["eligible"] = len(candidates)
     if not candidates:
@@ -28746,12 +28774,13 @@ def main():
         except Exception as _sgo_exc:
             log(f"   🌎 SportsGameOdds übersprungen: {str(_sgo_exc)[:80]}", "WARN")
         _pml = _ntr_enrich_prop_pool_with_player_ml(_NTR_BUILDER_PROP_POOL)
-        if _pml.get("eligible"):
+        if _pml.get("eligible") or _pml.get("ambiguous_native_name"):
             _pml_msg = (
                 f"   🧠 Player ML: models={_pml.get('models_loaded',0)} "
                 f"(required={_pml.get('required_models',0)}) · "
                 f"eligible={_pml.get('eligible',0)} · enriched={_pml.get('enriched',0)} · "
                 f"receipt_candidates={_pml.get('receipt_candidates',0)} · receipt_selected={_pml.get('receipt_selected',0)} · "
+                f"ambiguous_native_name={_pml.get('ambiguous_native_name',0)} · "
                 f"native_model_lines={_pml.get('native_model_lines',0)} · native_exact_candidates={_pml.get('native_exact_candidates',0)} · "
                 f"history_fallback={_pml.get('empirical',0)}"
             )

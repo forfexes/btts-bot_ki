@@ -142,14 +142,48 @@ def test_builder_pool_keeps_complete_quote_and_club_evidence():
     args = ("QA Player", "QA Home", "QA Home vs QA Away", "QA", "Shots 2+")
     collect(*args, category="shots", line=2, odds=1.8, source="Pinnacle",
             kickoff="2099-11-26T19:00:00Z", source_receipt=evidence)
-    collect(*args, category="shots", line=2, odds=2.1, source="anonymous")
-    row, = ns["_NTR_BUILDER_PROP_POOL"]
+    collect(*args, category="shots", line=2, odds=2.1, source="anonymous",
+            probability=.9, hit_rate=.8, games=15)
+    row, anonymous = ns["_NTR_BUILDER_PROP_POOL"]
     assert row["odds"] == 1.8 and row["source"] == "Pinnacle"
     assert all(row[k] == v for k, v in evidence.items())
+    assert row["probability"] == row["hit_rate"] == row["games"] == 0
+    assert anonymous["odds"] == 2.1 and anonymous.get("quote_id") is None
+    assert (anonymous["probability"], anonymous["hit_rate"], anonymous["games"]) == (.9, .8, 15)
     collect("QA Player", "QA Away", "QA Home vs QA Away", "QA", "Shots 2+",
             category="shots", line=2, odds=1.9, source="Pinnacle")
-    assert len(ns["_NTR_BUILDER_PROP_POOL"]) == 2
+    assert len(ns["_NTR_BUILDER_PROP_POOL"]) == 3
     assert row["team"] == "QA Home"
+
+    # Run the same real production entrypoint against complete native tuple
+    # conflicts, partial claims, both arrival orders, and a true duplicate.
+    native = dict(evidence, fixture_provider="apifootball",
+                  kickoff="2099-11-26T19:00:00Z")
+    for other in (dict(native, fixture_id="f2", kickoff="2099-11-27T19:00:00Z"),
+                  dict(native, player_id="p2"), dict(native, fixture_provider="other"),
+                  dict(native, home_id="a1", away_id="h1"),
+                  {"fixture_id":"f2", "player_id":"p1"},
+                  {"fixture_id":"f1", "player_id":"p1"}, {}):
+        for first, second in ((native, other), (other, native)):
+            ns["_NTR_BUILDER_PROP_POOL"].clear()
+            collect(*args, category="shots", line=2, odds=1.8, source="Pinnacle",
+                    probability=.7, games=15, source_receipt=first)
+            collect(*args, category="shots", line=2, odds=2.1, source="Pinnacle",
+                    source_receipt=second)
+            first_row, second_row = ns["_NTR_BUILDER_PROP_POOL"]
+            assert second_row["probability"] == second_row["games"] == 0
+            assert first_row["probability"] == .7 and first_row["games"] == 15
+            for actual, original in ((first_row, first), (second_row, second)):
+                assert all(actual.get(k) == original.get(k)
+                           for k in ("fixture_id", "player_id", "quote_id"))
+
+    ns["_NTR_BUILDER_PROP_POOL"].clear()
+    collect(*args, category="shots", line=2, odds=1.8, source="Pinnacle",
+            games=15, source_receipt=native)
+    collect(*args, category="shots", line=2, odds=1.9, source="Pinnacle",
+            source_receipt=dict(native, kickoff="2099-11-26T20:00:00+01:00", quote_id="q2"))
+    duplicate, = ns["_NTR_BUILDER_PROP_POOL"]
+    assert duplicate["quote_id"] == "q2" and duplicate["games"] == 15
 
 
 def test_builder_normalization_prefers_original_receipt(monkeypatch):
