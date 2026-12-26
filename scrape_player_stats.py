@@ -10,6 +10,8 @@ Läuft täglich 02:00 UTC via scrape_player_stats.yml
 """
 
 import argparse, csv, gzip, io, json, os, re, time, hashlib
+from threading import Lock
+from urllib.parse import urlsplit
 from pathlib import Path
 from collections import defaultdict
 from datetime import datetime, timezone, timedelta
@@ -60,8 +62,44 @@ def _norm_entity_name(value: Any) -> str:
 
 
 
+_HTTP_REFUSAL_STATUSES = frozenset({401, 402, 403, 429})
+_HTTP_REFUSED_SOURCES = set()
+_HTTP_REFUSAL_LOCK = Lock()
+
+
+def _http_source_key(url: str) -> str:
+    try:
+        host = (urlsplit(url).hostname or "").lower().rstrip(".")
+    except (TypeError, ValueError):
+        return ""
+    # These providers use both www and API host names for the same source.
+    for source in ("sofascore.com", "fotmob.com"):
+        if host == source or host.endswith("." + source):
+            return source
+    return host.removeprefix("www.")
+
+
+def _http_source_refused(url: str) -> bool:
+    with _HTTP_REFUSAL_LOCK:
+        return _http_source_key(url) in _HTTP_REFUSED_SOURCES
+
+
+def _remember_http_refusal(url: str, status: int) -> bool:
+    if status not in _HTTP_REFUSAL_STATUSES:
+        return False
+    source = _http_source_key(url)
+    with _HTTP_REFUSAL_LOCK:
+        first = source not in _HTTP_REFUSED_SOURCES
+        _HTTP_REFUSED_SOURCES.add(source)
+    if first:
+        print(f"  ⚠️  Quelle pausiert: {source} (HTTP {status}) — kein Transport-Fallback")
+    return True
+
+
 def _playwright_get(url: str, timeout_ms: int = 60000) -> Optional[str]:
-    """Letzter Browser-Fallback für blockierte HTML-/JSON-Endpunkte."""
+    """Optional page rendering; never retry an explicitly refusing source."""
+    if _http_source_refused(url):
+        return None
     try:
         from playwright.sync_api import sync_playwright
         with sync_playwright() as p:
@@ -76,14 +114,18 @@ def _playwright_get(url: str, timeout_ms: int = 60000) -> Optional[str]:
                     "Accept-Language": "en-US,en;q=0.9",
                 },
             )
-            response = page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
-            page.wait_for_timeout(2500)
-            body = page.locator("body").inner_text(timeout=10000)
-            html = page.content()
-            status = response.status if response else 0
-            browser.close()
-            if status and status >= 400:
-                return None
+            try:
+                response = page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+                status = response.status if response else 0
+                if _remember_http_refusal(url, status):
+                    return None
+                if not 200 <= status < 300:
+                    return None
+                page.wait_for_timeout(2500)
+                body = page.locator("body").inner_text(timeout=10000)
+                html = page.content()
+            finally:
+                browser.close()
             # JSON-Endpunkte werden im Browser meist als Body-Text angezeigt.
             stripped = body.strip()
             if stripped.startswith(("{", "[")):
@@ -96,7 +138,9 @@ def _playwright_get(url: str, timeout_ms: int = 60000) -> Optional[str]:
 
 def _fetch_text(url: str, *, params: Optional[dict] = None,
                 timeout: int = 20, allow_playwright: bool = True) -> Optional[str]:
-    """requests → cloudscraper → Playwright (curl_cffi impersonation removed 2026-10-17)."""
+    """Bounded legacy collectors; explicit HTTP refusal must stop all fallback."""
+    if _http_source_refused(url):
+        return None
     try:
         r = requests.get(url, params=params, headers=HEADERS, timeout=timeout)
         if r.ok and r.text:
@@ -104,6 +148,8 @@ def _fetch_text(url: str, *, params: Optional[dict] = None,
         first_status = r.status_code
     except Exception:
         first_status = 0
+    if _remember_http_refusal(url, first_status) or _http_source_refused(url):
+        return None
 
     try:
         import cloudscraper
@@ -116,6 +162,8 @@ def _fetch_text(url: str, *, params: Optional[dict] = None,
         second_status = r.status_code
     except Exception:
         second_status = 0
+    if _remember_http_refusal(url, second_status) or _http_source_refused(url):
+        return None
 
     if allow_playwright:
         full_url = requests.Request("GET", url, params=params).prepare().url

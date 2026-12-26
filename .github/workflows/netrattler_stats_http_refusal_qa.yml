@@ -1,0 +1,22 @@
+name: NETRATTLER Stats HTTP Refusal QA
+on:
+  pull_request:
+    paths:
+      - 'scrape_player_stats.py'
+      - 'test_scrape_player_stats_http_refusal.py'
+      - '.github/workflows/netrattler_stats_http_refusal_qa.yml'
+permissions:
+  contents: read
+jobs:
+  transport-qa:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Compile actual collector and its tests
+        run: python -m py_compile scrape_player_stats.py test_scrape_player_stats_http_refusal.py
+      - name: Test actual collector transport functions with synthetic responses
+        run: python -m unittest -v test_scrape_player_stats_http_refusal.py
