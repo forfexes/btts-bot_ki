@@ -54,3 +54,37 @@ def test_roman_division_in_league_is_not_a_reserve_fixture():
 def test_reserve_team_name_still_flags():
     assert "reserve" in s._category_flags("Germany - 3. Liga", "Bayern II", "Ulm")
     assert "reserve" not in s._category_flags("Romania Liga II", "Arges", "Unirea")
+
+
+def test_legacy_aliases_require_the_same_result_evidence():
+    rows, stats = s.sync_final_source_tips([_tip("won")], [RES], [])
+    assert stats["synced"] == 1 and rows[0]["status"] == "win"
+    rows, stats = s.sync_final_source_tips([_tip("lost")], [RES], [])
+    assert rows == [] and stats["conflict"] == 1
+    rows, stats = s.sync_final_source_tips([_tip("won")], [], [])
+    assert rows == [] and stats["no_evidence"] == 1
+    rows, stats = s.sync_final_source_tips([_tip("void")], [RES], [])
+    assert rows == [] and stats["source_not_final"] == 1
+
+
+def test_final_source_query_includes_legacy_aliases_not_void(monkeypatch):
+    calls = []
+    def fake_get(table, params, **kwargs):
+        calls.append((table, params, kwargs))
+        return [_tip("won"), _tip("lost")]
+    monkeypatch.setattr(s, "sb_get_paged", fake_get)
+    assert len(s._load_source_tips_by_id(["legacy-a", "legacy-b"])) == 2
+    assert len(calls) == 1
+    assert calls[0][0] == "tips"
+    assert calls[0][1] == {"select": "*", "tip_id": "in.(legacy-a,legacy-b)",
+                            "status": "in.(win,loss,won,lost)"}
+    assert calls[0][2] == {"max_rows": 200, "quiet": True}
+
+
+def test_aliases_do_not_expand_existing_extra_day_provider_scope():
+    rows = [{"status": "win", "date": "2026-09-16"},
+            {"status": "loss", "date": "2026-09-17"},
+            {"status": "won", "date": "2026-07-01"},
+            {"status": "lost", "date": "2026-07-02"}]
+    assert s._final_sync_extra_days(rows, {"2026-09-16"}) == ["2026-09-17"]
+    assert s._final_sync_extra_days(rows[2:], set()) == []
