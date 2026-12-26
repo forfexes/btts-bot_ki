@@ -1,0 +1,24 @@
+name: NETRATTLER V1 history rehearsal offline QA
+on:
+  pull_request:
+    paths:
+      - netrattler_v1_history_rehearsal.py
+      - test_netrattler_v1_history_rehearsal.py
+      - .github/workflows/netrattler_v1_history_rehearsal_qa.yml
+permissions:
+  contents: read
+jobs:
+  offline-synthetic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Compile and run synthetic offline CLI tests
+        run: |
+          python -S -m py_compile netrattler_v1_history_rehearsal.py test_netrattler_v1_history_rehearsal.py
+          python -S -m unittest -v test_netrattler_v1_history_rehearsal
