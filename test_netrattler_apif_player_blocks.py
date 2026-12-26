@@ -28,7 +28,7 @@ class PlayerBlocks(unittest.TestCase):
         self.assertEqual(m.observed_player_stat_coverage([dict(r,minutes=0) for r in rows])["shots"],0)
     def test_retry_actual_budget(self):
         imp=m.Importer.__new__(m.Importer);imp.calls=0;imp.max_calls=1;imp.api_key="test"
-        with patch.object(m.requests,"get",side_effect=m.requests.exceptions.Timeout()) as get:
+        with patch.object(m.requests.Session,"get",side_effect=m.requests.exceptions.Timeout()) as get:
             self.assertEqual(imp.api("/fixtures",{}),[])
             self.assertEqual(get.call_count,1);self.assertEqual(imp.calls,1)
             self.assertEqual(imp._last_api_outcome,"transport_budget_exhausted")
@@ -158,15 +158,16 @@ class PlayerBlocks(unittest.TestCase):
     def test_transport_failure_is_not_provider_empty_squad(self):
         imp=m.Importer.__new__(m.Importer);imp.calls=0;imp.max_calls=20;imp.initial_mb=100;imp.api_key="test"
         future=deepcopy(FX);future["fixture"]["status"]["short"]="NS";future["fixture"]["date"]=datetime.now(timezone.utc).isoformat()
-        def get(url,headers,params,timeout):
+        def get(url,headers,params,timeout,allow_redirects):
+            self.assertFalse(allow_redirects)
             if url.endswith("/fixtures/players"):
                 raise m.requests.exceptions.ConnectionError()
-            response=Mock(ok=True)
+            response=Mock(ok=True,status_code=200)
             response.json.return_value={"errors":{},"response":[FX] if "team" in params else [future]}
             return response
         imp.rest=Mock(side_effect=lambda table,params:[] if table=="fplci_player_match" else [{"fixture_id":7}])
         imp.capacity=Mock(return_value=100);imp.save=Mock(side_effect=AssertionError("no writes"))
-        with patch.object(m.requests,"get",side_effect=get),patch.dict("os.environ",{"APIF_CAPTURE_COMPACT_PROOF":"0"}):
+        with patch.object(m.requests.Session,"get",side_effect=get),patch.dict("os.environ",{"APIF_CAPTURE_COMPACT_PROOF":"0"}):
             result=imp.run()
         self.assertEqual(result["api_calls"],7)
         self.assertEqual(result["rejected_squad_reason_counts"],{"transport_unavailable":1})

@@ -38,3 +38,44 @@ def ml():
 @pytest.fixture(scope="module")
 def src():
     return _load("conftest_prop_sources", "netrattler_prop_sources.py")
+
+
+# Entire credential-free targeted-history regression suite. Fail closed at the
+# real HTTP adapter, even if mocks on Session.get or requests.get are missing.
+_HTTP_OFFLINE_HISTORY_TESTS = {
+    "test_netrattler_apif_history.py",
+    "test_netrattler_apif_player_blocks.py",
+    "test_netrattler_apif_compact_observation.py",
+    "test_apifootball_players.py",
+    "test_game_log_sync.py",
+    "test_corner_history.py",
+}
+
+
+@pytest.fixture(autouse=True)
+def _guard_history_test_http(request, monkeypatch):
+    if request.node.path.name not in _HTTP_OFFLINE_HISTORY_TESTS:
+        return
+    import requests
+    from urllib.parse import urlsplit
+
+    original_send = requests.adapters.HTTPAdapter.send
+
+    def offline_send(adapter, prepared, *args, **kwargs):
+        url = urlsplit(prepared.url)
+        # Exactly one synthetic loopback test may exercise real sockets. Other
+        # requests must be mocked; never print URLs, secrets or query values.
+        if (
+            request.node.name != "test_api_history_session_loopback_request_parity_denial_and_closure"
+            or url.scheme != "http" or url.hostname != "127.0.0.1"
+            or url.path != "/fixtures/players"
+            or prepared.method != "GET"
+            or prepared.headers.get("x-apisports-key") != "local-test-key"
+            or prepared.headers.get("Authorization") is not None
+            or prepared.headers.get("Cookie") is not None
+            or any((kwargs.get("proxies") or {}).values())
+        ):
+            raise AssertionError("External or unmocked HTTP blocked by offline history test guard")
+        return original_send(adapter, prepared, *args, **kwargs)
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", offline_send)
