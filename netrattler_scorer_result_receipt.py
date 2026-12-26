@@ -74,6 +74,101 @@ def capture(tip, result, status):
     return dict(found[0])
 
 
+
+def _score_pair(result):
+    values=tuple(_decimal(result.get(k)) for k in ("home_score","away_score"))
+    if any(v is None or v<0 or v!=v.to_integral_value() for v in values):
+        return None
+    return tuple(int(v) for v in values)
+
+
+def _complete_ht(container, ft):
+    values=[container.get(k) for k in ("home_score_ht","away_score_ht")]
+    if any(v in (None,"") for v in values):
+        return False,None
+    values=[_decimal(v) for v in values]
+    if any(v is None or v<0 or v!=v.to_integral_value() or v>score
+           for v,score in zip(values,ft)):
+        return True,None
+    return True,tuple(int(v) for v in values)
+
+
+def _consistent_complete_ht(containers, ft):
+    observed=[]
+    for container in containers:
+        present,pair=_complete_ht(container,ft)
+        if present:
+            if pair is None:
+                return False
+            observed.append(pair)
+    return len(set(observed))<=1
+
+
+def capture_independent(tip, result, results, status):
+    """Recover exact native scorer evidence without replacing canonical FT/HT."""
+    if not _score_contract(tip) or status not in ("win","loss") or not isinstance(result,Mapping):
+        return None
+    day=tip.get("date")
+    home,away=result.get("home"),result.get("away")
+    chosen_raw=result.get("raw")
+    if (not all(isinstance(v,str) and v for v in (day,home,away))
+            or tip.get("match")!=home+" vs "+away
+            or not isinstance(chosen_raw,Mapping) or chosen_raw.get("match_date")!=day
+            or chosen_raw.get("home_team")!=home or chosen_raw.get("away_team")!=away):
+        return None
+    scores=_score_pair(result)
+    if scores is None or _score_pair(chosen_raw)!=scores:
+        return None
+    candidates=[]
+    comparable=[result,chosen_raw]
+    for raw in results:
+        if not isinstance(raw,Mapping) or tuple(raw.get(k) for k in ("match_date","home_team","away_team"))!=(day,home,away):
+            continue
+        if _score_pair(raw)!=scores:
+            return None
+        comparable.append(raw)
+        if raw.get("source")==SOURCE or raw.get("_result_table")==SOURCE:
+            if raw.get("source")!=SOURCE or raw.get("_result_table")!=SOURCE:
+                return None
+            candidates.append(raw)
+    if len(candidates)!=1 or not _consistent_complete_ht(comparable,scores):
+        return None
+    raw=candidates[0]
+    native=raw.get("_native_learning_result")
+    if (not isinstance(native,Mapping) or native.get("provider")!="api-football" or native.get("status")!="FT"
+            or not all(_id(native.get(k)) for k in ("fixture_id","home_id","away_id"))
+            or _id(native.get("home_id"))==_id(native.get("away_id"))
+            or str(native.get("kickoff") or "")[:10]!=day):
+        return None
+    for duplicate in results:
+        if duplicate is raw or not isinstance(duplicate,Mapping):
+            continue
+        if duplicate.get("source")==SOURCE or duplicate.get("_result_table")==SOURCE:
+            duplicate_native=duplicate.get("_native_learning_result")
+            duplicate_native=duplicate_native if isinstance(duplicate_native,Mapping) else {}
+            if _id(duplicate.get("event_id"))==_id(native["fixture_id"]) or _id(duplicate_native.get("fixture_id"))==_id(native["fixture_id"]):
+                return None
+    proof=capture(tip,{**result,"raw":raw,"result_source":SOURCE},status)
+    if not proof:
+        return None
+    # Existing tip-native evidence cannot be silently replaced with another
+    # independently observed player's or fixture's identity.
+    explicit={"fixture_id":native["fixture_id"],"home_id":native["home_id"],"away_id":native["away_id"],
+              "player_id":proof.get("player_id"),"player_team_id":proof.get("player_team_id")}
+    if any(tip.get(key) not in (None,"") and (not _id(tip[key]) or _id(tip[key])!=_id(value))
+           for key,value in explicit.items()):
+        return None
+    if tip.get("fixture_provider") not in (None,"","api-football"):
+        return None
+    independent={"source":SOURCE,"event_id":str(raw["event_id"]),
+                 "match_date":day,"home_team":home,"away_team":away,
+                 "home_score":scores[0],"away_score":scores[1]}
+    _,ht=_complete_ht(raw,scores)
+    if ht is not None:
+        independent.update(home_score_ht=ht[0],away_score_ht=ht[1])
+    return {**proof,"independent_result":independent}
+
+
 def without_transient(result):
     if isinstance(result,Mapping) and isinstance(result.get("raw"),Mapping) and TRANSIENT in result["raw"]:
         return {**result,"raw":{k:v for k,v in result["raw"].items() if k!=TRANSIENT}}
@@ -102,18 +197,44 @@ def restore_missing_scorer_identity(state,settled):
           and _id(issue.get("message_id"))==_id(state.get("message_id"))==_id(tip.get("telegram_msg_id"))
           and bool(_id(issue.get("message_id"))))
     check(all(tip.get(k)==original.get(k) and tip.get(k) for k in ("match","player_name","player_team")))
+    for key in ("fixture_id","home_id","away_id","player_id","player_team_id"):
+        if tip.get(key) not in (None,""):
+            check(bool(_id(tip[key])) and _id(tip[key])==_id(original.get(key)))
+    for key in ("fixture_provider","quote_id"):
+        if tip.get(key) not in (None,""):
+            check(tip[key]==original.get(key))
     check(_decimal(tip.get("odds")) is not None and _decimal(tip.get("odds"))>1
           and _decimal(tip.get("odds"))==_decimal(original.get("odds")))
     check(isinstance(proof,Mapping) and proof.get("source")==SOURCE and _grade(proof)==settled.get("status")
-          and isinstance(rr,Mapping) and rr.get("source")==SOURCE and result.get("result_source")==SOURCE)
-    native=rr.get("_native_learning_result")
-    check(native_receipt_matches(original,native) and proof.get("fixture")==native
-          and _id(rr.get("event_id"))==_id(original.get("fixture_id"))==_id(raw.get("result_fixture_id"))
-          and raw.get("result_source")==SOURCE)
+          and isinstance(rr,Mapping))
+    independent=proof.get("independent_result")
+    if independent is not None:
+        # Canonical score/source remains untouched. Only the exact additive
+        # provider receipt may bind this original Goal card.
+        native=proof.get("fixture")
+        check(isinstance(independent,Mapping) and independent.get("source")==SOURCE
+              and _id(independent.get("event_id"))==_id(original.get("fixture_id"))
+              and independent.get("match_date")==tip.get("date")
+              and (independent.get("home_team"),independent.get("away_team"))==(result.get("home"),result.get("away"))
+              and (rr.get("home_team"),rr.get("away_team"))==(result.get("home"),result.get("away"))
+              and rr.get("match_date")==independent.get("match_date")
+              and tip.get("match")==str(result.get("home"))+" vs "+str(result.get("away"))
+              and _score_pair(independent) is not None
+              and _score_pair(independent)==_score_pair(result)==_score_pair(rr)
+              and _consistent_complete_ht((independent,result,rr),_score_pair(result)))
+        proof_day=independent.get("match_date")
+        check(native_receipt_matches(original,native))
+    else:
+        native=rr.get("_native_learning_result")
+        check(rr.get("source")==SOURCE and result.get("result_source")==SOURCE
+              and native_receipt_matches(original,native) and proof.get("fixture")==native
+              and _id(rr.get("event_id"))==_id(original.get("fixture_id"))==_id(raw.get("result_fixture_id"))
+              and raw.get("result_source")==SOURCE)
+        proof_day=rr.get("match_date")
     check(_id(proof.get("player_id"))==_id(original.get("player_id")) and bool(_id(proof.get("player_id")))
           and _id(proof.get("player_team_id"))==_id(original.get("player_team_id"))
           and _id(proof.get("player_team_id")) in {_id(original.get("home_id")),_id(original.get("away_id"))}
           and proof.get("player_name")==original.get("player_name")
           and proof.get("player_team")==original.get("player_team"))
-    check(rr.get("match_date")==tip.get("date")==str(native.get("kickoff"))[:10])
+    check(proof_day==tip.get("date")==str(native.get("kickoff"))[:10])
     return {**tip,"fixture_id":original["fixture_id"],"quote_id":original["quote_id"]}

@@ -10,7 +10,7 @@ import netrattler_candidate_dispatch as d
 from netrattler_scorer_result_receipt import RECEIPT,TRANSIENT
 
 
-def run_pattern(second=False, partial=False):
+def run_pattern(second=False, partial=False, stored_first=False, edit_sibling=None, tip_extra=None):
     day=(datetime.now(timezone.utc).date()-timedelta(days=2)).isoformat()
     fid=501 if second else 500
     hid,aid=(30,40) if second else (10,20)
@@ -22,7 +22,8 @@ def run_pattern(second=False, partial=False):
     fx={"fixture":{"id":fid,"date":kickoff,"status":{"short":"FT"}},
         "league":{"id":39,"name":"League"},
         "teams":{"home":{"id":hid,"name":home},"away":{"id":aid,"name":away}},
-        "goals":{"home":2 if second else 1,"away":1 if second else 0}}
+        "goals":{"home":2 if second else 1,"away":1 if second else 0},
+        "score":{"halftime":{"home":0,"away":0}}}
     roster=[]
     for side,tid in enumerate((hid,aid)):
         people=[]
@@ -37,12 +38,21 @@ def run_pattern(second=False, partial=False):
          "match":home+" vs "+away,"player_name":name,"player_team":home,
          "prop_market":"score","prop_line":0.5,"prop_side":"over","odds":3.25 if second else 6.0,
          "status":"pending","telegram_chat_id":"-1001","telegram_msg_id":msg}
+    tip.update(tip_extra or {})
     def response(rows):
         res=Mock(ok=True);res.json.return_value={"errors":[],"response":rows};return res
     with patch.dict("os.environ",{"API_FOOTBALL_KEYS":"synthetic","SETTLEMENT_APIF_ADJACENT_DAYS":"0"}), \
          patch.object(api.requests,"get",side_effect=[response([fx]),response(roster),response([])]) as get:
         results,people=api.collect([tip],s.match_parts,s.row_date,lambda a,b:a==b,lambda x:None)
     assert get.call_count==3
+    if stored_first:
+        prior={"source":"espn","_result_table":"match_results","event_id":"123456",
+               "match_date":day,"home_team":home,"away_team":away,
+               "home_score":2 if second else 1,"away_score":1 if second else 0,
+               "home_score_ht":0,"away_score_ht":0}
+        if edit_sibling:
+            edit_sibling(results)
+        results.insert(0,prior)
     row=s.settle_tip(tip,results,people)
     original={"match":tip["match"],"market":"GOAL SCORER","selection":"SPIELER TRIFFT",
               "player_name":name,"player_team":home,"player_id":str(player_id),"player_team_id":str(hid),
@@ -94,3 +104,69 @@ def test_no_missing_or_conflicting_proof_fallback(mutation):
     row,state=run_pattern()
     mutation(row,state)
     with pytest.raises(ValueError):d.settlement_evidence(state,row)
+
+
+def test_score_only_canonical_row_keeps_exact_independent_scorer_proof():
+    row,state=run_pattern(stored_first=True)
+    assert row["status"]=="loss"
+    assert row["raw"]["result_source"]=="match_results"
+    assert row["raw"]["result_fixture_id"]=="123456"
+    assert row["match_result"]["raw"]["event_id"]=="123456"
+    assert row["match_result"]["home_score_ht"]==row["match_result"]["away_score_ht"]==0
+    assert row["raw"][RECEIPT]["independent_result"]["event_id"]==state["original"]["fixture_id"]
+    row["match_result"]=json.dumps(row["match_result"])
+    before=deepcopy(row)
+    assert d.settlement_evidence(state,row)=={"verified":True,"legs":[{
+        "fixture_id":state["original"]["fixture_id"],"quote_id":state["original"]["quote_id"],
+        "source":"apifootball_settlement","status":"lost"}]}
+    assert row==before
+
+
+@pytest.mark.parametrize("edit",[
+    lambda rows:rows[0].update(home_score_ht=1),
+    lambda rows:rows[0].update(home_score=2),
+    lambda rows:rows[0].update(home_team="Wrong"),
+    lambda rows:rows[0].update(event_id="999"),
+    lambda rows:rows[0][TRANSIENT][0].update(player_name="Wrong"),
+    lambda rows:rows[0][TRANSIENT][0].update(goals=2),
+    lambda rows:rows.append(deepcopy(rows[0])),
+    lambda rows:rows.append(dict(rows[0],match_date="2099-01-01")),
+    lambda rows:rows.append(dict(rows[0],event_id="999",_native_learning_result={
+        **rows[0]["_native_learning_result"],"fixture_id":"999"})),
+])
+def test_independent_sibling_refuses_conflict_or_missing_proof(edit):
+    row,state=run_pattern(stored_first=True,edit_sibling=edit)
+    assert RECEIPT not in row["raw"]
+    with pytest.raises(ValueError):d.settlement_evidence(state,row)
+
+
+@pytest.mark.parametrize("mutation",[
+    lambda row:row["raw"][RECEIPT]["independent_result"].update(event_id="999"),
+    lambda row:row["raw"][RECEIPT]["independent_result"].update(match_date="2099-01-01"),
+    lambda row:row["raw"][RECEIPT]["independent_result"].update(home_team="Wrong"),
+    lambda row:row["raw"][RECEIPT]["independent_result"].update(home_score_ht=1),
+    lambda row:row["raw"][RECEIPT].update(goals=1),
+    lambda row:row["raw"][RECEIPT].update(player_id="999"),
+    lambda row:row["tip_payload"].update(prop_line=1.5),
+    lambda row:row["tip_payload"].update(telegram_msg_id=999),
+    lambda row:row["tip_payload"].update(quote_id="not-original"),
+])
+def test_independent_scorer_receipt_still_requires_original_contract(mutation):
+    row,state=run_pattern(stored_first=True)
+    mutation(row)
+    with pytest.raises(ValueError):d.settlement_evidence(state,row)
+
+
+def test_independent_receipt_never_overrides_existing_native_tip_identity():
+    ids=dict(fixture_provider="api-football",fixture_id="500",home_id="10",away_id="20",
+             player_id="101",player_team_id="10",quote_id="synthetic-500")
+    row,state=run_pattern(stored_first=True,tip_extra=ids)
+    assert RECEIPT in row["raw"]
+    assert d.settlement_evidence(state,row)["legs"][0]["fixture_id"]=="500"
+    for k,v in (("fixture_id","501"),("home_id","20"),("player_id","999")):
+        bad=deepcopy(row)
+        bad["tip_payload"][k]=v
+        with pytest.raises(ValueError):d.settlement_evidence(state,bad)
+        failed,_=run_pattern(stored_first=True,tip_extra=dict(ids,**{k:v}))
+        assert RECEIPT not in failed["raw"]
+
