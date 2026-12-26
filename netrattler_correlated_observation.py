@@ -241,3 +241,16 @@ def validate_correlated_combo_receipt(tip, *, now=None, historical=False):
     elif kickoff <= now or (now - observed).total_seconds() > 12 * 3600:
         raise ValueError("correlated quote no longer pre-match/current")
     return value, bookmaker.strip()
+
+
+def trusted_correlated_receipt(tip):
+    """Production trust boundary, intentionally closed until a verified adapter.
+
+    The existing correlated sources currently supply scalar prices, and the
+    retained source observation does not contain an independently authorised
+    native bookmaker receipt. A caller's arbitrary quote fields, source label
+    or environment variable cannot establish that authority. No live route
+    can open from diagnostic evidence. Synthetic transport QA mocks this
+    boundary; a later reviewed source adapter must implement real verification.
+    """
+    return False
