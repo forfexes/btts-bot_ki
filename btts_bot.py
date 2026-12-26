@@ -8373,18 +8373,20 @@ def send_top_tips(tips_by_market, target_date):
             if best_bookie and best_odds:
                 msg += f"\n🏆 Empfehlung: <b>{best_bookie}</b> · Quote {best_odds}"
 
-            if env("NETRATTLER_ORIGINAL_ONLY", "0") == "1":
+            if market_id == "combo":
+                # This single correlated market has its own owner-approved
+                # photo/receipt path. Never fall back to legacy text here.
+                from netrattler_strict_delivery import send_correlated_combo
+                import netrattler_stats_match_cards as _cards
+                msg_id = send_correlated_combo(_cards, TELEGRAM_TOKEN, target_chat, r,
+                                               target_date, log)
+                if type(msg_id) is not int or msg_id <= 0:
+                    msg_id = None
+            elif env("NETRATTLER_ORIGINAL_ONLY", "0") == "1":
                 from netrattler_strict_delivery import send_regular
                 import netrattler_stats_match_cards as _cards
-                if market_id == "combo":
-                    from netrattler_strict_delivery import send_correlated_combo
-                    msg_id = send_correlated_combo(_cards, TELEGRAM_TOKEN, target_chat, r,
-                                                   target_date, log)
-                    if type(msg_id) is not int or msg_id <= 0:
-                        msg_id = None
-                else:
-                    msg_id = send_regular(_cards, TELEGRAM_TOKEN, target_chat, market_id, r,
-                                          target_date, log)
+                msg_id = send_regular(_cards, TELEGRAM_TOKEN, target_chat, market_id, r,
+                                      target_date, log)
             else:
                 msg_id = send_telegram(msg, target_chat)
             if msg_id is None:
@@ -18307,18 +18309,20 @@ def send_top_tips(tips_by_market, target_date, *, regular_window=None):
             if best_bookie and best_odds:
                 msg += f"\n🏆 Empfehlung: <b>{best_bookie}</b> · Quote {best_odds}"
 
-            if original_only:
+            if market_id == "combo":
+                # This single correlated market has its own owner-approved
+                # photo/receipt path. Never fall back to legacy text here.
+                from netrattler_strict_delivery import send_correlated_combo
+                import netrattler_stats_match_cards as _cards
+                msg_id = send_correlated_combo(_cards, TELEGRAM_TOKEN, target_chat, r,
+                                               tip_day, log)
+                if type(msg_id) is not int or msg_id <= 0:
+                    msg_id = None
+            elif original_only:
                 from netrattler_strict_delivery import send_regular
                 import netrattler_stats_match_cards as _cards
-                if market_id == "combo":
-                    from netrattler_strict_delivery import send_correlated_combo
-                    msg_id = send_correlated_combo(_cards, TELEGRAM_TOKEN, target_chat, r,
-                                                   tip_day, log)
-                    if type(msg_id) is not int or msg_id <= 0:
-                        msg_id = None
-                else:
-                    msg_id = send_regular(_cards, TELEGRAM_TOKEN, target_chat, market_id, r,
-                                          tip_day, log)
+                msg_id = send_regular(_cards, TELEGRAM_TOKEN, target_chat, market_id, r,
+                                      tip_day, log)
             else:
                 msg_id = send_telegram(msg, target_chat)
             if msg_id is None:
