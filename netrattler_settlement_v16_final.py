@@ -1030,7 +1030,7 @@ def recover_legacy_builder_text(payload: Dict[str, Any]) -> str:
     return ""
 
 
-def edit_original_tip(settlement: Dict[str, Any]) -> bool:
+def edit_original_tip(settlement: Dict[str, Any], *, scorer_results=None) -> bool:
     """Edit original Telegram post; retry the canonical group if stored chat_id is stale.
 
     Telegram cannot retrieve an arbitrary old message by id. If neither candidate chat owns
@@ -1053,7 +1053,8 @@ def edit_original_tip(settlement: Dict[str, Any]) -> bool:
     if group in {"builder","combo","combo_multi","scorer","corners","props","fouls_cards","late_goals","live_halftime","cross_mix"} and message_id and stored_chat:
         import netrattler_stats_match_cards as candidate_cards
         from netrattler_candidate_dispatch import try_edit_settlement
-        candidate = try_edit_settlement(candidate_cards,TG_TOKEN,stored_chat,message_id,settlement,log=log)
+        candidate = try_edit_settlement(candidate_cards,TG_TOKEN,stored_chat,message_id,settlement,log=log,
+                                        **({'scorer_results': scorer_results} if group == 'scorer' and scorer_results is not None else {}))
         if candidate is not None:
             if candidate:
                 _LAST_EDIT_SURFACE["last"]="image"
@@ -1117,7 +1118,7 @@ def _save_tip_edit_receipt(settlement: Dict[str, Any], edited: bool) -> None:
         log(f"TG Edit-Receipt konnte nicht gespeichert werden: {sid}", "WARN")
 
 
-def retry_unedited_originals(existing: Sequence[Dict[str, Any]], newly_closed: Sequence[Dict[str, Any]]) -> Tuple[int, int]:
+def retry_unedited_originals(existing: Sequence[Dict[str, Any]], newly_closed: Sequence[Dict[str, Any]], *, scorer_results=None) -> Tuple[int, int]:
     """Replay only recent closed tips with a real original Telegram receipt.
 
     This heals settled posts missed during 429; no new Telegram message is created.
@@ -1194,7 +1195,8 @@ def retry_unedited_originals(existing: Sequence[Dict[str, Any]], newly_closed: S
             if str(row.get("market_group") or group_of(payload)) != "builder" or not recover_legacy_builder_text(payload):
                 continue
         attempts += 1
-        edited = edit_original_tip(row)
+        edited = edit_original_tip(row, **({'scorer_results': scorer_results}
+            if row.get('market_group') == 'scorer' and scorer_results is not None else {}))
         successes += bool(edited)
         _save_tip_edit_receipt(row, edited)
     log(f"Original-Tipp-Recovery: {successes}/{attempts} nachbearbeitet")
@@ -3961,7 +3963,7 @@ def main() -> None:
         log(f"Quelltipps an bestehendes Settlement angeglichen: {len(behind)}")
     if edit_updates:
         log(f"Original-Tipps direkt editiert: {edited_count}/{len(edit_updates)}")
-    retry_unedited_originals(existing, edit_updates)
+    retry_unedited_originals(existing, edit_updates, scorer_results=results)
     try:
         _today = datetime.now(timezone.utc).date()
         _recent_by_tip = {}

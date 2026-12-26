@@ -392,7 +392,7 @@ def settlement_evidence(state,settled):
     grades(original,evidence)
     return evidence
 
-def try_edit_settlement(cards,token,chat,message_id,settled,log=print):
+def try_edit_settlement(cards,token,chat,message_id,settled,log=print,*,scorer_results=None):
     """True/False for a known candidate; None only for a confirmed absent receipt."""
     from netrattler_candidate_production import edit
     try:
@@ -400,7 +400,17 @@ def try_edit_settlement(cards,token,chat,message_id,settled,log=print):
         if row is None:
             return None
         state=row["entries"][0][1]["state"]
-        evidence=settlement_evidence(state,settled)
+        try:
+            evidence=settlement_evidence(state,settled)
+        except ValueError:
+            if scorer_results is None:
+                raise
+            from netrattler_scorer_result_receipt import recover_closed_for_edit
+            candidate=recover_closed_for_edit(settled,scorer_results,state)
+            if candidate is None:
+                raise
+            evidence=settlement_evidence(state,candidate)
+            log("CANDIDATE_SCORER_RECOVERY_PROOF_VERIFIED: current-run exact native result")
         if (row.get("result") or {}).get("candidate_grades")==evidence:
             return True
         record=restore_record(cards,state)

@@ -303,3 +303,71 @@ def restore_missing_scorer_identity(state,settled):
     check(proof_day==tip.get("date")==str(native.get("kickoff"))[:10]
           and _tip_native_agrees(tip,native,proof))
     return {**tip,"fixture_id":original["fixture_id"],"quote_id":original["quote_id"]}
+
+
+
+def recover_closed_for_edit(row, results, state):
+    """Transiently bind an unedited closed scorer to a same-run exact receipt."""
+    from netrattler_settlement_v16_final import _category_flags, unpack
+
+    if (state.get("family") != "goal" or row.get("market_group") != "scorer"
+            or row.get("status") not in ("win", "loss")
+            or row.get("legs_payload") or row.get("leg_count", 1) != 1):
+        return None
+    raw = row.get("raw")
+    tip = row.get("tip_payload")
+    if (not isinstance(raw, Mapping) or raw.get("strict_match") is not True
+            or RECEIPT in raw or raw.get("telegram_edit_ok") or not isinstance(tip, dict)):
+        return None
+    canonical = row.get("match_result")
+    if isinstance(canonical, str):
+        try:
+            canonical = json.loads(canonical)
+        except ValueError:
+            return None
+    if not isinstance(canonical, dict):
+        return None
+    rr = canonical.get("raw")
+    if (not isinstance(rr, dict) or not raw.get("result_fixture_id")
+            or str(rr.get("fixture_id") or rr.get("event_id") or "") != str(raw["result_fixture_id"])
+            or not raw.get("result_source") or canonical.get("result_source") != raw["result_source"]):
+        return None
+    raw_row = unpack(rr)
+    if str(raw_row.get("_result_table") or raw_row.get("source") or "") != raw["result_source"]:
+        return None
+    if any(row.get(key) not in (None, "") and row[key] != tip.get("date")
+           for key in ("tip_date", "match_date")) or _score_pair(canonical) is None:
+        return None
+    for keys, canonical_keys in ((("result_home", "result_away"), ("home_score", "away_score")),
+                                (("ht_home", "ht_away"), ("home_score_ht", "away_score_ht"))):
+        provided = [row.get(key) not in (None, "") for key in keys]
+        if any(provided) and not all(provided):
+            return None
+        if all(provided) and any(_decimal(row[key]) is None
+                or _decimal(row[key]) != _decimal(canonical.get(canonical_key))
+                for key, canonical_key in zip(keys, canonical_keys)):
+            return None
+    original = state.get("original")
+    if not isinstance(original, Mapping) or original.get("legs"):
+        return None
+    # Missing IDs may bind to the existing immutable original only. Never replace
+    # any supplied tip-native identity or persist this temporary selection.
+    bound = dict(tip)
+    for key in ("fixture_provider", "fixture_id", "home_id", "away_id",
+                "player_id", "player_team_id", "kickoff"):
+        if bound.get(key) in (None, ""):
+            bound[key] = original.get(key)
+    proof = capture_independent(bound, canonical, results, row["status"])
+    if not proof:
+        return None
+    league = proof["independent_result"]["competition"].get("name")
+    home, away = canonical.get("home"), canonical.get("away")
+    for known in (raw_row.get("league"), bound.get("league")):
+        if known and _category_flags(known, home, away) != _category_flags(league, home, away):
+            return None
+    candidate = {**row, "raw": {**raw, RECEIPT: proof}}
+    try:
+        restore_missing_scorer_identity(state, candidate)
+    except (ValueError, TypeError, KeyError):
+        return None
+    return candidate
