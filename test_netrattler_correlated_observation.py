@@ -7,7 +7,7 @@ import ast
 import pytest
 
 import netrattler_builder_guard as guard
-from netrattler_correlated_observation import OBSERVATION, attach_candidate_observation
+from netrattler_correlated_observation import OBSERVATION, attach_candidate_observation, validate_correlated_combo_receipt
 
 
 class Reply:
@@ -122,3 +122,45 @@ def test_actual_main_candidate_calls_provenance_adapter():
                    and x.value.func.id == "attach_candidate_observation"]
     assert len(assignments) == 1
     assert [x.id for x in assignments[0].value.args] == ["tip_combo", "ro", "pm"]
+
+
+def verified_receipt():
+    now = datetime.now(timezone.utc)
+    tip = {"market": "combo", "tip": "BTTS + Over 2.5", "selection": "YES",
+           "fixture_id": 55, "fixture_provider": "test", "home_id": 1, "away_id": 2,
+           "quote_fixture_id": 55, "quote_market": "btts_over_2_5", "quote_selection": "yes",
+           "quote_period": 0, "quote_line": 2.5, "odds_observed": True,
+           "combined_odds_observed": True, "quote_id": "test-numeric-native-id",
+           "combined_quote_id": "test-numeric-native-id", "combined_odds": 2.5,
+           "odds": 2.5, "oddsYes": 2.5, "bookmaker": "TEST_BOOK",
+           "quote_observed_at": (now-timedelta(minutes=2)).isoformat(),
+           "_kickoff": (now+timedelta(hours=1)).isoformat()}
+    return tip, now
+
+
+def test_verified_correlated_receipt_accepted_live_and_historical():
+    tip, now = verified_receipt()
+    assert validate_correlated_combo_receipt(tip, now=now) == (2.5, "TEST_BOOK")
+    assert validate_correlated_combo_receipt(tip, now=now+timedelta(days=1), historical=True) == (2.5, "TEST_BOOK")
+
+
+@pytest.mark.parametrize("change", [
+    {"combined_odds_observed": False}, {"quote_id": ""}, {"combined_quote_id": "other"},
+    {"quote_fixture_id": 56}, {"quote_market": "btts"}, {"quote_line": 3.5},
+    {"quote_period": 1}, {"quote_selection": "no"}, {"odds": 2.75},
+    {"combined_quote_calculated": True}, {"features": {"builder_odds_estimated_from_legs": True}},
+    {"bookmaker": "model"}, {"away_id": 1},
+])
+def test_reject_conflicted_verified_receipt(change):
+    tip, now = verified_receipt()
+    tip.update(change)
+    with pytest.raises(ValueError):
+        validate_correlated_combo_receipt(tip, now=now)
+
+
+def test_diagnostic_only_from_actual_parser_is_not_publishable_receipt():
+    tip, fixture = candidate()
+    observed = attach_candidate_observation(tip, actual_guard(Feed()), fixture)
+    assert OBSERVATION in observed
+    with pytest.raises(ValueError):
+        validate_correlated_combo_receipt(observed)
