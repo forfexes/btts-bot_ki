@@ -21,6 +21,8 @@ import math
 import os
 import re
 from dataclasses import replace
+from datetime import datetime, timezone
+from netrattler_correlated_observation import OBSERVATION, observed_related_market
 from typing import Any, Dict, List
 
 import netrattler_builder_engine as builder
@@ -356,6 +358,7 @@ def _install_pinnacle_guard(bot) -> None:
                         elif pts == 0.5 and des == "over":
                             result["over_05_ht"] = pv
 
+            correlated_observations = []
             try:
                 r2 = bot.requests.get(
                     f"{bot.PINNACLE_BASE}/matchups/{match_id}/related",
@@ -379,6 +382,7 @@ def _install_pinnacle_guard(bot) -> None:
                         )
                         if not rs.ok:
                             continue
+                        received_at = datetime.now(timezone.utc).isoformat()
                         for m in rs.json() or []:
                             pp = int(m.get("period") or 0)
                             for p in m.get("prices") or []:
@@ -389,13 +393,18 @@ def _install_pinnacle_guard(bot) -> None:
                                     continue
                                 if is_combo and pp == 0:
                                     result["btts_over25_yes"] = observed
+                                    # Evidence only; no quote_id or eligibility is inferred.
+                                    correlated_observations.append(observed_related_market(
+                                        match_id, sub, m, p, observed, received_at))
                                 elif pp == 0:
                                     result["btts_yes"] = observed
                                 elif pp == 1:
                                     result["btts_yes_ht"] = observed
             except Exception:
-                pass
-
+                # A partial/failed lookup cannot certify source observation completeness.
+                correlated_observations.append(None)
+            if len(correlated_observations) == 1 and correlated_observations[0] is not None:
+                result[OBSERVATION] = correlated_observations[0]
             bot._cache_set(bot._PIN_ODDS_CACHE, cache_key, result)
             return result
         except Exception:
