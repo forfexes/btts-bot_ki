@@ -101,6 +101,127 @@ def _espn_surname_index(rows):
     return index
 
 
+def _native_provider(row):
+    # FPLCI's omitted source is its existing default, not an APIF/ESPN alias.
+    source = row.get("source")
+    if source is None or source == "" or source == "fplci":
+        return "fplci"
+    if type(source) is str and source in ("apif", "espn"):
+        return source
+    return None
+
+
+def _native_provider_identity(row):
+    source = _native_provider(row)
+    if source is None:
+        return None
+
+    def component(value):
+        # Native numeric values may arrive as JSON numbers or strings.
+        if type(value) is int and 0 < value < 10**32:
+            return str(value)
+        if (type(value) is str and 0 < len(value) <= 128 and value == value.strip()
+                and value.isascii() and not any(ch.isspace() for ch in value)):
+            return value
+        return None
+
+    fixture = component(row.get("match_id"))
+    player = component(row.get("player_id"))
+    if not fixture or not player or not re.fullmatch(r"[1-9][0-9]{0,18}", player):
+        return None
+    # Existing native provider import formats. Legacy ambiguous IDs may be
+    # retained as single observations, but cannot prove a duplicate identity.
+    if source == "apif" and not re.fullmatch(r"apif:[1-9][0-9]{0,18}", fixture):
+        return None
+    if source == "espn" and not re.fullmatch(r"espn-[1-9][0-9]{0,18}", fixture):
+        return None
+    if source == "fplci":
+        # Mirror the existing importer tournament-slug prefix, not an inferred
+        # numeric FPL/ESPN crosswalk. The raw date supplies the season scope.
+        try:
+            season = season_of(row.get("match_date"))
+        except (TypeError, ValueError):
+            return None
+        prefix = f"{season % 100:02d}-{(season + 1) % 100:02d}-"
+        body = fixture[len(prefix):] if fixture.startswith(prefix) else ""
+        if not re.fullmatch(r"(?:prem|champions-league|europa-league|conference-league|efl-cup|fa-cup)-.+-vs-.+", body):
+            return None
+    return source, fixture, player
+
+
+def _merge_native_observations(first, next_row, metadata=None):
+    """Prove one source-native identity, not a fuzzy cross-provider match."""
+    first_provider, next_provider = _native_provider(first), _native_provider(next_row)
+    if first_provider and next_provider and first_provider != next_provider:
+        return None, "cross_provider_unbound"
+    identity, next_identity = _native_provider_identity(first), _native_provider_identity(next_row)
+    if identity is None or next_identity is None:
+        return None, "native_identity_missing"
+    if identity[1] != next_identity[1]:
+        return None, "native_fixture_conflict"
+    if identity[2] != next_identity[2]:
+        return None, "native_player_conflict"
+    # Native IDs prove the entity, but conflicting observed context blocks
+    # the whole synthetic key. Missing context never implies the opposite side.
+    known = {} if metadata is None else dict(metadata)
+    for raw in (first, next_row):
+        for field in ("team", "opponent", "league", "is_home"):
+            value = raw.get(field)
+            if value is None or (type(value) is str and not value.strip()):
+                continue
+            if field == "is_home":
+                if type(value) is not bool:
+                    return None, "context_conflict"
+            else:
+                if type(value) is not str:
+                    return None, "context_conflict"
+                value = value.strip().casefold()
+            if field in known and known[field] != value:
+                return None, "context_conflict"
+            known[field] = value
+    return known, None
+
+
+def _standalone_cross_provider_observation(key, raw_candidates):
+    """Choose a standalone raw projection, never assert a provider crosswalk."""
+    identities = [_native_provider_identity(r) for r in raw_candidates]
+    if (len(identities) < 2 or any(i is None for i in identities)
+            or len({i[0] for i in identities}) != len(identities)):
+        return None, None
+    # Different provider-native namespaces and club labels are not comparable.
+    # Each observation must have its own complete context. Same day, league and
+    # side are exclusion guards only, not positive evidence of a shared fixture.
+    # The surviving row stands independently; discarded club labels are not used.
+    def context(raw):
+        values = tuple(raw.get(field) for field in ("team", "league", "opponent"))
+        if not all(type(v) is str and v.strip() and v == v.strip() for v in values):
+            return None
+        side = raw.get("is_home")
+        if type(side) is not bool or values[0].casefold() == values[2].casefold():
+            return None
+        return (values[1], side, raw.get("match_date"))
+
+    contexts = [context(r) for r in raw_candidates]
+    if contexts[0] is None or any(c != contexts[0] for c in contexts):
+        return None, None
+    if not all(type(r.get("player_name")) is str and r["player_name"].strip() for r in raw_candidates):
+        return None, None
+    original = [to_log_row(r) for r in raw_candidates]
+    if any(r is None or not r["player_key"] for r in original):
+        return None, None
+    native_named = [r for r in original if (r["player_key"], r["match_date"]) == key]
+    if len(native_named) == 1:
+        # Only the other candidates' legacy name rewrites made this a collision.
+        # Retain the exact original native-named observation. Its fields, source,
+        # and display name are not filled from any discarded raw observation.
+        # Thus complementary minutes, xG, tackles, shots/SOT, goals, assists,
+        # fouls/cards, saves or side evidence from those rows may be lost.
+        # Own complete context and same day/league/side only exclude obvious conflicts; no crosswalk.
+        return native_named[0], "rewrite_only_single"
+    # Two or more independently named rows may be different people despite
+    # identical displayed context/measurements. No dominant-row guess.
+    return None, None
+
 def build_canonical(rows):
     """rows: Rohzeilen aus fplci_player_match -> Liste verschmolzener Log-Zeilen."""
     espn_by_surname = _espn_surname_index(rows)
@@ -120,6 +241,8 @@ def build_canonical(rows):
             name_of.setdefault((r.get("source"), season_of(r["match_date"]), str(r.get("player_id"))), cands[0]["player_name"])
             short_to[key_of(r["player_name"])].add((cands[0]["player_name"], cands[0].get("team")))
     merged = {}
+    quarantined = {}
+    cross_provider_groups = {}
     for r in rows:
         rr = dict(r)
         if r.get("source") != "espn":
@@ -135,20 +258,58 @@ def build_canonical(rows):
         if not row:
             continue
         k = (row["player_key"], row["match_date"])
-        old = merged.get(k)
-        if old is None:
-            merged[k] = row
+        if k in quarantined:
+            if k in cross_provider_groups:
+                raw_candidates = cross_provider_groups[k]
+                provider = _native_provider(r)
+                if provider is None or any(_native_provider(x) == provider for x in raw_candidates):
+                    # A repeated provider cannot be rescued by cross-source
+                    # fallback: retain the existing sticky quarantine.
+                    del cross_provider_groups[k]
+                else:
+                    raw_candidates.append(r)
+            continue
+        previous = merged.get(k)
+        if previous is None:
+            # Retain a raw reference only; never attach proof or other fields to output.
+            merged[k] = (row, r, None)
         else:
-            # Verschmelzen: FPL-Werte fuer minutes/tackles/xg bevorzugen, sonst erste nichtleere
+            old, first_raw, prior_evidence = previous
+            evidence, reason = _merge_native_observations(first_raw, r, prior_evidence)
+            if reason is not None:
+                # The same synthetic key cannot represent two unbound entities.
+                # Keep neither; a later third candidate cannot resurrect it.
+                del merged[k]
+                quarantined[k] = reason
+                if reason == "cross_provider_unbound" and prior_evidence is None:
+                    cross_provider_groups[k] = [first_raw, r]
+                continue
+            # Existing measured-value priority within the proven native identity.
             fpl_first = row if row["source"] != "espn" else old
             other = old if fpl_first is row else row
             out = dict(other)
             for f, v in fpl_first.items():
                 if v is not None and (f in ("minutes", "tackles", "xg") or out.get(f) is None):
                     out[f] = v
-            out["source"] = "apif+history" if "apif" in (row["source"], old["source"]) else "fpl+espn"
-            merged[k] = out
-    return list(merged.values())
+            out["source"] = row["source"]  # same provider; never invent blended provenance
+            merged[k] = (out, first_raw, evidence)
+    salvaged = defaultdict(int)
+    for k, raw_candidates in cross_provider_groups.items():
+        standalone, reason = _standalone_cross_provider_observation(k, raw_candidates)
+        if standalone is not None:
+            merged[k] = (standalone, None, None)
+            del quarantined[k]
+            salvaged[reason] += 1
+    if salvaged:
+        print("CANONICAL_STANDALONE_FALLBACK: " +
+              ", ".join(f"{key}={salvaged[key]}" for key in sorted(salvaged)))
+    if quarantined:
+        counts = defaultdict(int)
+        for reason in quarantined.values():
+            counts[reason] += 1
+        print(f"CANONICAL_IDENTITY_QUARANTINE: {len(quarantined)} synthetic keys withheld; first_observed_reason "
+              + ", ".join(f"{key}={counts[key]}" for key in sorted(counts)))
+    return [row for row, _, _ in merged.values()]
 
 
 def trim_rows(rows, max_games=25, active_days=60, today=None):
