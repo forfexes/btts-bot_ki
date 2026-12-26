@@ -6697,8 +6697,11 @@ def _ntr_telegram_rate_wait(chat_id):
     if wait > 0:
         _time.sleep(wait)
 
-def _ntr_send_telegram_impl(text, chat_id=None, reply_markup=None):
+def _ntr_send_telegram_impl(text, chat_id=None, reply_markup=None, *, exact_target=False):
     """Reliable Telegram sender with flood-control and 429 retry.
+
+    An exact-target report is a single attempt with a matching Telegram receipt.
+    Legacy callers retain their existing flood-control and fallback behavior.
 
     Important production contract: a 429 is never followed by an immediate
     plain-text retry. We honor Telegram's retry_after and resend the same message.
@@ -6708,6 +6711,8 @@ def _ntr_send_telegram_impl(text, chat_id=None, reply_markup=None):
         log("Telegram Token fehlt", "WARN")
         return None
 
+    if exact_target and not chat_id:
+        return None
     if chat_id is None:
         chat_id = TELEGRAM_CHAT_ID
     if not chat_id:
@@ -6739,14 +6744,19 @@ def _ntr_send_telegram_impl(text, chat_id=None, reply_markup=None):
         pass
     if reply_markup:
         payload["reply_markup"] = json.dumps(reply_markup)
+    if exact_target and str(payload.get("chat_id")) != str(chat_id):
+        return None
 
     try:
         max_retries = max(0, min(4, int(os.getenv("NETRATTLER_TELEGRAM_429_RETRIES", "2"))))
     except Exception:
         max_retries = 2
 
-    fallback_used = False
-    plain_used = False
+    if exact_target:
+        max_retries = 0  # One report attempt; never redirect or retry ambiguously.
+        _LAST_TELEGRAM_SEND = {}
+    fallback_used = exact_target
+    plain_used = exact_target
     attempt_429 = 0
     actual_text = str(payload.get("text") or text or "")
 
@@ -6762,7 +6772,7 @@ def _ntr_send_telegram_impl(text, chat_id=None, reply_markup=None):
             _TELEGRAM_CHAT_LAST_SENT_AT[str(payload.get("chat_id") or "")] = _time.monotonic()
         except Exception as _tg_exc:
             try:
-                log(f"Telegram send exception: {str(_tg_exc)[:100]}", "WARN")
+                log("Telegram exact-target send exception: " + type(_tg_exc).__name__ if exact_target else f"Telegram send exception: {str(_tg_exc)[:100]}", "WARN")
             except Exception:
                 pass
             return None
@@ -6787,6 +6797,10 @@ def _ntr_send_telegram_impl(text, chat_id=None, reply_markup=None):
                 "text": actual_text,
                 "receipt_chat_id": str(receipt_chat) if response_ok and receipt_chat is not None else "",
             }
+            if exact_target and (not response_ok or type(msg_id) is not int or msg_id <= 0
+                                 or str(receipt_chat) != str(chat_id)):
+                _LAST_TELEGRAM_SEND = {}
+                return None
             return msg_id
 
         # Telegram flood control: honor server retry_after before any other fallback.
@@ -6829,7 +6843,7 @@ def _ntr_send_telegram_impl(text, chat_id=None, reply_markup=None):
             actual_text = str(payload["text"])
             continue
 
-        log(f"Telegram send failed {r.status_code}: {r.text[:160]}", "WARN")
+        log(f"Telegram exact-target send failed HTTP {r.status_code}" if exact_target else f"Telegram send failed {r.status_code}: {r.text[:160]}", "WARN")
         return None
 
 def send_telegram(text, chat_id=None, reply_markup=None):
@@ -24218,7 +24232,7 @@ def send_daily_report():
         if stats_chat:
             # Nur eine echte Telegram-Quittung zaehlt als Zustellung. Kein zweiter Versuch:
             # eine fehlende Antwort kann trotzdem zugestellt worden sein.
-            mid = send_telegram(msg, stats_chat)
+            mid = _ntr_send_telegram_impl(msg, stats_chat, exact_target=True)
             if type(mid) is int and mid > 0:
                 log("✅ Daily Report von Telegram bestätigt")
                 return True

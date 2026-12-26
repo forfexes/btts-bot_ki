@@ -127,3 +127,79 @@ def test_players_rate_limit_stops_gracefully(monkeypatch, capsys, provider_error
     log = capsys.readouterr().out
     assert f"daily eligible fixtures=2 selected={min(2, max_req - 1)} existing_markers=0" in log
     assert ("stop early with rows=0" in log)
+
+
+# Actual report/sender functions; do not import the production bot module or
+# trigger settings, DB, Telegram or startup behavior during this offline test.
+def _daily_report_test_scope(responses, *, stats_chat="-100111"):
+    import ast
+    from datetime import datetime, timezone, timedelta
+    from pathlib import Path
+    from types import SimpleNamespace
+    import os, re
+    tree = ast.parse(Path("btts_bot.py").read_text(encoding="utf-8"))
+    funcs = [node for node in tree.body if isinstance(node, ast.FunctionDef)
+             and node.name in ("_ntr_send_telegram_impl", "send_daily_report")]
+    assert len(funcs) == 2
+    post = Mock(side_effect=responses)
+    read = Mock(return_value=SimpleNamespace(ok=True, json=lambda: [{"status":"win","league":"test"}]))
+    scope = dict(
+        os=os, json=json, re=re, datetime=datetime, timezone=timezone, timedelta=timedelta,
+        requests=SimpleNamespace(post=post, get=read), TELEGRAM_TOKEN="fake-test-token",
+        TELEGRAM_CHAT_ID="-100999", SUPABASE_URL="https://mock-db.invalid",
+        SUPABASE_KEY="test-key", log=Mock(), _LAST_TELEGRAM_SEND={"message_id":12},
+        _ntr_telegram_rate_wait=Mock(), _TELEGRAM_CHAT_LAST_SENT_AT={},
+        _ntr_enhance_message_with_stats=lambda text, chat: text,
+        _ntr_strip_duplicate_group_footer=lambda text: text,
+        _daily_report_line=lambda *a: "", _ntr_calc_stats_from_rows=lambda *a: {"w":1,"settled":1},
+        _auto_void_old_pending=Mock(), _ntr_explicit_stats_group_chat=lambda:stats_chat,
+    )
+    exec(compile(ast.Module(body=funcs,type_ignores=[]),"btts_bot.py","exec"),scope)
+    return scope, post, read
+
+
+def _daily_report_response(status=200, *, api_ok=True, receipt_chat=-100111, message_id=12):
+    from types import SimpleNamespace
+    return SimpleNamespace(ok=status==200, status_code=status, text="mock error",
+                           json=lambda:{"ok":api_ok,"result":{"chat":{"id":receipt_chat},
+                                                            "message_id":message_id}})
+
+
+def test_daily_report_exact_target_and_positive_id():
+    response = _daily_report_response()
+    scope, post, read = _daily_report_test_scope([response])
+    assert scope["send_daily_report"]() is True
+    post.assert_called_once()
+    read.assert_called_once()
+    assert post.call_args.kwargs["json"]["chat_id"] == "-100111"
+    assert scope["_LAST_TELEGRAM_SEND"]["receipt_chat_id"] == "-100111"
+    assert scope["_LAST_TELEGRAM_SEND"]["message_id"] == 12
+
+
+def test_daily_report_ambiguous_or_failed_receipt_never_redirects_or_retries():
+    variants = [
+        _daily_report_response(receipt_chat=-100999), _daily_report_response(receipt_chat=None),
+        _daily_report_response(api_ok=False), _daily_report_response(message_id=0),
+        _daily_report_response(message_id=True), _daily_report_response(message_id="12"),
+        *[_daily_report_response(status) for status in (400,403,422,429,500)],
+        RuntimeError("simulated unknown transport outcome"),
+    ]
+    for response in variants:
+        scope, post, read = _daily_report_test_scope([response])
+        assert scope["send_daily_report"]() is False
+        post.assert_called_once()
+        assert post.call_args.kwargs["json"]["chat_id"] == "-100111"
+        assert not scope["_LAST_TELEGRAM_SEND"]
+        assert not any("Daily Report von Telegram bestätigt" in str(call.args)
+                       for call in scope["log"].call_args_list)
+    scope, post, _ = _daily_report_test_scope([], stats_chat="")
+    assert scope["send_daily_report"]() is None
+    post.assert_not_called()
+
+
+def test_daily_report_change_preserves_legacy_sender_fallback():
+    scope, post, _ = _daily_report_test_scope([
+        _daily_report_response(400), _daily_report_response(receipt_chat=-100999)])
+    assert scope["_ntr_send_telegram_impl"]("legacy", "-100111") == 12
+    assert post.call_count == 2
+    assert post.call_args.kwargs["json"]["chat_id"] == "-100999"
