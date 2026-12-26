@@ -643,9 +643,11 @@ def render_card(entries, target_date, result=None):
     # Stop production photo repaint from raw, example-filled owner screenshots.
     # This blocks both first publication AND in-place historical media edits.
     # Offline QA remains available without the production-only release switch.
-    if os.getenv("NETRATTLER_BLOCK_OVERPAINTED_MASTERS", "1") != "0":
+    from netrattler_correlated_combo_card import is_version as is_correlated_version
+    correlated = len(entries) == 1 and is_correlated_version(*entries[0])
+    if correlated or os.getenv("NETRATTLER_BLOCK_OVERPAINTED_MASTERS", "1") != "0":
         from netrattler_stadium_portrait import REGULAR, master_ready
-        if len(entries)==1 and entries[0][0] in REGULAR and master_ready():
+        if len(entries)==1 and (entries[0][0] in REGULAR or correlated) and master_ready():
             from netrattler_premium_telegram_adapter import render as render_premium, verified_match_clubs
             # Single-market sends do not pass through the bulk crest prefetch.
             # Prepare exact cache/league context only after the adapter asks for
@@ -666,6 +668,9 @@ def render_card(entries, target_date, result=None):
                     _prime_exact_crest_cache(teams)
                 return _badge_bytes(team)
 
+            if correlated:
+                from netrattler_correlated_combo_card import render
+                return render(tip, target_date, crest_provider=crest_provider, result=result)
             return render_premium(entries,target_date,crest_provider=crest_provider,result=result)
         raise ValueError("premium_owner_original_still_overpainted_no_telegram")
     from PIL import Image, ImageDraw, ImageFont
@@ -1020,7 +1025,7 @@ def _stats_1x2_prematch_rejection(tip):
     return None
 
 
-def _send_photo(token, chat, caption, payload, log, *, before_send=None):
+def _send_photo(token, chat, caption, payload, log, *, before_send=None, max_attempts=None):
     # Telegram draws the time/edited label inside a chat photo's bottom-right.
     # In original-only production, add an EMPTY metadata strip below the
     # *unchanged* approved artwork, never patch text or @prophunter in place.
@@ -1036,11 +1041,13 @@ def _send_photo(token, chat, caption, payload, log, *, before_send=None):
         return False
     url = f"https://api.telegram.org/bot{token}/sendPhoto"
     max_retries = max(1, int(os.getenv("STATS_MATCH_CARDS_RETRIES", "4")))
+    if max_attempts is not None:
+        max_retries = min(max_retries, max_attempts)
     for attempt in range(max_retries):
         if before_send is not None:
             reason = before_send()
             if reason:
-                log(f"Stats 1X2 gesperrt: {reason}")
+                log(f"Match-Card gesperrt: {reason}")
                 return False
         try:
             resp = requests.post(
@@ -1461,6 +1468,7 @@ def update_cards_with_results(token, results, log=print):
     the original photo message (no new post)."""
     # Owner images are immutable until the source design is clean.
     # Do not overwrite historical Telegram media with an opaque re-render.
+    from netrattler_correlated_combo_card import is_version as is_correlated_version
     strict = os.getenv("NETRATTLER_BLOCK_OVERPAINTED_MASTERS", "1") != "0"
     if strict:
         from netrattler_stadium_portrait import can_edit_regular_layout, master_ready, regular_card_version
@@ -1519,12 +1527,13 @@ def update_cards_with_results(token, results, log=print):
                         for team in _teams(t.get("match", "")):
                             if _norm(team):
                                 _TEAM_LEAGUE.setdefault(_norm(team), str(t.get("league")))
-                if strict:
+                correlated = len(entries) == 1 and is_correlated_version(*entries[0])
+                if strict and not correlated:
                     # Never migrate a historical image to this new layout implicitly.
                     if len(entries)!=1 or not can_edit_regular_layout(
                             entries[0][0], entries[0][1].get("card_template_version")):
                         continue
-                elif os.getenv("SETTLEMENT_TG_ORIGINAL_EDIT_ONLY", "0") == "1":
+                elif not correlated and os.getenv("SETTLEMENT_TG_ORIGINAL_EDIT_ONLY", "0") == "1":
                     # Only the BTTS clean, verified owner plate is now
                     # approved for an actual in-image result edit. In
                     # particular, old scorer/corner source screenshots may
@@ -1549,7 +1558,11 @@ def update_cards_with_results(token, results, log=print):
                         continue  # Repeated same pairing on another date.
                     matched_this_result = False
                     for i, (m, t) in enumerate(entries):
-                        if not _result_matches_card_entry(m, t, res, entries):
+                        if correlated:
+                            from netrattler_correlated_combo_card import result_matches
+                            if not result_matches(t, res):
+                                continue
+                        elif not _result_matches_card_entry(m, t, res, entries):
                             continue
                         matched_this_result = True
                         matched = True
@@ -1578,7 +1591,12 @@ def update_cards_with_results(token, results, log=print):
                     diag["err"] = f"{type(exc).__name__}: {str(exc)[:80]} | {str(card.get('match'))[:60]}"
                     log(f"Card-Result nicht renderbar: {str(card.get('match'))[:60]}")
                     continue
-                if strict and entries[0][1].get("card_template_version") == regular_card_version(entries[0][0]):
+                if correlated:
+                    from netrattler_correlated_combo_card import verified_payload
+                    if not verified_payload(payload):
+                        log("Correlated Card-Result Qualitätsstopp: falscher Stadionhintergrund")
+                        continue
+                elif strict and entries[0][1].get("card_template_version") == regular_card_version(entries[0][0]):
                     from netrattler_strict_delivery import verified_bright_regular_payload
                     if not verified_bright_regular_payload(payload, entries[0][0]):
                         log("Card-Result Qualitätsstopp: falscher oder leerer Stadionhintergrund")

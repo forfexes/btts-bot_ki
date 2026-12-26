@@ -145,3 +145,46 @@ def send_regular(cards,token,chat,market,tip,target_date,log=print):
     except Exception as exc:
         log("ORIGINAL_CARD_DEFERRED: "+type(exc).__name__+": "+str(exc)[:100])
         return None
+
+
+def send_correlated_combo(cards, token, chat, tip, target_date, log=print):
+    """Dedicated observed BTTS+Over 2.5 route. No retry or legacy fallback."""
+    if not token or not chat:
+        return None
+    try:
+        from netrattler_correlated_combo_card import VERSION, receipt, verified_payload
+        row = dict(tip)
+        receipt(row)
+        stamp, kickoff = _regular_kickoff(row)
+        if kickoff.astimezone(ZoneInfo("Europe/Zurich")).date().isoformat() != str(target_date)[:10]:
+            raise ValueError("fixture day differs from target date")
+        if row.get("card_template_version") not in (None, VERSION):
+            raise ValueError("unsupported existing correlated layout")
+        row["commence_time"] = stamp
+        row["card_template_version"] = VERSION
+        entries = [("combo", row)]
+        payload = cards.render_card(entries, target_date)
+        if not verified_payload(payload):
+            raise ValueError("invalid or altered correlated original PNG")
+
+        def pre_send():
+            try:
+                receipt(row)
+                return None
+            except ValueError as exc:
+                return str(exc)
+
+        if pre_send():
+            return None
+        mid = cards._send_photo(token, chat, "", payload, log,
+                                before_send=pre_send, max_attempts=1)
+        if type(mid) is not int or mid <= 0:
+            return None
+        try:
+            cards.save_card(chat, mid, entries, target_date, log)
+        except Exception as exc:
+            log("ORIGINAL_CARD_HISTORY_FAILED: " + type(exc).__name__)
+        return mid
+    except Exception as exc:
+        log("CORRELATED_CARD_DEFERRED: " + type(exc).__name__ + ": " + str(exc)[:100])
+        return None
