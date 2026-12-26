@@ -730,6 +730,47 @@ class SettlementV21Tests(unittest.TestCase):
                         [duplicate, self._oldb_fixture(), independent]):
             self.assertEqual([r["raw"]["matchID"] for r in self._oldb_rows(payload)], [81235])
 
+    def test_settlement_push_only_runs_no_secret_regressions(self):
+        # The workflow has no PyYAML dependency. Inspect its fixed indentation
+        # and step boundaries without executing any workflow or network call.
+        import re
+        path = MODULE_PATH.parent / ".github/workflows/netrattler_settlement_v16_final.yml"
+        workflow = path.read_text(encoding="utf-8")
+        steps_body, global_env = workflow.split("\n# Route player tables", 1)
+        self.assertNotIn("secrets.", global_env)
+        self.assertIn('branches: [main]', steps_body)
+        self.assertIn('cron: "20 13 * * *"', steps_body)
+        self.assertIn('cron: "20 23 * * *"', steps_body)
+        steps = re.split(r"(?m)^      - ", steps_body)[1:]
+        production_commands = {
+            "netrattler_pending_result_backfill.py",
+            "netrattler_espn_ht_backfill.py",
+            "netrattler_settlement_runner.py",
+            "netrattler_stale_pending_void.py",
+            "netrattler_clv.py",
+            "netrattler_learning_engine.py",
+            "netrattler_autolearn_v36.py --train",
+        }
+        found = set()
+        for step in steps:
+            command = re.search(r"(?m)^        run: python (.+)$", step)
+            if command and command.group(1) in production_commands:
+                found.add(command.group(1))
+                mode = "always()" if command.group(1) in {
+                    "netrattler_stale_pending_void.py", "netrattler_clv.py",
+                } else "success()"
+                expected = ("        if: ${{ " + mode +
+                            " && github.ref == 'refs/heads/main' && "
+                            "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}")
+                self.assertIn(expected, step.splitlines())
+                self.assertIn("secrets.V2_SUPABASE_URL", step)
+                self.assertIn("secrets.V2_SUPABASE_SERVICE_KEY", step)
+            else:
+                self.assertNotIn("secrets.", step)
+                self.assertNotIn("github.event_name", step)
+        self.assertEqual(found, production_commands)
+        self.assertIn("python test_netrattler_settlement_v21.py", steps_body)
+
     def test_repeat_upsert_preserves_original_edit_receipt(self):
         old = {
             "settlement_id": "same", "tip_id": "t-1", "status": "win",
