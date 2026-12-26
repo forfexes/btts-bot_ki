@@ -28103,6 +28103,8 @@ def main():
                             "_no_real_odds": False, "_source": str((ro or {}).get("_combo_source") or "pinnacle:related"), "_kickoff": _ko_sort,
                         }
                         enrich_pinnacle_tip(tip_combo, home, away, league_name)
+                        from netrattler_correlated_observation import attach_candidate_observation
+                        tip_combo = attach_candidate_observation(tip_combo, ro, pm)
                         tips_by_market["combo"].append(tip_combo)
                         pinnacle_tips_count += 1
                         try:
