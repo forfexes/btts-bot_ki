@@ -10,7 +10,7 @@ import netrattler_candidate_dispatch as d
 from netrattler_scorer_result_receipt import RECEIPT,TRANSIENT
 
 
-def run_pattern(second=False, partial=False, stored_first=False, edit_sibling=None, tip_extra=None, edit_prior=None):
+def run_pattern(second=False, partial=False, stored_first=False, edit_sibling=None, tip_extra=None, edit_prior=None, result_sink=None):
     day=(datetime.now(timezone.utc).date()-timedelta(days=2)).isoformat()
     fid=501 if second else 500
     hid,aid=(30,40) if second else (10,20)
@@ -55,6 +55,8 @@ def run_pattern(second=False, partial=False, stored_first=False, edit_sibling=No
         if edit_prior:
             edit_prior(prior)
         results.insert(0,prior)
+    if result_sink is not None:
+        result_sink.extend(deepcopy(results))
     row=s.settle_tip(tip,results,people)
     original={"match":tip["match"],"market":"GOAL SCORER","selection":"SPIELER TRIFFT",
               "player_name":name,"player_team":home,"player_id":str(player_id),"player_team_id":str(hid),
@@ -229,3 +231,114 @@ def test_independent_competition_exact_when_known():
     assert RECEIPT not in bad["raw"]
     bad=deepcopy(good);bad["raw"][RECEIPT]["independent_result"]["competition"]["name"]="Other League"
     with pytest.raises(ValueError):d.settlement_evidence(state,bad)
+
+
+def closed_fixture():
+    results=[]
+    row,state=run_pattern(stored_first=True,result_sink=results,tip_extra={"league":"League"})
+    assert RECEIPT in row["raw"] and row["status"]=="loss"
+    row["raw"].pop(RECEIPT)
+    row["match_result"]=json.dumps(row["match_result"])
+    row["raw"]["telegram_edit_attempts"]=2
+    return row,state,results
+
+
+def test_closed_scorer_recovery_same_run_exact_original_and_only_ephemeral():
+    from netrattler_scorer_result_receipt import recover_closed_for_edit
+    row,state,results=closed_fixture()
+    before=deepcopy(row)
+    with pytest.raises(ValueError):
+        d.settlement_evidence(state,row)
+    copy=recover_closed_for_edit(row,results,state)
+    assert copy is not None and row==before
+    assert {k:v for k,v in copy.items() if k!="raw"}=={k:v for k,v in row.items() if k!="raw"}
+    assert {k:v for k,v in copy["raw"].items() if k!=RECEIPT}==row["raw"]
+    assert TRANSIENT not in json.dumps(copy)
+    assert d.settlement_evidence(state,copy)["legs"][0]["fixture_id"]==state["original"]["fixture_id"]
+    assert d.settlement_evidence(state,copy)["legs"][0]["status"]=="lost"
+
+
+@pytest.mark.parametrize("mutation",[
+    lambda row,state,rs:rs.clear(),
+    lambda row,state,rs:rs.append(deepcopy(rs[-1])),
+    lambda row,state,rs:rs[-1].update(match_date="2099-01-01"),
+    lambda row,state,rs:rs[-1].update(event_id="999"),
+    lambda row,state,rs:rs[-1].update(home_score=2),
+    lambda row,state,rs:rs[-1].update(home_score_ht=1),
+    lambda row,state,rs:rs[-1][TRANSIENT][0].update(goals=1),
+    lambda row,state,rs:rs[-1][TRANSIENT][0].update(player_id="999"),
+    lambda row,state,rs:rs[-1][TRANSIENT][0].update(minutes=0),
+    lambda row,state,rs:rs[-1][TRANSIENT][0].update(_competition={"name":"Other"}),
+    lambda row,state,rs:row["raw"].update({RECEIPT:None}),
+    lambda row,state,rs:row["raw"].update({RECEIPT:{"invalid":True}}),
+    lambda row,state,rs:row["raw"].update(result_fixture_id="999"),
+    lambda row,state,rs:row["raw"].update(result_source="wrong"),
+    lambda row,state,rs:row["raw"].update(strict_match=False),
+    lambda row,state,rs:row["raw"].update(telegram_edit_ok=True),
+    lambda row,state,rs:row.update(result_home=2),
+    lambda row,state,rs:row.update(result_away=None),
+    lambda row,state,rs:row.update(ht_home=1),
+    lambda row,state,rs:row.update(ht_away=None),
+    lambda row,state,rs:row.update(leg_count=2),
+    lambda row,state,rs:row.update(status="win"),
+    lambda row,state,rs:row["tip_payload"].update(player_id="999"),
+    lambda row,state,rs:row["tip_payload"].update(quote_id="wrong"),
+    lambda row,state,rs:row["tip_payload"].update(telegram_msg_id=999),
+    lambda row,state,rs:state["original"].update(fixture_id="999"),
+    lambda row,state,rs:state["original"].update(quote_id=""),
+    lambda row,state,rs:state["original"].update(kickoff="2026-01-01T12:30:00+00:00"),
+    lambda row,state,rs:state.update(family="props"),
+])
+def test_closed_scorer_recovery_rejects_original_and_result_conflicts(mutation):
+    from netrattler_scorer_result_receipt import recover_closed_for_edit
+    row,state,results=closed_fixture()
+    mutation(row,state,results)
+    before=deepcopy(row)
+    assert recover_closed_for_edit(row,results,state) is None
+    assert row==before
+
+
+def test_closed_scorer_recovery_uses_existing_ledger_only_and_never_writes_proof():
+    row,state,results=closed_fixture()
+    old=deepcopy(row)
+    ledger_row={"entries":[[None,{"state":state}]],"card_id":"candidate-test","result":{}}
+    ledger=Mock(url="fake",headers={})
+    log=Mock()
+    with patch.object(d,"candidate_state",return_value=ledger_row) as lookup, \
+         patch.object(d,"restore_record",return_value=state["original"]), \
+         patch("netrattler_candidate_production.edit",return_value=True) as edit, \
+         patch.object(d,"Ledger",return_value=ledger), \
+         patch.object(d.requests,"patch",return_value=Mock(ok=True)) as save:
+        assert d.try_edit_settlement(None,"token","-1001",200,row,log=log,scorer_results=results)
+        assert lookup.call_count==edit.call_count==save.call_count==1
+        assert edit.call_args.args[-1]["legs"][0]["fixture_id"]==state["original"]["fixture_id"]
+        assert log.call_args_list[0].args[0].startswith("CANDIDATE_SCORER_RECOVERY_PROOF_VERIFIED")
+        assert row==old and RECEIPT not in row["raw"]
+        lookup.reset_mock();edit.reset_mock();save.reset_mock()
+        assert not d.try_edit_settlement(None,"token","-1001",200,row,log=log,scorer_results=[])
+        assert lookup.call_count==1 and not edit.called and not save.called and row==old
+
+
+def test_closed_scorer_retry_routes_only_existing_eligible_budget(monkeypatch):
+    row,_,results=closed_fixture()
+    row["tip_payload"]["message_text"]="Original"
+    row["raw"]["telegram_edit_attempts"]=0
+    def item(name,**raw):
+        result=deepcopy(row)
+        result["settlement_id"]=name
+        result["raw"].update(raw)
+        return result
+    rows=[item("excluded"),item("done",telegram_edit_ok=True),
+          item("max-attempts",telegram_edit_attempts=4),
+          item("permanent-error",telegram_edit_error="message to edit not found"),
+          item("scorer"),item("other"),item("over-budget")]
+    rows[-2]["market_group"]="btts"
+    monkeypatch.setenv("SETTLEMENT_TG_REPLAY_MAX","2")
+    monkeypatch.setenv("SETTLEMENT_TG_REPLAY_DAYS","3")
+    monkeypatch.setenv("SETTLEMENT_TG_BACKLOG_REPLAY_DAYS","0")
+    with patch.object(s,"edit_original_tip",return_value=True) as edit, \
+         patch.object(s,"_save_tip_edit_receipt") as save:
+        assert s.retry_unedited_originals(rows,[rows[0]],scorer_results=results)==(2,2)
+        assert [call.args[0]["settlement_id"] for call in edit.call_args_list]==["scorer","other"]
+        assert edit.call_args_list[0].kwargs=={"scorer_results":results}
+        assert edit.call_args_list[1].kwargs=={} and save.call_count==2
