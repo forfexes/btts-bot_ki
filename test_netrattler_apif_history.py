@@ -865,7 +865,7 @@ def test_history_quota_stale_snapshot_and_local_cap_do_not_probe_again():
     session=Mock();session.get.side_effect=[_quota_status(),response]
     with patch.object(h.requests,"Session",return_value=session):
         imp.api("/fixtures/players",{"fixture":1})
-        now[0]+=61
+        now[0]+=301
         with pytest.raises(h.HistoryQuotaPaused,match="quota_snapshot_stale"):
             imp.api("/fixtures/players",{"fixture":2})
     assert imp.calls == session.get.call_count == 2
@@ -1129,3 +1129,117 @@ def test_window_pilot_combined_discovery_detail_budget(tmp_path):
     assert len(cycle(100)[0])==40
     assert len(cycle(3)[0])==1
     assert cycle(2)==((),0)
+
+
+def _refresh_reply(left, minute_left=400):
+    return _quota_status(headers=_quota_headers(left=left,minute_left=minute_left),
+                         current=75000-left)
+
+
+def _refresh_data(left, minute_left=400):
+    response=_empty_envelope("/fixtures/players")
+    response.headers=_quota_headers(left=left,minute_left=minute_left)
+    return response
+
+
+def test_history_stale_refresh_replays_observed_quota_and_126_attempts():
+    import netrattler_apif_history as h
+    imp,now=_quota_importer(cap=200)
+    # Natural run #378 had one status +125 data attempts and an extra
+    # concurrent consumption: 70975 -> 70849, minute 449 -> 324.
+    replies=[_refresh_reply(70975,449)]
+    replies.extend(_refresh_data(70975-i-(i==125),449-i) for i in range(1,126))
+    replies.extend([_refresh_reply(70849,449),_refresh_data(70848,448)])
+    session=Mock();session.get.side_effect=replies
+    with patch.object(h.requests,"Session",return_value=session):
+        for i in range(125):
+            imp.api("/fixtures/players",{"fixture":i+1})
+        assert imp.calls==126 and imp.quota_guard.snapshot[1:4]==(70849,450,324)
+        now[0]+=61
+        imp.api("/fixtures/players",{"fixture":126})
+    assert imp.calls==session.get.call_count==128
+    assert imp.quota_guard.refresh_attempts==1
+    assert imp.quota_guard.snapshot[1]==70848
+    assert [call.args[0] for call in session.get.call_args_list[-2:]]==[h.BASE+"/status",h.BASE+"/fixtures/players"]
+    assert all(call.kwargs["headers"]=={"x-apisports-key":"fake-key"} for call in session.get.call_args_list)
+
+
+@pytest.mark.parametrize("reply, reason",[
+    (_quota_status(headers=_quota_headers(left=69999),current=5002), "inconsistent_refresh_quota"),
+    (_quota_status(headers=_quota_headers(left=70000),current=5001), "inconsistent_refresh_quota"),
+    (_refresh_reply(70000), "quota_changed_reset_or_stale"),
+    (_quota_status(active=False), "subscription_inactive_or_unknown"),
+    (_quota_status(headers={}), "missing_or_invalid_quota_headers"),
+    (_refresh_reply(69999,20), "minute_reserve"),
+    (Mock(status_code=429,ok=False), "provider_http_429"),
+])
+def test_history_stale_refresh_denial_or_inconsistent_quota_sticks(reply,reason):
+    import netrattler_apif_history as h
+    imp,now=_quota_importer()
+    session=Mock();session.get.side_effect=[_quota_status(),_refresh_data(69999),reply]
+    with patch.object(h.requests,"Session",return_value=session):
+        imp.api("/fixtures/players",{"fixture":1})
+        now[0]+=61
+        for _ in range(2):
+            with pytest.raises(h.HistoryQuotaPaused,match=reason):
+                imp.api("/fixtures/players",{"fixture":2})
+    assert imp.calls==session.get.call_count==3
+    assert imp.quota_guard.refresh_attempts==1
+    assert session.get.call_args.args[0]==h.BASE+"/status"
+
+
+@pytest.mark.parametrize("left,minute_left,age,cap,pilot_cap,reason",[
+    (69999,400,301,20,None,"quota_snapshot_stale"),
+    (11000,400,61,20,None,"daily_reserve"),
+    (69999,30,61,20,None,"minute_reserve"),
+    (69999,400,61,3,None,"local_request_cap"),
+    (69999,400,61,20,3,"local_request_cap"),
+])
+def test_history_stale_refresh_prior_reserve_and_caps(left,minute_left,age,cap,pilot_cap,reason):
+    import netrattler_apif_history as h
+    imp,now=_quota_importer(cap=cap)
+    # Preflight had adequate reserve; actual data may reveal a sudden drop
+    # from another concurrent worker. No blind probe after such a drop.
+    session=Mock();session.get.side_effect=[_quota_status(),_refresh_data(left,minute_left)]
+    with patch.object(h.requests,"Session",return_value=session):
+        imp.api("/fixtures/players",{"fixture":1})
+        if pilot_cap is not None:
+            imp._window_pilot_call_ceiling=pilot_cap
+        now[0]+=age
+        with pytest.raises(h.HistoryQuotaPaused,match=reason):
+            imp.api("/fixtures/players",{"fixture":2})
+    assert imp.calls==session.get.call_count==2
+    assert imp.quota_guard.refresh_attempts==0
+
+
+def test_history_stale_refresh_cap_and_no_repeated_status_observation():
+    import netrattler_apif_history as h
+    imp,now=_quota_importer()
+    imp.quota_guard.observe(_quota_status(),0,status=True)
+    now[0]=61
+    with patch.object(h.requests,"Session") as factory:
+        with pytest.raises(h.HistoryQuotaPaused,match="quota_refresh_without_intervening_data"):
+            imp.api("/fixtures/players",{"fixture":1})
+        factory.assert_not_called()
+    imp,now=_quota_importer()
+    imp.quota_guard.observe(_quota_status(),0,status=True)
+    imp.quota_guard.observe(_refresh_data(69999),0.2)
+    imp.quota_guard.refresh_attempts=imp.quota_guard.MAX_STATUS_REFRESHES
+    now[0]=62
+    with patch.object(h.requests,"Session") as factory:
+        with pytest.raises(h.HistoryQuotaPaused,match="quota_refresh_cap"):
+            imp.api("/fixtures/players",{"fixture":1})
+        factory.assert_not_called()
+
+
+def test_history_stale_refresh_never_waives_strict_data_monotonicity():
+    import netrattler_apif_history as h
+    imp,now=_quota_importer()
+    session=Mock();session.get.side_effect=[_quota_status(),_refresh_data(69999),
+        _refresh_reply(69999),_refresh_data(69999)]
+    with patch.object(h.requests,"Session",return_value=session):
+        imp.api("/fixtures/players",{"fixture":1})
+        now[0]+=61
+        with pytest.raises(h.HistoryQuotaPaused,match="quota_changed_reset_or_stale"):
+            imp.api("/fixtures/players",{"fixture":2})
+    assert imp.calls==session.get.call_count==4
