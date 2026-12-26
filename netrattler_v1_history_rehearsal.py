@@ -108,6 +108,26 @@ def envelope(e, expected_route, expected_parameter, fixture_id):
     return rows
 
 
+def utc_datetime(raw, reason):
+    require(type(raw) is str, reason)
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        raise Rejected(reason)
+    require(dt.tzinfo is not None and dt.utcoffset() == timezone.utc.utcoffset(dt), reason)
+    return dt
+
+
+def receipt_metadata(e, kickoff):
+    meta = e.get("receipt")
+    require(isinstance(meta, dict) and meta.get("source") == "apifootball",
+            "receipt_source")
+    require(type(meta.get("http_status")) is int and meta["http_status"] == 200,
+            "receipt_http_status")
+    observed = utc_datetime(meta.get("observed_at_utc"), "receipt_observation_time")
+    require(observed > kickoff, "receipt_before_kickoff")
+
+
 def check_fixture(f, e):
     rows = envelope(e, "fixtures", "id", f["fixture_id"])
     require(len(rows) == 1, "fixture_response_not_unique")
@@ -123,18 +143,15 @@ def check_fixture(f, e):
             "fixture_identity_mismatch")
     require(get(row, "fixture", "status", "short") == f["status"], "final_status_mismatch")
     require(get(row, "fixture", "timezone") == "UTC", "fixture_timezone")
-    raw = get(row, "fixture", "date")
-    require(isinstance(raw, str), "date_missing")
-    try:
-        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    except ValueError:
-        raise Rejected("date_parse")
-    require(dt.tzinfo is not None and dt.utcoffset() == timezone.utc.utcoffset(dt)
-            and dt.date().isoformat() == f["date"], "fixture_date_mismatch")
+    dt = utc_datetime(get(row, "fixture", "date"), "fixture_date_parse")
+    require(dt.date().isoformat() == f["date"], "fixture_date_mismatch")
+    receipt_metadata(e, dt)
+    return dt
 
 
-def player_rows(f, e):
+def player_rows(f, e, kickoff):
     blocks = envelope(e, "fixtures/players", "fixture", f["fixture_id"])
+    receipt_metadata(e, kickoff)
     require(len(blocks) == 2, "team_blocks_not_two")
     seen = set()
     observed = {}
@@ -200,8 +217,8 @@ def reconcile(data):
         try:
             r = receipts.get(str(fid))
             require(isinstance(r, dict), "receipt_missing")
-            check_fixture(fm[fid], r.get("fixture"))
-            proven[fid] = player_rows(fm[fid], r.get("players"))
+            kickoff = check_fixture(fm[fid], r.get("fixture"))
+            proven[fid] = player_rows(fm[fid], r.get("players"), kickoff)
         except Rejected as e:
             rejected[str(e)] += 1
     changes = []
@@ -226,12 +243,14 @@ def reconcile(data):
                     "existing_stat_conflict")
             evidence = [k for k in row["measured"] if raw[k] == row["existing"][k]]
             require(len(evidence) >= 2, "insufficient_matching_stats")
-            require(raw["shots"] is None or raw["sot"] is None
-                    or raw["sot"] <= raw["shots"], "raw_shot_conflict")
+            effective = {k: row["existing"][k] if row["existing"][k] is not None
+                         else raw[k] for k in ("shots", "sot")}
+            require(effective["shots"] is None or effective["sot"] is None
+                    or effective["sot"] <= effective["shots"], "effective_shot_conflict")
             for field in sorted(PATCH_FIELDS):
                 if row["existing"][field] is None and raw[field] is not None:
                     changes.append({
-                        "target_key": row["target_key"], "fixture_id": fid,
+                        "target_key": row["target_key"], **{k: row[k] for k in ID_FIELDS},
                         "player_id": pid, "team_id": team, "date": row["date"],
                         "field": field, "expected_old": None, "new_value": raw[field],
                         "matching_measured_stats": len(evidence),
@@ -253,12 +272,21 @@ def reconcile(data):
     }
 
 
+def unique_json_object(pairs):
+    obj = {}
+    for key, value in pairs:
+        require(key not in obj, "duplicate_json_key")
+        obj[key] = value
+    return obj
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path)
     args = parser.parse_args()
     try:
-        plan = reconcile(json.loads(args.manifest.read_text(encoding="utf-8")))
+        plan = reconcile(json.loads(args.manifest.read_text(encoding="utf-8"),
+                                    object_pairs_hook=unique_json_object))
     except (Rejected, OSError, ValueError) as exc:
         parser.exit(1, f"rejected: {exc}\n")
     # stdout only, never modify the input or write a database/file.
