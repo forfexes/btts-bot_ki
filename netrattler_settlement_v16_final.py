@@ -3845,8 +3845,13 @@ def _load_source_tips_by_id(ids: Sequence[str]) -> List[Dict[str, Any]]:
     for start in range(0, len(ids), 80):
         chunk = ids[start:start + 80]
         rows.extend(sb_get_paged("tips", {"select": "*", "tip_id": "in.(" + ",".join(chunk) + ")",
-                                         "status": "in.(win,loss)"}, max_rows=200, quiet=True))
+                                         "status": "in.(win,loss,won,lost)"}, max_rows=200, quiet=True))
     return rows
+
+
+def _final_sync_extra_days(source_rows: Sequence[Dict[str, Any]], loaded_days: set) -> List[str]:
+    """Legacy aliases only reuse already loaded evidence; never extend provider coverage."""
+    return sorted({row_date(r) for r in source_rows if r.get("status") in {"win", "loss"}} - loaded_days)
 
 
 def main() -> None:
@@ -3982,7 +3987,7 @@ def main() -> None:
             source_rows = _load_source_tips_by_id(stale_ids) if stale_ids else []
             if source_rows:
                 loaded_days = set(dates)
-                extra_days = sorted({row_date(r) for r in source_rows} - loaded_days)
+                extra_days = _final_sync_extra_days(source_rows, loaded_days)
                 sync_results = list(results) + (load_results(extra_days) if extra_days else [])
                 synced_rows, sync_stats = sync_final_source_tips(source_rows, sync_results, player_stats)
                 synced_rows = rows_for_pending_ids(synced_rows, pending_ids)
