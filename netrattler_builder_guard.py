@@ -374,6 +374,8 @@ def _install_pinnacle_guard(bot) -> None:
                         is_combo = _kind in ("combo", "combo_total")
                         sub_id = sub.get("id")
                         if not sub_id:
+                            if is_combo:
+                                correlated_observations.append(None)
                             continue
                         rs = bot.requests.get(
                             f"{bot.PINNACLE_BASE}/matchups/{sub_id}/markets/straight",
@@ -381,6 +383,8 @@ def _install_pinnacle_guard(bot) -> None:
                             timeout=8,
                         )
                         if not rs.ok:
+                            if is_combo:
+                                correlated_observations.append(None)
                             continue
                         received_at = datetime.now(timezone.utc).isoformat()
                         for m in rs.json() or []:
