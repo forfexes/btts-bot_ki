@@ -550,6 +550,99 @@ def bounded_player_extension(team_windows, upcoming_by_team, markers, primary_id
     return out,eligible_teams
 
 
+class HistoryQuotaPaused(RuntimeError):
+    """Stop secondary history work; never rotate keys or guess provider resets."""
+
+
+class HistoryQuotaGuard:
+    RESERVE = 10000
+    MAX_BACKGROUND = 65000
+    MAX_PER_MIN = 300
+    MAX_SNAPSHOT_AGE = 60.0
+    TIMEOUT = 25.0
+
+    def __init__(self, clock=time.monotonic, sleep=time.sleep):
+        self.clock, self.sleep = clock, sleep
+        self.snapshot = None
+        self.stopped = None
+
+    def stop(self, reason):
+        self.stopped = reason
+        raise HistoryQuotaPaused(reason)
+
+    @staticmethod
+    def _integer(value):
+        if type(value) is int and value >= 0:
+            return value
+        if isinstance(value, str) and re.fullmatch(r"[0-9]+", value):
+            return int(value)
+        return None
+
+    def observe(self, response, started, *, status=False):
+        if not 200 <= response.status_code < 300:
+            self.stop(f"provider_http_{response.status_code}")
+        raw = {str(k).lower(): v for k, v in response.headers.items()}
+        daily, left, minute, minute_left = (
+            self._integer(raw.get(name)) for name in (
+                "x-ratelimit-requests-limit", "x-ratelimit-requests-remaining",
+                "x-ratelimit-limit", "x-ratelimit-remaining"))
+        if (None in (daily, left, minute, minute_left) or not daily or not minute
+                or left > daily or minute_left > minute):
+            self.stop("missing_or_invalid_quota_headers")
+        if status:
+            try:
+                envelope = response.json()
+                account = envelope["response"]
+                usage = account["requests"]
+                current = self._integer(usage["current"])
+                limit = self._integer(usage["limit_day"])
+                active = account["subscription"]["active"]
+                if envelope.get("get") != "status" or envelope.get("errors") not in ([], {}):
+                    self.stop("invalid_status_envelope")
+                if active is not True:
+                    self.stop("subscription_inactive_or_unknown")
+                if limit != daily or current is None or current > daily:
+                    self.stop("inconsistent_status_quota")
+                # Concurrent usage can change between body and headers. Prefer lower remaining.
+                left = min(left, daily-current)
+            except (ValueError, KeyError, TypeError, AttributeError):
+                self.stop("invalid_status_envelope")
+        if self.snapshot is not None:
+            old_daily, old_left, old_minute, _, _ = self.snapshot
+            if daily != old_daily or minute != old_minute or left >= old_left:
+                # A higher daily remaining may be a reset, but never assume it.
+                # A fresh natural run performs its own status probe.
+                self.stop("quota_changed_reset_or_stale")
+        self.snapshot = (daily, left, minute, minute_left, started)
+        if status:
+            print(f"APIF quota observed: daily_limit={daily} daily_remaining={left} "
+                  f"minute_limit={minute} minute_remaining={minute_left}")
+
+    def before_data(self):
+        if self.stopped:
+            self.stop(self.stopped)
+        if self.snapshot is None:
+            self.stop("quota_status_missing")
+        daily, left, minute, minute_left, started = self.snapshot
+        delay = max(60.0/min(self.MAX_PER_MIN, minute) - (self.clock()-started), 0.0)
+        if delay:
+            self.sleep(delay)
+        age = self.clock()-started
+        if not 0 <= age <= self.MAX_SNAPSHOT_AGE:
+            self.stop("quota_snapshot_stale")
+        # Conservatively budget whole provider minute windows, including a
+        # boundary and the next request timeout, for other concurrent workers.
+        concurrent_daily = minute * (math.ceil((age+self.TIMEOUT)/60.0)+1)
+        reserve = max(self.RESERVE, daily-self.MAX_BACKGROUND)
+        if left <= reserve + concurrent_daily + 1:
+            self.stop("daily_reserve")
+        # Provider proxy smooths traffic per second. Leave at least 30 calls,
+        # two seconds of possible burst, and elapsed consumption for other jobs.
+        minute_headroom = max(30, math.ceil(minute/60.0*(age+2.0)))
+        if minute_left <= minute_headroom + 1:
+            self.stop("minute_reserve")
+
+
 class Importer:
     def __init__(self):
         self.sb = os.environ['SUPABASE_URL'].rstrip('/')
@@ -560,6 +653,7 @@ class Importer:
         if not self.api_key:
             raise RuntimeError('API-Football configuration missing')
         self.calls = 0
+        self.quota_guard = HistoryQuotaGuard()
         self.max_calls = min(6000, int(os.getenv('APIF_HISTORY_MAX_CALLS', '2500')))
         self.ceiling = min(6000, float(os.getenv('APIF_HISTORY_MAX_MB', '6000')))
         self.initial_mb = self.capacity()
@@ -589,42 +683,49 @@ class Importer:
         if session is not None:
             session.close()
 
+    def _quota_request(self, path, params):
+        guard = self.quota_guard
+        if guard.stopped:
+            guard.stop(guard.stopped)
+        if self.calls >= self.max_calls:
+            guard.stop("local_request_cap")
+        if path != "/status":
+            guard.before_data()
+        self.calls += 1
+        started = guard.clock()
+        try:
+            session = self._api_http_session()
+            session.cookies.clear()
+            try:
+                response = session.get(BASE + path, headers={"x-apisports-key": self.api_key},
+                                       params=params, timeout=guard.TIMEOUT, allow_redirects=False)
+            finally:
+                session.cookies.clear()
+        except requests.RequestException:
+            guard.stop("provider_transport_error")
+        guard.observe(response, started, status=path == "/status")
+        return response
+
     def api(self, path, params):
         self._last_api_outcome = None
         if path not in ("/fixtures", "/fixtures/players", "/fixtures/statistics"):
             raise ValueError("Unsupported history API endpoint")
         if self.calls >= self.max_calls:
             raise RuntimeError('History API budget reached')
-        r = None
-        for attempt in range(2):
-            if self.calls >= self.max_calls:
-                self._last_api_outcome = "transport_budget_exhausted"
-                return []  # a retry may not exceed the same actual request cap
-            self.calls += 1
-            try:
-                session = self._api_http_session()
-                # No provider cookies are needed; retain the old stateless request
-                # semantics while reusing only the underlying connection.
-                session.cookies.clear()
-                try:
-                    r = session.get(BASE + path, headers={'x-apisports-key': self.api_key},
-                                    params=params, timeout=25, allow_redirects=False)
-                finally:
-                    session.cookies.clear()
-                break
-            except (requests.exceptions.Timeout, requests.exceptions.ConnectionError):
-                if attempt == 1:
-                    print('API timeout, skipping call:', path)
-                    self._last_api_outcome = "transport_unavailable"
-                    return []
+        guard = self.quota_guard
+        if guard.snapshot is None:
+            self._quota_request("/status", {})
+        r = self._quota_request(path, params)
         # Never follow redirects that could pass the API key to another origin.
-        if 300 <= r.status_code < 400:
-            raise RuntimeError(f"API-Football HTTP {r.status_code}")
-        result = checked_response(r)
+        try:
+            result = checked_response(r)
+        except PlanLimitError:
+            raise
+        except RuntimeError as exc:
+            guard.stop("invalid_json" if "invalid JSON" in str(exc) else "provider_response_error")
         reason = empty_fixture_envelope_reason(r, path, params, result)
         self._last_api_outcome = "explicit_empty" if reason is None else "provider_response"
         if path in ("/fixtures/players", "/fixtures/statistics") and result == []:
-            # Transport failures and nonempty/partial payloads never enter this counter.
             if not hasattr(self, "_empty_detail_envelopes"):
                 self._empty_detail_envelopes = {}
             counts = self._empty_detail_envelopes.setdefault(path[1:], {})
@@ -651,6 +752,11 @@ class Importer:
         try:
             return self._run()
         finally:
+            guard = getattr(self, "quota_guard", None)
+            if isinstance(guard, HistoryQuotaGuard) and guard.snapshot is not None:
+                daily, left, minute, minute_left, _ = guard.snapshot
+                print(f"APIF last observed quota: daily_limit={daily} daily_remaining={left} "
+                      f"minute_limit={minute} minute_remaining={minute_left} local_attempts={self.calls}")
             self._close_api_session()
 
     def _run(self):
@@ -863,6 +969,8 @@ class CapacityPaused(RuntimeError):
 if __name__ == '__main__':
     try:
         Importer().run()
+    except HistoryQuotaPaused as e:
+        print("PAUSED: APIF history quota guard:", e)
     except RuntimeError as e:
         # Geplante Pause (DB-Reserve oder Provider-Plan/Quota) ist kein Workflow-Fehler.
         if 'capacity reserve' in str(e) or 'provider error' in str(e):
