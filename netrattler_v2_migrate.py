@@ -94,12 +94,21 @@ if os.environ.get("TARGET", "v2") == "v3" and os.environ.get("V3_DATABASE_URL", 
 def _parse_dsn(dsn):
     """Manual parse (passwords may contain [ ] @ etc.). Returns (user, password, host, port, db) or None."""
     import re
+    from urllib.parse import unquote
     m = re.match(r"^postgres(?:ql)?://([^:]+):(.*)@([^@/]+?)(?::(\d+))?/([^?]*)", dsn.strip())
     if not m:
         return None
     user, pw, host, port, db = m.groups()
     if pw.startswith("[") and pw.endswith("]"):  # placeholder brackets copied by mistake
         pw = pw[1:-1]
+    # psycopg2 receives keyword arguments, not a URI: decode each userinfo field once.
+    # Legacy raw special characters and literal plus signs remain unchanged.
+    try:
+        user, pw = (unquote(value, errors="strict") for value in (user, pw))
+    except UnicodeError:
+        return None
+    if "\x00" in user or "\x00" in pw:
+        return None
     return user, pw, host, port or "5432", db or "postgres"
 
 

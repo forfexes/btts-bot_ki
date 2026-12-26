@@ -106,5 +106,46 @@ class CopyOnlyMigrationTests(unittest.TestCase):
         R.dst.assert_not_called()
 
 
+class UriUserinfoTests(unittest.TestCase):
+    """PostgreSQL URI userinfo gets decoded exactly once before kwargs connect."""
+
+    def test_encoded_userinfo_reaches_connection_as_decoded_kwargs(self):
+        uri = "postgresql://postgres%2Esynthetic:example%40%2521+%5B%5D@localhost:5432/postgres"
+        pg = types.ModuleType("psycopg2")
+        pg.connect = Mock(return_value=object())
+        with patch.dict(sys.modules, {"psycopg2": pg}):
+            self.assertIs(R.dst(uri), pg.connect.return_value)
+        pg.connect.assert_called_once_with(
+            connect_timeout=20, sslmode="require", user="postgres.synthetic",
+            password="example@%21+[]", host="localhost", port=5432, dbname="postgres")
+
+    def test_legacy_raw_characters_and_encoded_brackets(self):
+        for encoded, expected in (("one+two", "one+two"),
+                                  ("[raw@value]", "raw@value"),
+                                  ("%5Babc%5D", "[abc]"),
+                                  ("%2540", "%40"),
+                                  ("100%", "100%")):
+            with self.subTest(example=encoded):
+                self.assertEqual(
+                    R._parse_dsn("postgresql://postgres:" + encoded + "@localhost/postgres")[1],
+                    expected)
+
+    def test_invalid_decoded_unicode_and_nul_fail_closed(self):
+        for encoded in ("%FF", "%00"):
+            with self.subTest(example=encoded):
+                self.assertIsNone(R._parse_dsn("postgresql://postgres:" + encoded + "@localhost/postgres"))
+        self.assertIsNone(R._parse_dsn("not-a-postgresql-uri"))
+
+    def test_decoded_user_still_checked_by_existing_route_gate(self):
+        import hashlib
+        import netrattler_free_quota as Q
+        ref = "a" * 20
+        other = "b" * 20
+        with patch.dict(Q.ROUTE_HASHES, {"v2": hashlib.sha256(ref.encode()).hexdigest()}):
+            Q.verify_target("v2", f"postgresql://postgres%2E{ref}:dummy@aws-0-eu-west-2.pooler.supabase.com/postgres", R._parse_dsn)
+            with self.assertRaises(Q.CapacityBlocked):
+                Q.verify_target("v2", f"postgresql://postgres%2E{other}:dummy@db.{ref}.supabase.co/postgres", R._parse_dsn)
+
+
 if __name__ == "__main__":
     unittest.main()
