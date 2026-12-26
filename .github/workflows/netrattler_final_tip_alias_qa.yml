@@ -1,0 +1,31 @@
+name: NETRATTLER final tip legacy aliases offline QA
+on:
+  pull_request:
+    paths:
+      - netrattler_settlement_v16_final.py
+      - test_settlement_final_tip_sync.py
+      - .github/workflows/netrattler_final_tip_alias_qa.yml
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SUPABASE_URL: ""
+      SUPABASE_SERVICE_ROLE_KEY: ""
+      SUPABASE_KEY: ""
+      TELEGRAM_TOKEN: ""
+      TELEGRAM_BOT_TOKEN: ""
+      API_FOOTBALL_KEYS: ""
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install --prefer-binary requests python-dateutil numpy scikit-learn pillow pytest
+      - run: python -m py_compile netrattler_settlement_v16_final.py test_settlement_final_tip_sync.py
+      - run: python -m pytest -q test_settlement_final_tip_sync.py test_settlement_changed_only.py test_netrattler_no_cross_market_settlement.py
