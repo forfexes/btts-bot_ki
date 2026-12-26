@@ -28,12 +28,14 @@ def _row(**overrides):
 
 
 def test_binary_semantics():
-    clean = guard._sanitize_row(_row(category="assist", market="To give an assist Over 1", line=1.0))
+    assert guard._sanitize_row(_row(category="assist", market="To give an assist Over 1", line=1.0)) is None
+    clean = guard._sanitize_row(_row(category="assist", market="To give an assist Over 0.5", line=1.0))
     assert clean is not None
     assert clean["line"] == 0.5
     assert clean["market"] == "To Give an Assist"
 
-    clean = guard._sanitize_row(_row(category="yellow_cards", market="To Get a Card Over 1", line=1.0))
+    assert guard._sanitize_row(_row(category="yellow_cards", market="To Get a Card Over 1", line=1.0)) is None
+    clean = guard._sanitize_row(_row(category="yellow_cards", market="To Get a Card 1+", line=1.0))
     assert clean is not None
     assert clean["line"] == 0.5
     assert clean["market"] == "To Get a Card"
@@ -235,16 +237,17 @@ def test_binary_first_occurrence_keeps_sgo_native_price_and_receipt():
 def test_binary_wrong_thresholds_and_negative_outcomes_reject():
     for line in (2.0,1.5,0,-1,True,False,float("inf"),float("nan"),"nan","unknown",[],{}):
         assert guard._sanitize_row(_row(category="assist",market="To Give an Assist",line=line)) is None
-    for text in ("2+ assists","Over 1.5 assists","Over 1,5 assists","2 or more assists",
-                 "at least 2 assists","2 assists","two assists","Exactly 1 assist",
+    for text in ("2+ assists","Over 1","Over 1.0 assists","Over 1,0 assists","Over 1.5 assists","Over 1,5 assists","2 or more assists",
+                 "at least 2 assists","2 assists","1 assist","two assists","Exactly 1 assist",
+                 "Player Assists 2","Unknown market number 2 with Over 0.5","Assists number 7",
                  "No assist","Not to give an assist","Under0.5 assists","Under 0.5 assists"):
         for line in (None,"",0.5,1.0):
             assert guard._sanitize_row(_row(category="assist",market=text,line=line)) is None
     for field in ("side","selection","outcome"):
-        for label in ("No","Not to give an assist","Under 0.5","Under0.5","2+","Over 1.5"):
+        for label in ("No","Not to give an assist","Under 0.5","Under0.5","2+","Over 1","Over 1.5"):
             assert guard._sanitize_row(_row(category="assist",market="To Give an Assist",
                            line=0.5,**{field:label})) is None
-    for line in (None,"","   "):
+    for line in (None,"","   ",1.0):
         assert guard._sanitize_row(_row(category="assist",market="Unspecified player assists",line=line)) is None
 
 
@@ -256,7 +259,7 @@ def test_binary_first_threshold_and_player_names_survive():
                 assert clean is None  # existing specialty gate remains unchanged
             else:
                 assert clean is not None and clean["line"]==0.5
-    for market in ("Over 0.5 assists","Over 1","1+ assists","at least 1 assist"):
+    for market in ("Over 0.5 assists","1+ assists","at least 1 assist"):
         clean=guard._sanitize_row(_row(category="assist",market=market,line=0.5))
         assert clean is not None and clean["line"]==0.5
     clean=guard._sanitize_row(_row(player="No Under",selection="No Under",
