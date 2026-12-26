@@ -95,3 +95,33 @@ def test_actual_league_fetch_keeps_same_source_requests_and_return_shape():
     assert {n: m.call_args_list for n, m in mocks.items()} == baseline_calls
     assert len(evidence) == 1 and not next(iter(evidence.values()))["ambiguous"]
     assert next(iter(evidence.values()))["unbound_candidates"][0][0] == "api-football"
+
+def test_observational_sidecar_rejects_malformed_values_without_interrupting_merge():
+    class UnhashableName(str):
+        __hash__ = None
+
+    class MisleadingTimestamp(str):
+        def replace(self, *_args):
+            raise RuntimeError("must not call subclass override")
+
+    class FixtureWithBrokenObservation(dict):
+        def get(self, key, default=None):
+            if key == "match_id":
+                raise RuntimeError("must not break legacy output")
+            return super().get(key, default)
+
+    merge = _runtime("merge_fixtures")["merge_fixtures"]
+    rows = [
+        _fixture("api-football", kickoff="9999-12-31T23:59:59-01:00"),
+        _fixture("api-football", kickoff="0001-01-01T00:00:00+01:00", home="A"),
+        _fixture("api-football", home=UnhashableName("B")),
+        _fixture("api-football", kickoff=MisleadingTimestamp("2026-12-27T09:00:00Z"), home="C"),
+        _fixture("api-football", native=10**100, home="D"),
+        FixtureWithBrokenObservation(_fixture("espn", home="E")),
+        _fixture("api-football", home="F"),
+    ]
+    evidence = {}
+    legacy = merge(rows)
+    enhanced = merge(rows, unbound_evidence=evidence)
+    assert all(a is b for a, b in zip(legacy, enhanced)) and len(legacy) == len(enhanced) == 7
+    assert len(evidence) == 1 and next(iter(evidence.values()))["unbound_candidates"][0][-2] == "F"
