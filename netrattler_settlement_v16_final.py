@@ -1515,8 +1515,20 @@ def _openligadb_results(day: str) -> List[Dict[str, Any]]:
             if any("resultTypeKind" in item for item in results):
                 finals = [item for item in results if item.get("resultTypeKind") == "After90Minutes"]
             else:
-                finals = [item for item in results
-                          if type(item.get("resultTypeID")) is int and item["resultTypeID"] == 2]
+                # The legacy two-period contract is not sufficient to resolve
+                # knockout data with additional or untyped result periods.
+                if not all(type(item.get("resultTypeID")) is int and item["resultTypeID"] in (1, 2)
+                           for item in results):
+                    continue
+                finals = [item for item in results if item["resultTypeID"] == 2]
+                # A clearly non-regulation label is a veto in legacy data,
+                # never positive evidence for a final score.
+                if any(any(word in str(item.get("resultName") or "").casefold()
+                           for word in ("halbzeit", "half time", "half-time", "halftime",
+                                        "verlängerung", "verlaengerung", "extra time", "extra-time",
+                                        "extratime", "elfmeter", "penalt", "shootout"))
+                       for item in finals):
+                    continue
             if len(finals) != 1:
                 continue
             final = finals[0]
