@@ -129,7 +129,7 @@ class ApifMeasuredShotsTests(unittest.TestCase):
                 self.assertEqual(history["shots"], expected)
                 self.assertEqual(g.to_log_row(history)["shots"], expected)
 
-    def test_sync_refresh_omits_unobserved_shots_not_measured_zero(self):
+    def test_insert_only_omits_unobserved_shots_not_measured_zero(self):
         from unittest.mock import Mock, patch
         a = g.to_log_row(fpl(player_name="One Player", source="apif",
                               match_id="apif:5", shots=None, shots_on=None))
@@ -137,25 +137,83 @@ class ApifMeasuredShotsTests(unittest.TestCase):
                               match_id="apif:5", shots=0, shots_on=0))
         c = g.to_log_row(fpl(player_name="Three Player", source="apif",
                               match_id="apif:5", shots=3))
-        store = {a["event_id"]: {"shots": 0}, b["event_id"]: {"shots": 4}}
-        def merge(*args, **kwargs):
+        d = g.to_log_row(fpl(player_name="Four Player", source="apif",
+                              match_id="apif:5", shots=0, shots_on=0))
+        store = {a["event_id"]: {"shots": 0, "sot": 2}, b["event_id"]: {"shots": 4}}
+        def insert_only(*args, **kwargs):
             rows = kwargs["json"]
             self.assertTrue(all(set(r) == set(rows[0]) for r in rows))
-            self.assertIn("resolution=merge-duplicates", kwargs["headers"]["Prefer"])
+            self.assertEqual(kwargs["headers"]["Prefer"], "resolution=ignore-duplicates,return=minimal")
             for row in rows:
-                store.setdefault(row["event_id"], {}).update(row)
+                store.setdefault(row["event_id"], dict(row))
             return Mock(ok=True)
-        with patch.object(g.requests, "post", side_effect=merge) as post:
-            self.assertEqual(g.sync_update([a, b, c]), (3, 0))
+        with patch.object(g.requests, "post", side_effect=insert_only) as post:
+            self.assertEqual(g.sync_update([a, b, c, d]), (4, 0))
             self.assertEqual(post.call_count, 2)
-            self.assertEqual(sum(len(call.kwargs["json"]) for call in post.call_args_list), 3)
+            self.assertEqual(sum(len(call.kwargs["json"]) for call in post.call_args_list), 4)
             self.assertTrue(all("shots" not in r for call in post.call_args_list
                                 for r in call.kwargs["json"] if r["event_id"] == a["event_id"]))
         self.assertEqual(store[a["event_id"]]["shots"], 0)
-        self.assertEqual(store[b["event_id"]]["shots"], 0)
+        self.assertEqual(store[b["event_id"]]["shots"], 4)
         self.assertEqual(store[c["event_id"]]["shots"], 3)
+        self.assertEqual(store[d["event_id"]]["shots"], 0)
+        self.assertEqual(store[d["event_id"]]["sot"], 0)
         self.assertIsNone(a["shots"])  # no mutation of source row or other NULL semantics
-        self.assertIsNone(store[a["event_id"]]["sot"])
+        self.assertEqual(store[a["event_id"]]["sot"], 2)
+
+    def test_actual_main_existing_synthetic_keys_are_untouched_even_on_native_collision(self):
+        import copy
+        from contextlib import redirect_stdout
+        from datetime import datetime, timezone
+        from io import StringIO
+        from unittest.mock import Mock, patch
+        day = datetime.now(timezone.utc).date().isoformat()
+
+        def raw(name, pid, fixture, **extra):
+            return fpl(source="apif", match_date=day, player_name=name,
+                       player_id=pid, match_id=f"apif:{fixture}", **extra)
+
+        previous = [
+            raw("Missing Stats", 1, 1, shots=3, shots_on=2),
+            raw("Legit Correction", 2, 2, shots=3, shots_on=2),
+            raw("Native Collision", 3, 3, shots=3, shots_on=2),
+        ]
+        incoming = [
+            raw("Missing Stats", 1, 1, shots=None, shots_on=None),
+            raw("Legit Correction", 2, 2, shots=4, shots_on=3),
+            raw("Native Collision", 99, 103, team="Different Club", shots=2, shots_on=1),
+            raw("Fresh Player", 4, 4, shots=0, shots_on=0),
+        ]
+        old = {r["event_id"]: dict(r, passes=32, updated_at="original")
+               for r in g.build_canonical(previous)}
+        store = copy.deepcopy(old)
+
+        def insert_only(url, **kwargs):
+            self.assertIn("on_conflict=player_key,event_id", url)
+            self.assertEqual(kwargs["headers"]["Prefer"], "resolution=ignore-duplicates,return=minimal")
+            for row in kwargs["json"]:
+                store.setdefault(row["event_id"], copy.deepcopy(row))
+            return Mock(ok=True, status_code=201, content=b"")
+
+        output = StringIO()
+        with patch.multiple(g, SB="https://example.invalid", SK="mock",
+                            fetch_all=Mock(return_value=incoming)), \
+             patch.dict(g.os.environ, {"GAME_LOG_REPAIR_PASSES":"1", "GAME_LOG_REFRESH_DAYS":"7"}), \
+             patch.object(g.requests, "get") as get, patch.object(g.requests, "post", side_effect=insert_only) as post, \
+             patch.object(g.requests, "delete") as delete, \
+             patch.object(g, "repair_recent_passes") as repair, redirect_stdout(output):
+            self.assertEqual(g.main(), 0)
+            get.assert_not_called()  # recent inventory was and remains unqueried
+            delete.assert_not_called()
+            repair.assert_called_once()  # independently bounded exact NULL bridge remains available
+            self.assertEqual(sum(len(c.kwargs["json"]) for c in post.call_args_list), 4)
+        self.assertEqual({k: store[k] for k in old}, old)
+        self.assertEqual(store[day+":fresh player"]["shots"], 0)
+        self.assertEqual(store[day+":fresh player"]["sot"], 0)
+        self.assertEqual(len(store), 4)
+        self.assertIn("4/4 Insert-Versuche bestaetigt", output.getvalue())
+        self.assertIn("Anzahl neuer Zeilen unbekannt", output.getvalue())
+        self.assertNotIn("Zeilen geschrieben", output.getvalue())
 
     def test_failed_write_stops_without_retry(self):
         from unittest.mock import Mock, patch
