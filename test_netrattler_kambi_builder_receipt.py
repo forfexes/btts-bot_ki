@@ -583,6 +583,74 @@ class ExactOfficialAlias(unittest.TestCase):
                                     same_club=same,now=NOW,max_calls=max_calls)
         return rows,stats
 
+    def test_budget_breakdown_preserves_legacy_rejections_and_mock_calls(self):
+        for mode in ("success", "request_cap", "deadline", "elapsed_clamp",
+                     "remaining_pages_infeasible", "alternate_pages_infeasible",
+                     "missing_name_census_infeasible", "initial_request_cap"):
+            with self.subTest(mode=mode):
+                self.setUp()
+                clock=[0.0]
+                limit=13
+                base_get=self.get
+                profile_get=self.profiles
+                if mode=="request_cap":
+                    limit=3
+                elif mode in ("deadline","elapsed_clamp"):
+                    def base_get(path,params):
+                        result=self.get(path,params)
+                        if len(self.base_calls)==3:
+                            clock[0]=21.0 if mode=="deadline" else 100.0
+                        return result
+                elif mode=="remaining_pages_infeasible":
+                    limit=4
+                    def profile_get(path,params,timeout):
+                        result=self.profiles(path,params,timeout)
+                        result["paging"]["total"]=2
+                        return result
+                elif mode in ("alternate_pages_infeasible","missing_name_census_infeasible"):
+                    limit=6
+                    self.home += [{"id":pid,"name":f"B. Player{pid}"} for pid in (903,904,905)]
+                    def profile_get(path,params,timeout):
+                        result=self.profiles(path,params,timeout)
+                        if mode=="alternate_pages_infeasible" and "league" not in params:
+                            result["paging"]["total"]=3
+                        return result
+                elif mode=="initial_request_cap":
+                    limit=2
+                rows=[self.candidate(),self.candidate()]
+                with patch("netrattler_kambi_builder_receipt.time.monotonic",
+                           side_effect=lambda:clock[0]):
+                    rows,stats=self.run_alias(profile_get,max_calls=limit,rows=rows,get=base_get)
+                expected_requests={"success":5,"request_cap":3,"deadline":3,"elapsed_clamp":3,
+                                   "remaining_pages_infeasible":4,"alternate_pages_infeasible":5,
+                                   "missing_name_census_infeasible":5,"initial_request_cap":2}[mode]
+                self.assertEqual(stats["requests"],expected_requests)
+                self.assertEqual(stats["requests"],len(self.base_calls)+len(self.profile_calls))
+                if mode=="success":
+                    self.assertEqual(stats,{"resolved":2,"requests":5,"rejected":{},
+                                            "official_full_name_alias":{"exact_full_name_resolved":2}})
+                    self.assertTrue(all(r.get("quote_id") for r in rows))
+                    continue
+                reason={"elapsed_clamp":"deadline","alternate_pages_infeasible":"remaining_pages_infeasible",
+                        "initial_request_cap":"request_cap"}.get(mode,mode)
+                count=2 if mode=="initial_request_cap" else 1
+                self.assertEqual(stats.pop("official_budget_rejected"),{reason:count})
+                self.assertEqual(stats.pop("official_budget_elapsed_ms"),
+                                 21000 if mode=="deadline" else 60000 if mode=="elapsed_clamp" else 0)
+                legacy={"resolved":0,"requests":expected_requests}
+                if mode=="initial_request_cap":
+                    legacy.update(rejected={"official_squad_unavailable":2},
+                                  official_lookup_rejected={"squad_budget_or_deadline":2})
+                else:
+                    legacy.update(rejected={"official_player_not_found":2},
+                                  official_full_name_alias={"budget_or_deadline":2})
+                    if mode in ("alternate_pages_infeasible","missing_name_census_infeasible"):
+                        legacy["official_profile_enrichment"]={"current_squad_ids_absent_from_stats":3}
+                    if mode=="alternate_pages_infeasible":
+                        legacy["official_profile_enrichment"]["budget_or_deadline"]=1
+                self.assertEqual(stats,legacy)
+                self.assertTrue(all("quote_id" not in row for row in rows))
+
     def test_exact_full_name_by_native_current_squad_id_resolves_and_memoizes(self):
         rows,stats=self.run_alias(rows=[self.candidate(),self.candidate()])
         self.assertEqual(stats["resolved"],2)

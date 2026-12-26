@@ -145,7 +145,13 @@ def _records(payload):
 def attach_kambi_receipts(rows, *, get, same_club, get_envelope=None, now=None, max_calls=13, max_seconds=20):
     """Resolve only exact upcoming fixtures and unambiguous active-source names."""
     clock = _stamp(now or datetime.now(timezone.utc))
-    deadline = time.monotonic() + max_seconds
+    budget_started = time.monotonic()
+    deadline = budget_started + max_seconds
+    budget_rejected = Counter()
+
+    def count_budget_limit():
+        # Preserve the original short-circuit precedence and aggregate reason.
+        budget_rejected["request_cap" if calls >= max_calls else "deadline"] += 1
     calls = 0
     resolved = 0
     memo = {}
@@ -160,6 +166,7 @@ def attach_kambi_receipts(rows, *, get, same_club, get_envelope=None, now=None, 
         key = (path, param, value)
         if key not in memo:
             if calls >= max_calls or time.monotonic() >= deadline:
+                count_budget_limit()
                 lookup_failure[key] = "budget_or_deadline"
                 return None
             calls += 1
@@ -217,6 +224,7 @@ def attach_kambi_receipts(rows, *, get, same_club, get_envelope=None, now=None, 
         if pid not in profile_name_memo:
             remaining = deadline - time.monotonic()
             if calls >= max_calls or remaining <= 0:
+                count_budget_limit()
                 return None, "budget_or_deadline"
             calls += 1
             profile_name_memo[pid] = (None, "profile_provider_unavailable")
@@ -263,6 +271,7 @@ def attach_kambi_receipts(rows, *, get, same_club, get_envelope=None, now=None, 
         while total is None or page <= total:
             remaining = deadline - time.monotonic()
             if calls >= max_calls or remaining <= 0:
+                count_budget_limit()
                 return None, "budget_or_deadline"
             calls += 1
             params = {"team": tid, "season": season, "page": page}
@@ -284,6 +293,7 @@ def attach_kambi_receipts(rows, *, get, same_club, get_envelope=None, now=None, 
             if total is None:
                 total = paging["total"]
                 if total - page > max_calls - calls:
+                    budget_rejected["remaining_pages_infeasible"] += 1
                     return None, "budget_or_deadline"
             if paging["total"] != total or (page < total and len(payload) != 20):
                 return None, "incomplete_team_season_pages"
@@ -346,6 +356,7 @@ def attach_kambi_receipts(rows, *, get, same_club, get_envelope=None, now=None, 
         while total is None or page <= total:
             remaining = deadline - time.monotonic()
             if calls >= max_calls or remaining <= 0:
+                count_budget_limit()
                 return done(None, "budget_or_deadline")
             # Every callback is a single actual request in the live wrapper.
             calls += 1
@@ -367,6 +378,7 @@ def attach_kambi_receipts(rows, *, get, same_club, get_envelope=None, now=None, 
             if total is None:
                 total = paging["total"]
                 if total - page > max_calls - calls:
+                    budget_rejected["remaining_pages_infeasible"] += 1
                     return done(None, "budget_or_deadline")
             if paging["total"] != total or (page < total and len(payload) != 20):
                 return done(None, "incomplete_or_unstable_pages")
@@ -436,6 +448,7 @@ def attach_kambi_receipts(rows, *, get, same_club, get_envelope=None, now=None, 
             # Keep the original league proof immutable. This response only
             # contributes exact-name ambiguity vetoes by current squad ID.
             if calls >= max_calls or time.monotonic() >= deadline:
+                count_budget_limit()
                 return done(None, "budget_or_deadline")
             alternate, reason = alternate_names(tid, season, wanted, known_people, squad_by_id)
             if alternate is None:
@@ -456,6 +469,7 @@ def attach_kambi_receipts(rows, *, get, same_club, get_envelope=None, now=None, 
                 if pid in absent:
                     profile_enrichment["ambiguity_only_name_resolved"] += 1
             if len(set(missing_names) - profile_name_memo.keys()) > max_calls - calls:
+                budget_rejected["missing_name_census_infeasible"] += 1
                 return done(None, "budget_or_deadline")
         partial_surnames = {}
         for pid, person in missing_names.items():
@@ -774,4 +788,9 @@ def attach_kambi_receipts(rows, *, get, same_club, get_envelope=None, now=None, 
         stats["official_profile_name_rejected"] = dict(sorted(profile_name_rejections.items()))
     if profile_enrichment:
         stats["official_profile_enrichment"] = dict(sorted(profile_enrichment.items()))
+    if budget_rejected:
+        # Count actual blocked budget checks, not every row sharing a memoized failure.
+        # Keep legacy reasons unchanged; no native IDs or unbounded timing data.
+        stats["official_budget_rejected"] = dict(sorted(budget_rejected.items()))
+        stats["official_budget_elapsed_ms"] = min(60_000, max(0, round((time.monotonic() - budget_started) * 1000)))
     return stats
