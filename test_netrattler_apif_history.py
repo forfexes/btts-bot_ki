@@ -46,6 +46,7 @@ def test_future_and_today_not_used_as_history():
 
 def test_capacity_blocks_before_write():
     imp = Importer.__new__(Importer)
+    imp.quota_guard = _parser_test_guard()
     imp.sb='https://example.invalid'; imp.h={}; imp.ceiling=430
     response = Mock(); response.json.return_value={'mb':430}
     with patch('netrattler_apif_history.requests.post', return_value=response) as post:
@@ -134,6 +135,19 @@ def test_player_rows_carry_is_home():
 
 
 # Only an authenticated, explicitly empty HTTP 200 response may defer a call.
+def _parser_test_guard():
+    """Parser/transport-only fixtures have no real quota; guard tests below
+    independently exercise the production status and header validation path."""
+    import netrattler_apif_history as h
+    guard = Mock(snapshot=(75000, 70000, 450, 400, 0), stopped=None, TIMEOUT=25.0)
+    guard.stop.side_effect = lambda reason: (_ for _ in ()).throw(h.HistoryQuotaPaused(reason))
+    def observe(response, *args, **kwargs):
+        if not 200 <= response.status_code < 300:
+            guard.stop(f"provider_http_{response.status_code}")
+    guard.observe.side_effect = observe
+    return guard
+
+
 def _empty_envelope(path, fid=1, **changes):
     body={"get":path[1:],"parameters":{"fixture":str(fid)},"errors":[],"results":0,
           "paging":{"current":1,"total":1},"response":[]}
@@ -157,11 +171,12 @@ def test_explicit_empty_envelope_excludes_denials_and_incomplete_payloads():
 
 def test_actual_api_outcome_never_caches_transport_or_invalid_empty():
     import netrattler_apif_history as h
-    imp=Importer.__new__(Importer);imp.calls=0;imp.max_calls=20;imp.api_key="test-key"
+    imp=Importer.__new__(Importer);imp.quota_guard=_parser_test_guard();imp.calls=0;imp.max_calls=20;imp.api_key="test-key"
     path="/fixtures/players";params={"fixture":1}
     with patch.object(h.requests.Session,"get",side_effect=h.requests.exceptions.Timeout):
-        assert imp.api(path,params)==[]
-        assert imp._last_api_outcome=="transport_unavailable"
+        with pytest.raises(h.HistoryQuotaPaused, match="provider_transport_error"):
+            imp.api(path,params)
+        assert imp._last_api_outcome is None
     with patch.object(h.requests.Session,"get",return_value=_empty_envelope(path,paging={"current":1,"total":2})):
         assert imp.api(path,params)==[]
         assert imp._last_api_outcome=="provider_response"
@@ -257,7 +272,7 @@ def test_actual_importer_skips_only_proven_empty_then_retries_and_measures():
     upcoming["fixture"]["status"]["short"]="NS"; upcoming["fixture"]["date"]=datetime.now(timezone.utc).isoformat()
     upcoming["league"]["season"]=2026
     def cycle(cache, measured=False, existing=False):
-        imp=Importer.__new__(Importer);imp.calls=0;imp.max_calls=100;imp.initial_mb=100
+        imp=Importer.__new__(Importer);imp.quota_guard=_parser_test_guard();imp.calls=0;imp.max_calls=100;imp.initial_mb=100
         imp.api_key="test-key";imp.empty_cache=cache;imp.capacity=Mock(return_value=100)
         imp.rest=Mock(side_effect=lambda table,params: [{"fixture_id":1}] if existing else [])
         imp.save=Mock(side_effect=lambda table,rows,conflict:len(rows))
@@ -355,7 +370,7 @@ def test_actual_extension_uses_only_spare_budget_and_preserves_baseline_calls():
     from netrattler_apif_history import Importer
     upcoming,home,away=_extension_history()
     def cycle(enabled, cap=400, retry=False, all_known=False):
-        imp=Importer.__new__(Importer);imp.calls=0;imp.max_calls=cap;imp.initial_mb=100
+        imp=Importer.__new__(Importer);imp.quota_guard=_parser_test_guard();imp.calls=0;imp.max_calls=cap;imp.initial_mb=100
         imp.capacity=Mock(return_value=100);imp.save=Mock(side_effect=lambda t,r,c:len(r))
         calls=[]
         def api(path,params):
@@ -401,7 +416,7 @@ def test_actual_extension_uses_only_spare_budget_and_preserves_baseline_calls():
 def test_actual_extension_respects_existing_and_empty_ttl_markers():
     from netrattler_apif_history import Importer
     upcoming,home,away=_extension_history()
-    imp=Importer.__new__(Importer);imp.calls=0;imp.max_calls=400;imp.initial_mb=100
+    imp=Importer.__new__(Importer);imp.quota_guard=_parser_test_guard();imp.calls=0;imp.max_calls=400;imp.initial_mb=100
     imp.capacity=Mock(return_value=100)
     imp.save=Mock(side_effect=lambda table,rows,conflict:len(rows))
     imp.empty_cache=Mock()
@@ -457,7 +472,7 @@ def test_extension_cached_candidates_do_not_consume_nomination_cap_on_repeat():
     with patch("builtins.open",side_effect=FileNotFoundError):
         cache=EmptyHistoryCache("cache.json","fixture-test-key",clock=lambda:now[0])
     def cycle(cache):
-        imp=Importer.__new__(Importer);imp.calls=0;imp.max_calls=400;imp.initial_mb=100
+        imp=Importer.__new__(Importer);imp.quota_guard=_parser_test_guard();imp.calls=0;imp.max_calls=400;imp.initial_mb=100
         imp.capacity=Mock(return_value=100);imp.empty_cache=cache
         imp.save=Mock(side_effect=lambda table,rows,conflict:len(rows))
         imp.rest=Mock(return_value=[])
@@ -517,7 +532,7 @@ def test_extension_cached_candidates_do_not_consume_nomination_cap_on_repeat():
 
 def test_empty_detail_envelope_actual_transport_counts_exclusive_cause_without_admission_change():
     import netrattler_apif_history as h
-    imp=Importer.__new__(Importer);imp.calls=0;imp.max_calls=30;imp.api_key="test-key"
+    imp=Importer.__new__(Importer);imp.quota_guard=_parser_test_guard();imp.calls=0;imp.max_calls=30;imp.api_key="test-key"
     path="/fixtures/players";params={"fixture":1}
     cases=[("endpoint_missing",{"get":None}, "get"),
            ("endpoint_mismatch",{"get":"fixtures/statistics"},None),
@@ -542,10 +557,11 @@ def test_empty_detail_envelope_actual_transport_counts_exclusive_cause_without_a
     with patch.object(h.requests.Session,"get",return_value=_empty_envelope(path,response=[{}],results=1)):
         imp.api(path,params)
     with patch.object(h.requests.Session,"get",side_effect=h.requests.exceptions.Timeout):
-        imp.api(path,params)
+        with pytest.raises(h.HistoryQuotaPaused, match="provider_transport_error"):
+            imp.api(path,params)
     assert imp._empty_detail_envelopes=={"fixtures/players":{reason:1 for reason,_,_ in cases},
                                         "fixtures/statistics":{"explicit_empty_proof":1}}
-    assert imp.calls==len(cases)+4
+    assert imp.calls==len(cases)+3
 
 def test_full_importer_reuses_restored_proofs_during_cyclic_overflow():
     from datetime import timedelta
@@ -559,6 +575,7 @@ def test_full_importer_reuses_restored_proofs_during_cyclic_overflow():
                        for i in range(40)] for team in range(100,112)}
     def cycle(cache):
         imp = Importer.__new__(Importer)
+        imp.quota_guard = _parser_test_guard()
         imp.calls=0; imp.max_calls=2000; imp.initial_mb=100
         imp.api_key="test-key"; imp.empty_cache=cache
         imp.capacity=Mock(return_value=100)
@@ -652,6 +669,7 @@ def test_api_history_session_loopback_request_parity_denial_and_closure(monkeypa
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
     monkeypatch.setenv("NETRC", "/nonexistent-test-netrc")
     imp = Importer.__new__(Importer)
+    imp.quota_guard = _parser_test_guard()
     imp.calls = 0
     imp.max_calls = 3
     imp.api_key = "local-test-key"
@@ -667,7 +685,7 @@ def test_api_history_session_loopback_request_parity_denial_and_closure(monkeypa
 
     monkeypatch.setattr(imp, "_run", execute)
     try:
-        with pytest.raises(RuntimeError, match="API-Football HTTP 302"):
+        with pytest.raises(RuntimeError, match="provider_http_302"):
             imp.run()
         assert imp._api_session is None
         assert snapshots[0] is snapshots[1]
@@ -692,6 +710,7 @@ def test_api_history_session_loopback_request_parity_denial_and_closure(monkeypa
 def test_api_session_http_failures_do_not_retry_or_switch(status):
     import netrattler_apif_history as h
     imp = Importer.__new__(Importer)
+    imp.quota_guard = _parser_test_guard()
     imp.calls = 0
     imp.max_calls = 4
     imp.api_key = "test-key"
@@ -699,7 +718,7 @@ def test_api_session_http_failures_do_not_retry_or_switch(status):
     session = Mock()
     session.get.return_value = response
     with patch.object(h.requests, "Session", return_value=session) as factory:
-        with pytest.raises(RuntimeError, match=f"API-Football HTTP {status}"):
+        with pytest.raises(RuntimeError, match=f"provider_http_{status}"):
             imp.api("/fixtures/players", {"fixture": 1})
         factory.assert_called_once_with()
         session.get.assert_called_once_with(
@@ -716,14 +735,16 @@ def test_api_session_http_failures_do_not_retry_or_switch(status):
 def test_api_session_retry_and_provider_json_parity():
     import netrattler_apif_history as h
     imp = Importer.__new__(Importer)
+    imp.quota_guard = _parser_test_guard()
     imp.calls = 0
     imp.max_calls = 1
     imp.api_key = "test-key"
     session = Mock()
     session.get.side_effect = h.requests.exceptions.Timeout
     with patch.object(h.requests, "Session", return_value=session):
-        assert imp.api("/fixtures/players", {"fixture": 1}) == []
-        assert imp._last_api_outcome == "transport_budget_exhausted"
+        with pytest.raises(h.HistoryQuotaPaused, match="provider_transport_error"):
+            imp.api("/fixtures/players", {"fixture": 1})
+        assert imp._last_api_outcome is None
         assert imp.calls == session.get.call_count == 1
         with pytest.raises(RuntimeError, match="History API budget reached"):
             imp.api("/fixtures/players", {"fixture": 1})
@@ -731,8 +752,8 @@ def test_api_session_retry_and_provider_json_parity():
     imp._close_api_session()
 
     for response, expected in [
-        (Mock(ok=True, status_code=200, **{"json.side_effect": ValueError}), "invalid JSON"),
-        (_empty_envelope("/fixtures/players", errors={"requests": "quota"}), "provider error"),
+        (Mock(ok=True, status_code=200, **{"json.side_effect": ValueError}), "invalid_json"),
+        (_empty_envelope("/fixtures/players", errors={"requests": "quota"}), "provider_response_error"),
     ]:
         imp.calls = 0
         imp.max_calls = 4
@@ -751,7 +772,117 @@ def test_api_session_retry_and_provider_json_parity():
         _empty_envelope("/fixtures/players"),
     ]
     imp._api_session = session
-    assert imp.api("/fixtures/players", {"fixture": 1}) == []
-    assert imp._last_api_outcome == "explicit_empty"
-    assert imp.calls == session.get.call_count == 2
+    with pytest.raises(h.HistoryQuotaPaused, match="provider_transport_error"):
+        imp.api("/fixtures/players", {"fixture": 1})
+    assert imp._last_api_outcome is None
+    assert imp.calls == session.get.call_count == 1
     imp._close_api_session()
+
+
+def _quota_headers(daily=75000, left=70000, minute=450, minute_left=400):
+    return {"x-ratelimit-requests-limit":str(daily), "x-ratelimit-requests-remaining":str(left),
+            "X-RateLimit-Limit":str(minute), "X-RateLimit-Remaining":str(minute_left)}
+
+
+def _quota_status(headers=None, active=True, current=5000, limit=75000):
+    return Mock(status_code=200, ok=True, headers=headers if headers is not None else _quota_headers(),
+                json=lambda:{"get":"status","errors":[],"results":1,"response":{
+                    "subscription":{"active":active},"requests":{"current":current,"limit_day":limit},
+                    "account":{"email":"never-log@example.invalid"}}})
+
+
+def _quota_importer(cap=20):
+    import netrattler_apif_history as h
+    with patch.dict(os.environ, {"SUPABASE_URL":"https://example.invalid","SUPABASE_KEY":"fake",
+                                  "API_FOOTBALL_KEYS":"fake-key,other-key","APIF_HISTORY_MAX_CALLS":str(cap),
+                                  "APIF_HISTORY_EMPTY_CACHE":""}), patch.object(Importer,"capacity",return_value=100):
+        imp = Importer()
+    now = [0.0]
+    imp.quota_guard = h.HistoryQuotaGuard(clock=lambda:now[0], sleep=lambda duration:now.__setitem__(0,now[0]+duration))
+    return imp, now
+
+
+def test_history_quota_status_and_every_response_are_bounded():
+    import netrattler_apif_history as h
+    imp, now = _quota_importer()
+    first = _empty_envelope("/fixtures/players")
+    first.headers = _quota_headers(left=69999,minute_left=399)
+    second = _empty_envelope("/fixtures/players")
+    second.headers = _quota_headers(left=69998,minute_left=398)
+    session = Mock()
+    session.get.side_effect = [_quota_status(), first, second]
+    with patch.object(h.requests,"Session",return_value=session):
+        assert imp.api("/fixtures/players",{"fixture":1}) == []
+        assert imp.api("/fixtures/players",{"fixture":1}) == []
+    assert imp.calls == 3
+    assert [c.args[0] for c in session.get.call_args_list] == [h.BASE+"/status",h.BASE+"/fixtures/players",h.BASE+"/fixtures/players"]
+    assert now[0] >= 0.4
+    assert all(c.kwargs["headers"] == {"x-apisports-key":"fake-key"} for c in session.get.call_args_list)
+    assert all(not c.kwargs["allow_redirects"] for c in session.get.call_args_list)
+
+
+@pytest.mark.parametrize("response,reason", [
+    (_quota_status(headers={}), "missing_or_invalid_quota_headers"),
+    (_quota_status(headers=_quota_headers(daily=75000,left=80000)), "missing_or_invalid_quota_headers"),
+    (_quota_status(active=False), "subscription_inactive_or_unknown"),
+    (_quota_status(limit=75001), "inconsistent_status_quota"),
+    (_quota_status(headers=_quota_headers(left=10800),current=64200), "daily_reserve"),
+    (_quota_status(headers=_quota_headers(minute_left=20)), "minute_reserve"),
+    (Mock(status_code=429,ok=False), "provider_http_429"),
+])
+def test_history_quota_preflight_fail_closed(response, reason):
+    import netrattler_apif_history as h
+    imp, _ = _quota_importer()
+    session=Mock();session.get.return_value=response
+    with patch.object(h.requests,"Session",return_value=session):
+        for _ in range(2):
+            with pytest.raises(h.HistoryQuotaPaused,match=reason):
+                imp.api("/fixtures/players",{"fixture":1})
+    assert imp.calls == session.get.call_count == 1
+
+
+@pytest.mark.parametrize("headers,reason",[
+    ({}, "missing_or_invalid_quota_headers"),
+    (_quota_headers(left=70000), "quota_changed_reset_or_stale"),
+    (_quota_headers(left=74999), "quota_changed_reset_or_stale"),
+])
+def test_history_quota_new_response_requires_fresh_observed_remaining(headers, reason):
+    import netrattler_apif_history as h
+    imp,_ = _quota_importer()
+    response=_empty_envelope("/fixtures/players");response.headers=headers
+    session=Mock();session.get.side_effect=[_quota_status(),response]
+    with patch.object(h.requests,"Session",return_value=session):
+        for _ in range(2):
+            with pytest.raises(h.HistoryQuotaPaused,match=reason):
+                imp.api("/fixtures/players",{"fixture":1})
+    assert imp.calls == session.get.call_count == 2
+
+
+def test_history_quota_stale_snapshot_and_local_cap_do_not_probe_again():
+    import netrattler_apif_history as h
+    imp,now = _quota_importer()
+    response=_empty_envelope("/fixtures/players");response.headers=_quota_headers(left=69999)
+    session=Mock();session.get.side_effect=[_quota_status(),response]
+    with patch.object(h.requests,"Session",return_value=session):
+        imp.api("/fixtures/players",{"fixture":1})
+        now[0]+=61
+        with pytest.raises(h.HistoryQuotaPaused,match="quota_snapshot_stale"):
+            imp.api("/fixtures/players",{"fixture":2})
+    assert imp.calls == session.get.call_count == 2
+    imp,_ = _quota_importer(cap=1)
+    session=Mock();session.get.return_value=_quota_status()
+    with patch.object(h.requests,"Session",return_value=session):
+        with pytest.raises(h.HistoryQuotaPaused,match="local_request_cap"):
+            imp.api("/fixtures/players",{"fixture":1})
+    assert imp.calls == session.get.call_count == 1
+
+
+def test_history_quota_transport_failure_never_retries_or_rotates():
+    import netrattler_apif_history as h
+    imp,_ = _quota_importer()
+    session=Mock();session.get.side_effect=[_quota_status(),h.requests.exceptions.Timeout()]
+    with patch.object(h.requests,"Session",return_value=session):
+        for _ in range(2):
+            with pytest.raises(h.HistoryQuotaPaused,match="provider_transport_error"):
+                imp.api("/fixtures/players",{"fixture":1})
+    assert imp.calls == session.get.call_count == 2
