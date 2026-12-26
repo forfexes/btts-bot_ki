@@ -31,6 +31,31 @@ def _name(value):
     return " ".join(unicodedata.normalize("NFC", str(value or "")).casefold().split())
 
 
+def _complete_partial_surname(person):
+    """An explicit null first name and a measured whole alphabetic surname."""
+    if not isinstance(person, dict) or "firstname" not in person or person["firstname"] is not None:
+        return None
+    raw = person.get("lastname")
+    if not isinstance(raw, str) or not raw.isascii():
+        return None
+    surname = _name(raw)
+    # Initials, punctuation, malformed names and possible suffix syntax
+    # remain unknown. This is exclusion evidence, never an identity bridge.
+    return surname if surname and all(part.isalpha() and len(part) >= 2 for part in surname.split()) else None
+
+
+def _surname_excludes_target(surname, target):
+    """Reject only wholly incompatible surname tokens; possible suffixes stay vetoes."""
+    words, part = target.split(), surname.split()
+    if (not words or not part or not all(word.isascii() and word.isalpha() for word in (*words, *part))):
+        return False
+    if target == surname or target.endswith(" " + surname):
+        return False
+    # A shared whole token can be a compound surname or generation suffix
+    # with an omitted/extra component. Decline rather than guess.
+    return not bool(set(words) & set(part))
+
+
 def native_quote(event, offer, outcome, *, detail, brand, observed_at, category, market, player, line, odds):
     """Preserve native IDs only for explicit active pre-match player outcomes."""
     from netrattler_prop_routing import valid_market
@@ -212,6 +237,8 @@ def attach_kambi_receipts(rows, *, get, same_club, get_envelope=None, now=None, 
                     if (_id(candidate.get("id")) == pid and all(isinstance(candidate.get(f), str)
                             and sum(c.isalpha() for c in candidate[f]) >= 2 for f in ("firstname", "lastname"))):
                         profile_name_memo[pid] = (candidate, None)
+                    elif _id(candidate.get("id")) == pid and _complete_partial_surname(candidate):
+                        profile_name_memo[pid] = (candidate, "profile_incomplete_firstname")
                     else:
                         profile_name_memo[pid] = (None, "profile_id_or_name_unproven")
                 else:
@@ -222,8 +249,10 @@ def attach_kambi_receipts(rows, *, get, same_club, get_envelope=None, now=None, 
         # Existing non-null fields remain authoritative: never overwrite a conflicting name.
         for f in ("firstname", "lastname"):
             value = person.get(f)
-            if value is not None and (not isinstance(value, str) or _name(value) != _name(candidate[f])):
+            if value is not None and (not isinstance(value, str) or _name(value) != _name(candidate.get(f))):
                 return None, "profile_existing_name_conflict"
+        if reason == "profile_incomplete_firstname":
+            return None, reason
         return _name(candidate["firstname"] + " " + candidate["lastname"]), None
 
     def alternate_names(tid, season, wanted, known_people, squad_by_id):
@@ -293,6 +322,9 @@ def attach_kambi_receipts(rows, *, get, same_club, get_envelope=None, now=None, 
             page += 1
         return names, None
 
+    def alias_key(tid, lid, season, squad):
+        return (tid, lid, season, tuple(sorted(_id(p.get("id")) for p in squad)))
+
     def full_names(tid, lid, season, squad):
         nonlocal calls
         # The current native squad is the authoritative membership list.
@@ -301,7 +333,7 @@ def attach_kambi_receipts(rows, *, get, same_club, get_envelope=None, now=None, 
         if not squad_ids or not all(squad_ids) or len(set(squad_ids)) != len(squad_ids):
             return None, "invalid_squad_ids"
         wanted = set(squad_ids)
-        key = (tid, lid, season, tuple(sorted(wanted)))
+        key = alias_key(tid, lid, season, squad)
         if key in alias_memo:
             return alias_memo[key]
 
@@ -425,16 +457,41 @@ def attach_kambi_receipts(rows, *, get, same_club, get_envelope=None, now=None, 
                     profile_enrichment["ambiguity_only_name_resolved"] += 1
             if len(set(missing_names) - profile_name_memo.keys()) > max_calls - calls:
                 return done(None, "budget_or_deadline")
+        partial_surnames = {}
         for pid, person in missing_names.items():
+            # The previous all-name gate stopped on the first incomplete
+            # profile. A partial surname must not extend provider lookups.
+            if partial_surnames and pid not in profile_name_memo:
+                return done(None, "full_name_unproven")
             full, reason = exact_profile(pid, person)
+            if full is None and reason == "profile_incomplete_firstname" and pid not in absent:
+                official = known_people.get(pid)
+                candidate, _ = profile_name_memo.get(pid, (None, None))
+                surname = _complete_partial_surname(official)
+                squad_person = squad_by_id[pid]
+                squad_name = _name(squad_person.get("name"))
+                squad_last = squad_person.get("lastname")
+                if (surname and surname == _complete_partial_surname(candidate)
+                        and surname == _complete_partial_surname(person)
+                        and (squad_last is None or isinstance(squad_last, str)
+                             and squad_last.isascii() and _name(squad_last) == surname)
+                        and squad_person.get("firstname") is None
+                        and (squad_name == surname or squad_name.endswith(" " + surname))):
+                    partial_surnames[pid] = surname
+                    profile_enrichment["exact_native_id_partial_surname_proven"] += 1
+                    continue
             if full is None:
+                if reason == "profile_incomplete_firstname":
+                    reason = "profile_id_or_name_unproven"
                 profile_enrichment[reason] += 1
                 return done(None, "incomplete_current_squad_coverage" if pid in absent else "full_name_unproven")
             profile_enrichment["exact_native_id_name_resolved"] += 1
             if pid in absent:
                 profile_enrichment["ambiguity_only_name_resolved"] += 1
             matched[pid] = full
-        return done((matched, season_proven), None)
+        if (set(matched) | set(partial_surnames)) != wanted:
+            return done(None, "incomplete_current_squad_coverage")
+        return done((matched, season_proven, partial_surnames), None)
 
     def finish(row, rec, fixture_id, home_id, away_id, exact, seen, start, shared_native):
         nonlocal resolved
@@ -670,13 +727,26 @@ def attach_kambi_receipts(rows, *, get, same_club, get_envelope=None, now=None, 
             alias_diagnostics[reason] += 1
             rejected["official_player_not_found"] += 1
             continue
+        if hn[2] and alias_key(away_id, lid, season, as_) not in alias_memo:
+            # The original first-team failure did not request the other team.
+            # Only already acquired complete memo evidence may be considered.
+            alias_diagnostics["full_name_unproven"] += 1
+            rejected["official_player_not_found"] += 1
+            continue
         an, reason = full_names(away_id, lid, season, as_)
         if an is None:
             alias_diagnostics[reason] += 1
             rejected["official_player_not_found"] += 1
             continue
-        name = _name(rec.get("player"))
-        exact = [(pid, club_id, label) for (names, proven), club_id, label in ((hn, home_id, h), (an, away_id, a))
+        raw_target = rec.get("player")
+        name = _name(raw_target)
+        partials = (*hn[2].values(), *an[2].values())
+        if partials and (not isinstance(raw_target, str) or not raw_target.isascii()
+                         or any(not _surname_excludes_target(surname, name) for surname in partials)):
+            alias_diagnostics["partial_surname_target_ambiguous"] += 1
+            rejected["official_player_not_found"] += 1
+            continue
+        exact = [(pid, club_id, label) for (names, proven, partials), club_id, label in ((hn, home_id, h), (an, away_id, a))
                  for pid, full in names.items() if full == name]
         if len(exact) != 1:
             alias_diagnostics["full_name_ambiguous" if exact else "full_name_not_found"] += 1
