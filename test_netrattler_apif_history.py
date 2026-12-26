@@ -755,3 +755,46 @@ def test_api_session_retry_and_provider_json_parity():
     assert imp._last_api_outcome == "explicit_empty"
     assert imp.calls == session.get.call_count == 2
     imp._close_api_session()
+
+
+def test_actual_history_targets_distinct_team_leagues_without_duplicate_season_requests():
+    from netrattler_apif_history import PRIORITY
+    today=datetime.now(timezone.utc)
+    first=_extension_fixture(9501,today,10,20,"NS")
+    second=_extension_fixture(9502,today,10,30,"NS")
+    other_league=next(lid for lid in PRIORITY if lid!=39)
+    second["league"]["id"]=other_league
+    repeated=_extension_fixture(9503,today,10,40,"NS")
+    repeated["league"]["season"]=2027
+
+    def cycle(team_cap):
+        imp=Importer.__new__(Importer);imp.calls=0;imp.max_calls=20;imp.initial_mb=100
+        imp.capacity=Mock(return_value=100);imp.save=Mock()
+        calls=[]
+        def api(path,params):
+            calls.append((path,dict(params)))
+            imp.calls+=1
+            if "team" not in params:
+                return [first,second,repeated] if params["date"]==today.date().isoformat() else []
+            return []
+        imp.api=api
+        imp.rest=Mock(return_value=[])
+        with patch.dict(os.environ,{"APIF_HISTORY_MAX_TEAMS":str(team_cap),
+                                     "APIF_HISTORY_PLAYER_EXTENSION":"0",
+                                     "APIF_CAPTURE_COMPACT_PROOF":"0"}):
+            report=imp.run()
+        imp.save.assert_not_called()
+        imp.rest.assert_not_called()
+        targets=[(p["team"],p["league"]) for path,p in calls if "team" in p]
+        assert all(path=="/fixtures" for path,p in calls)
+        assert report["api_calls"]==3+len(targets)<=imp.max_calls
+        return report,targets
+
+    report,targets=cycle(10)
+    expected=([(10,39),(20,39),(10,other_league),(30,other_league),(40,39)]
+              if PRIORITY.index(39)<PRIORITY.index(other_league)
+              else [(10,other_league),(30,other_league),(10,39),(20,39),(40,39)])
+    assert targets==expected
+    assert len(targets)==len(set(targets))==report["teams"]==5
+    report,capped=cycle(3)
+    assert capped==expected[:3] and report["teams"]==3

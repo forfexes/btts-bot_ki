@@ -684,9 +684,13 @@ class Importer:
                 tid = fx['teams'][side]['id']
                 target=(tid,fx['league']['id'],fx['league']['season'])
                 upcoming_by_team.setdefault(target,[]).append(fx)
-                if tid not in teams:
-                    targets.append((tid, fx['league']['id'], fx['league']['season']))
-                    teams.add(tid)
+                # The existing list request keys on team+league, not season.
+                # Keep the ordered first exact target for a repeated competition,
+                # but never discard that same native team's other competition.
+                request_key=(tid,fx['league']['id'])
+                if request_key not in teams:
+                    targets.append(target)
+                    teams.add(request_key)
         targets = targets[:min(200, int(os.getenv('APIF_HISTORY_MAX_TEAMS', '16')))]
         player_history, corner_history, conflicts, history_seen = {}, {}, set(), {}
         team_windows={}
