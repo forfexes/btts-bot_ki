@@ -23057,7 +23057,7 @@ def _ntr_enrich_prop_pool_with_player_ml(rows: list) -> dict:
         from netrattler_ml_player import (
             load_player_models, predict_player_prop,
             empirical_player_prop_probability, model_for,
-            player_model_load_status, _LINE_MODELS,
+            player_model_load_status, _LINE_MODELS, neutral_elo_model_context, model_uses_neutral_elo,
         )
     except Exception as exc:
         stats["load_error"] = f"import: {str(exc)[:120]}"
@@ -23169,9 +23169,16 @@ def _ntr_enrich_prop_pool_with_player_ml(rows: list) -> dict:
         is_home = 1.0 if pteam and pteam == hnorm else 0.0
         opponent = away if is_home else home if pteam and pteam == anorm else ""
 
+        # Only the confirmed absent-rating case is changed. Preserve every
+        # existing measured/mixed/exception fallback outside this branch.
+        absent_elo = False
         try:
-            te = float(team_elo(row.get("team") or "") or 1500.0)
-            oe = float(team_elo(opponent) or 1500.0)
+            raw_te = team_elo(row.get("team") or "")
+            raw_oe = team_elo(opponent)
+            absent_elo = (raw_te is None and raw_oe is None
+                          and team_elo(home) is None and team_elo(away) is None)
+            te = float(raw_te or 1500.0)
+            oe = float(raw_oe or 1500.0)
         except Exception:
             te, oe = 1500.0, 1500.0
         fav = favorite(home, away) if home and away else None
@@ -23181,7 +23188,6 @@ def _ntr_enrich_prop_pool_with_player_ml(rows: list) -> dict:
             "is_home": is_home,
             "is_favorite": 1.0 if fav and normalize_team_name(fav) == pteam else 0.0,
         }
-
         category = str(row.get("category") or "")
         try:
             line = float(row.get("line") or 0.5)
@@ -23193,7 +23199,13 @@ def _ntr_enrich_prop_pool_with_player_ml(rows: list) -> dict:
         plan = planned_models.get(id(row))
         if plan is not None:
             try:
-                model_p = predict_player_prop(avg_stats, category, plan[1], context)
+                model_context = context
+                if absent_elo and fav is None and model_uses_neutral_elo(plan[0]):
+                    model_context = neutral_elo_model_context(row, home, away,
+                                                              native_side_proven=id(row) in native_model_lines)
+                model_p = predict_player_prop(avg_stats, category, plan[1], model_context)
+                if model_p is not None:
+                    context = model_context
             except Exception:
                 pass
         try:

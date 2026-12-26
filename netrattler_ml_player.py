@@ -56,6 +56,7 @@ _LINE_MODELS: Dict[str, Dict[float, str]] = {
 _ALL_PLAYER_MODELS = sorted({m for tbl in _LINE_MODELS.values() for m in tbl.values()})
 
 _MODEL_CACHE: Dict[str, Any] = {}
+_NEUTRAL_ELO_MODELS: Dict[str, Any] = {}  # bound to the exact accepted model object
 _REJECTED: Dict[str, str] = {}  # model_name -> reason rejected by the quality gate
 _LOADED = False
 _LAST_LOAD_ERROR = ""
@@ -72,6 +73,36 @@ def model_for(category: str, line: float) -> Optional[str]:
         target = 0.5
     best = min(table.keys(), key=lambda L: abs(L - target))
     return table[best]
+
+
+def neutral_elo_model_context(row: Dict[str, Any], home: str, away: str, *, native_side_proven: bool = False) -> Dict[str, float]:
+    """Match the trained model's neutral-Elo defaults, not an observed favorite."""
+    import re
+    import unicodedata
+
+    def name(value):
+        if not isinstance(value, str) or not value.strip():
+            return ""
+        raw = unicodedata.normalize("NFKD", value.lower().strip())
+        raw = "".join(c for c in raw if not unicodedata.combining(c))
+        return re.sub(r"[^a-z0-9]", "", raw)
+
+    side = 0.5
+    hn, an, tn = name(home), name(away), name(row.get("team"))
+    if hn and an and hn != an:
+        h, a, p = (str(row.get(k) or "").strip() for k in ("home_id", "away_id", "player_team_id"))
+        if native_side_proven:
+            # Caller already verified the native quote/fixture/athlete contract.
+            if h and a and h != a and p in (h, a):
+                side = float(p == h)
+        elif tn and tn in (hn, an):
+            # Match train_model's exact normalizer, without club/age/gender aliases.
+            # An incomplete or contradictory native tuple is not a display-name fallback.
+            if not (h or a or p) or (h and a and h != a and p in (h, a)
+                                     and (p == h) == (tn == hn)):
+                side = float(tn == hn)
+    return {"elo_diff": 0.0, "opponent_elo": 1500.0,
+            "is_home": side, "is_favorite": side}
 
 
 def build_player_features(avg_stats: Dict[str, Any], context: Optional[Dict[str, Any]] = None) -> List[float]:
@@ -124,6 +155,30 @@ def build_player_features(avg_stats: Dict[str, Any], context: Optional[Dict[str,
     ]
 
 
+def _neutral_elo_metadata(meta, payload_meta, model_name):
+    """Require the same explicit training marker in both saved metadata copies."""
+    import json
+    def valid(raw):
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except (TypeError, ValueError):
+                return False
+        if type(raw) is not dict:
+            return False
+        cols = raw.get("feature_cols")
+        return (type(raw.get("model_name")) is str and raw["model_name"] == model_name
+                and type(raw.get("model_family")) is str and raw["model_family"] == "player_prop"
+                and type(cols) is list and all(type(col) is str for col in cols) and cols == PLAYER_FEATURE_COLS
+                and type(raw.get("elo_context")) is str and raw["elo_context"] == "neutral_absent")
+    return valid(meta) and valid(payload_meta)
+
+
+def model_uses_neutral_elo(model_name: str) -> bool:
+    model = _MODEL_CACHE.get(model_name)
+    return model is not None and _NEUTRAL_ELO_MODELS.get(model_name) is model
+
+
 def load_player_models(
     supabase_url: str,
     supabase_key: str,
@@ -155,6 +210,7 @@ def load_player_models(
     if force:
         for name in wanted:
             _MODEL_CACHE.pop(name, None)
+            _NEUTRAL_ELO_MODELS.pop(name, None)
 
     missing = [name for name in wanted if name not in _MODEL_CACHE and name not in _REJECTED]
     if not missing:
@@ -183,18 +239,24 @@ def load_player_models(
                 continue
             try:
                 obj = pickle.load(io.BytesIO(base64.b64decode(data)))
+                quality_confirmed = False
                 try:
                     from netrattler_model_quality import model_has_skill
                     _meta = row.get("meta") or (obj.get("meta") if isinstance(obj, dict) else None)
                     _ok_skill, _why = model_has_skill(_meta)
+                    quality_confirmed = _ok_skill is True
                 except Exception:
                     _ok_skill, _why = True, ""
                 if not _ok_skill:
+                    _NEUTRAL_ELO_MODELS.pop(name, None)
                     _REJECTED[name] = _why
                     continue
                 model = obj.get("model") if isinstance(obj, dict) else obj
                 if model is not None:
                     _MODEL_CACHE[name] = model
+                    _NEUTRAL_ELO_MODELS.pop(name, None)
+                    if quality_confirmed and isinstance(obj, dict) and _neutral_elo_metadata(row.get("meta"), obj.get("meta"), name):
+                        _NEUTRAL_ELO_MODELS[name] = model
                     loaded.add(name)
             except Exception as exc:
                 errors.append(f"{name} unpickle {type(exc).__name__}: {str(exc)[:80]}")
