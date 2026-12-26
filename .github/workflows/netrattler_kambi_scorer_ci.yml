@@ -11,6 +11,9 @@ on:
       - 'test_netrattler_kambi_target_fixture.py'
       - 'test_netrattler_kambi_builder_receipt.py'
       - 'test_netrattler_prop_routing.py'
+      - 'test_netrattler_kambi_workflow_import_order.py'
+      - '.github/workflows/btts_tips.yml'
+      - '.github/workflows/netrattler_ai_master_v35.yml'
       - '.github/workflows/netrattler_kambi_scorer_ci.yml'
   push:
     branches: [main]
@@ -24,6 +27,9 @@ on:
       - 'test_netrattler_kambi_target_fixture.py'
       - 'test_netrattler_kambi_builder_receipt.py'
       - 'test_netrattler_prop_routing.py'
+      - 'test_netrattler_kambi_workflow_import_order.py'
+      - '.github/workflows/btts_tips.yml'
+      - '.github/workflows/netrattler_ai_master_v35.yml'
       - '.github/workflows/netrattler_kambi_scorer_ci.yml'
   workflow_dispatch:
 permissions:
@@ -40,7 +46,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install minimal runtime
-        run: pip install requests pytest
+        run: pip install requests pytest pyyaml
       - name: Verify player market subtype and exact requested fixture safety
         env:
           SUPABASE_URL: ""
@@ -51,6 +57,7 @@ jobs:
           python -m py_compile netrattler_prop_sources.py netrattler_runtime_patch.py netrattler_kambi_builder_receipt.py netrattler_builder_guard.py btts_bot.py
           python -m unittest -v test_netrattler_kambi_scorer_market.py test_netrattler_kambi_target_fixture.py
           python -m pytest -q test_netrattler_prop_routing.py
+          python -m unittest -v test_netrattler_kambi_workflow_import_order
           python -m unittest -v \
             test_netrattler_kambi_builder_receipt.KambiBuilderReceipt.test_collector_does_not_replace_verified_quote_with_higher_anonymous_price \
             test_netrattler_kambi_builder_receipt.KambiBuilderReceipt.test_shared_event_participant_replays_real_collector_with_exact_official_identity \

@@ -182,7 +182,9 @@ def _sanitize_row(row: Dict[str, Any]) -> Dict[str, Any] | None:
         "tackled": "tackles_received",
         "saves": "goalkeeper_saves",
     }.get(category, category)
-    out["category"] = category
+    native_observation = isinstance(out.get("_kambi_observation"), dict) and not out.get("fixture_id")
+    if not native_observation:
+        out["category"] = category
     player = str(out.get("player") or out.get("selection") or "").strip()
     market = str(out.get("market") or out.get("type") or "").strip()
 
@@ -198,8 +200,11 @@ def _sanitize_row(row: Dict[str, Any]) -> Dict[str, Any] | None:
     if category in _BINARY_CATEGORIES:
         if not _binary_first_occurrence(out, category, player, market):
             return None
-        out["line"] = 0.5
-        out["market"] = _CLEAN_BINARY_MARKET.get(category, market)
+        # Keep original unbound receipt terms until exact identity attachment.
+        # The later normalizer sees the observation stripped.
+        if not native_observation:
+            out["line"] = 0.5
+            out["market"] = _CLEAN_BINARY_MARKET.get(category, market)
 
     return out
 
