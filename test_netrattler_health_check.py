@@ -5,8 +5,9 @@ import netrattler_health_check as health
 
 class GitHubWorkflowTests(unittest.TestCase):
     @patch.object(health, 'GITHUB_TOKEN', 'test-token')
+    @patch.object(health, 'check_tips_schedule', return_value=[])
     @patch.object(health.requests, 'get')
-    def test_latest_failed_run_alerts_even_after_success(self, get):
+    def test_latest_failed_run_alerts_even_after_success(self, get, _tips):
         get.return_value = Mock(ok=True, json=lambda: {"workflow_runs": [
             {"name": "NETRATTLER Offline Sandbox Hardtest", "created_at": "2026-10-17T14:00:00Z",
              "status": "completed", "conclusion": "failure"},
@@ -52,6 +53,100 @@ class HealthSourceTests(unittest.TestCase):
         issues, _, _, _ = health.check_supabase()
         self.assertFalse(any('source_health: HTTP' in x for x in issues))
 
+
+
+class TipsScheduleWatchdogTests(unittest.TestCase):
+    from datetime import datetime, timezone
+
+    NOW = datetime(2026, 12, 26, 9, 46, tzinfo=timezone.utc)
+
+    def row(self, stamp="2026-12-26T08:18:00Z", **overrides):
+        return {
+            "workflow_id": health.TIPS_WORKFLOW_ID, "event": "schedule", "head_branch": "main",
+            "id": 42, "created_at": stamp, "status": "completed", "conclusion": "success",
+            **overrides,
+        }
+
+    def test_schedule_constants_match_actual_workflow(self):
+        import re
+        from pathlib import Path
+        lines = (Path(__file__).parent / ".github/workflows/btts_tips.yml").read_text()
+        daily, weekend = set(), set()
+        for minute, hour, days in re.findall(
+                r'^\s*-\s+cron:\s*"(\d+) (\d+) \* \* (\*|6,0)"', lines, re.M):
+            (daily if days == "*" else weekend).add((int(hour), int(minute)))
+        self.assertEqual(daily, set(health.TIPS_DAILY_UTC))
+        self.assertEqual(weekend, set(health.TIPS_WEEKEND_UTC))
+
+    def test_utc_slot_before_and_after_grace(self):
+        from datetime import datetime, timezone
+        dt = lambda hour, minute: datetime(2026, 12, 26, hour, minute, tzinfo=timezone.utc)
+        self.assertEqual(health.expected_tips_slot(dt(9, 16)),
+                         datetime(2026, 12, 25, 19, 0, tzinfo=timezone.utc))
+        self.assertEqual(health.expected_tips_slot(dt(9, 17)), dt(8, 17))
+        self.assertEqual(health.expected_tips_slot(dt(14, 0)), dt(13, 0))
+
+    def test_missing_due_slot_despite_previous_green_run(self):
+        issues, message = health.classify_tips_schedule(
+            {"workflow_runs": [self.row("2026-12-25T23:36:00Z")]}, self.NOW)
+        self.assertTrue(issues)
+        self.assertIn("fälliger Slot 26.12. 08:17 UTC fehlt", message)
+
+    def test_empty_schedule_is_not_green(self):
+        issues, message = health.classify_tips_schedule({"workflow_runs": []}, self.NOW)
+        self.assertTrue(issues)
+        self.assertIn("kein geplanter Main-Lauf", message)
+
+    def test_fresh_green_workflow_does_not_claim_delivery(self):
+        issues, message = health.classify_tips_schedule(
+            {"workflow_runs": [self.row()]}, self.NOW)
+        self.assertEqual(issues, [])
+        self.assertIn("Produktionsjob und Telegram-Versand separat zu prüfen", message)
+
+    def test_in_progress_current_vs_old_and_cancelled(self):
+        from datetime import timedelta
+        row = self.row(status="in_progress", conclusion=None)
+        issues, msg = health.classify_tips_schedule({"workflow_runs": [row]}, self.NOW)
+        self.assertEqual(issues, [])
+        self.assertIn("noch nicht belegt", msg)
+        row = self.row("2026-12-25T23:36:00Z", status="queued", conclusion=None)
+        issues, msg = health.classify_tips_schedule({"workflow_runs": [row]}, self.NOW)
+        self.assertTrue(issues)
+        self.assertIn("älterer Lauf", msg)
+        for conclusion in ("skipped", "cancelled", "action_required", "failure"):
+            issues, msg = health.classify_tips_schedule(
+                {"workflow_runs": [self.row(conclusion=conclusion)]}, self.NOW)
+            self.assertTrue(issues)
+            self.assertIn(conclusion, msg)
+
+    def test_reject_bad_identity_or_timestamp(self):
+        for changes in ({"event": "push"}, {"head_branch": "dev"},
+                        {"workflow_id": 1}, {"id": True}, {"created_at": "2026-12-26T08:17:00"},
+                        {"created_at": "2026-12-26T10:00:00Z"}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                health.classify_tips_schedule({"workflow_runs": [self.row(**changes)]}, self.NOW)
+        with self.assertRaises(ValueError):
+            health.classify_tips_schedule({"workflow_runs": [self.row(), self.row()]}, self.NOW)
+
+    @patch.object(health, "GITHUB_TOKEN", "offline-test")
+    @patch.object(health.requests, "get")
+    def test_single_bounded_read_on_existing_health_check(self, get):
+        get.return_value = Mock(status_code=200, json=lambda: {"workflow_runs": []})
+        self.assertTrue(health.check_tips_schedule(self.NOW))
+        get.assert_called_once()
+        args, kwargs = get.call_args
+        self.assertTrue(args[0].endswith(f"/actions/workflows/{health.TIPS_WORKFLOW_ID}/runs"))
+        self.assertEqual(kwargs["params"], {"branch": "main", "event": "schedule", "per_page": 20})
+        self.assertEqual(kwargs["timeout"], 10)
+        self.assertFalse(kwargs["allow_redirects"])
+
+    @patch.object(health, "GITHUB_TOKEN", "offline-test")
+    @patch.object(health.requests, "get")
+    def test_transport_failure_is_unverified_not_green(self, get):
+        get.side_effect = health.requests.Timeout("offline")
+        issues = health.check_tips_schedule(self.NOW)
+        self.assertIn("nicht prüfbar", issues[0])
+        get.assert_called_once()
 
 if __name__ == '__main__':
     unittest.main()
