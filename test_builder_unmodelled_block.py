@@ -60,6 +60,7 @@ def test_structural_receipt_funnel_distinguishes_guard_and_dedup():
         assert len(actual) == 1 and actual[0].quote_id == "q"
         assert [x for x in logs if "structural receipt funnel" in x] == [
             "MASTER BUILDER structural receipt funnel: input_rows=7, "
+            "min_edge_raw_pp_shots_0_to_lt2=1, min_edge_shrunk_pp_shots_0_to_lt2=1, "
             "normalize_g_min_edge=1, normalize_g_no_history=1, normalize_g_sanitize=1, "
             "normalize_g_unmodelled=1, normalized_identity_absent=1, "
             "normalized_identity_present=2"]
