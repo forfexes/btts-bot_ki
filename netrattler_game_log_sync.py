@@ -188,16 +188,18 @@ def _standalone_cross_provider_observation(key, raw_candidates):
     if (len(identities) < 2 or any(i is None for i in identities)
             or len({i[0] for i in identities}) != len(identities)):
         return None, None
-    # Different provider-native namespaces are not comparable. Exact context
-    # is an exclusion guard only: the surviving row must stand independently.
+    # Different provider-native namespaces and club labels are not comparable.
+    # Each observation must have its own complete context. Same day, league and
+    # side are exclusion guards only, not positive evidence of a shared fixture.
+    # The surviving row stands independently; discarded club labels are not used.
     def context(raw):
         values = tuple(raw.get(field) for field in ("team", "league", "opponent"))
         if not all(type(v) is str and v.strip() and v == v.strip() for v in values):
             return None
         side = raw.get("is_home")
-        if type(side) is not bool:
+        if type(side) is not bool or values[0].casefold() == values[2].casefold():
             return None
-        return (*values, side, raw.get("match_date"))
+        return (values[1], side, raw.get("match_date"))
 
     contexts = [context(r) for r in raw_candidates]
     if contexts[0] is None or any(c != contexts[0] for c in contexts):
@@ -214,7 +216,7 @@ def _standalone_cross_provider_observation(key, raw_candidates):
         # and display name are not filled from any discarded raw observation.
         # Thus complementary minutes, xG, tackles, shots/SOT, goals, assists,
         # fouls/cards, saves or side evidence from those rows may be lost.
-        # Exact context only excludes obvious conflicts; it proves no crosswalk.
+        # Own complete context and same day/league/side only exclude obvious conflicts; no crosswalk.
         return native_named[0], "rewrite_only_single"
     # Two or more independently named rows may be different people despite
     # identical displayed context/measurements. No dominant-row guess.
