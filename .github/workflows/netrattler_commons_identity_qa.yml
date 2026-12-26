@@ -1,0 +1,20 @@
+name: NETRATTLER Commons Identity Offline QA
+on:
+  pull_request:
+    paths:
+      - 'netrattler_commons_inventory.py'
+      - 'test_netrattler_commons_inventory.py'
+      - '.github/workflows/netrattler_commons_identity_qa.yml'
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install requests==2.32.5
+      - run: python -B -m unittest -v test_netrattler_commons_inventory test_netrattler_commons_photos
