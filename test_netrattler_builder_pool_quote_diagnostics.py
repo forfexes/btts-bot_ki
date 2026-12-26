@@ -409,3 +409,35 @@ def test_genuine_model_load_failure_keeps_existing_small_fallback(monkeypatch):
     assert empirical.call_count==24
     history.assert_called_once()
     assert len(history.call_args.args[0])==24
+
+
+def test_name_keyed_enrichment_quarantines_resolved_native_homonyms():
+    from netrattler_builder_engine import select_player_enrichment_candidates
+    first = _enrichment_receipt()
+    homonym = dict(first, player_id="88", quote_id="kambi:ub:40:41:42:84")
+    anon = _legacy_enrichment(first["player"])
+    unrelated = _legacy_enrichment("Other Player")
+    stats = {}
+    selected = select_player_enrichment_candidates([first, homonym, anon, unrelated],
+                                                    4, str.lower, stats=stats)
+    assert selected == [unrelated]
+    assert stats["ambiguous_native_name"] == 3
+    same_player_second_fixture = dict(first, fixture_id="101", quote_id="kambi:ub:50:51:52:43")
+    selected = select_player_enrichment_candidates([first, same_player_second_fixture, anon], 3, str.lower)
+    assert len(selected) == 2
+    assert first in selected and same_player_second_fixture in selected
+
+
+def test_actual_enrichment_removes_ambiguous_rows_before_downstream_builder(monkeypatch):
+    from unittest.mock import Mock
+    first = _enrichment_receipt(model_prob=.8, probability_source="model", games=15)
+    homonym = dict(first, player_id="88", quote_id="kambi:ub:40:41:42:84")
+    anonymous = _legacy_enrichment(first["player"], model_prob=.8, probability_source="model")
+    rows = [first, homonym, anonymous]
+    report, load, predict, empirical, history = _run_model_plan(
+        monkeypatch, rows, model_for=Mock(return_value="test"), line_models={}, loaded=1, cap=3)
+    assert rows == []
+    assert report["ambiguous_native_name"] == 3
+    assert report["eligible"] == report["enriched"] == 0
+    for call in (load, predict, empirical, history):
+        call.assert_not_called()
