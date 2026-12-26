@@ -350,6 +350,166 @@ def builder_pool_quote_counts(rows: Iterable[Dict[str, Any]]) -> Dict[str, int]:
     return counts
 
 
+def select_player_enrichment_candidates(rows, cap, normalize_name, *, now=None, stats=None):
+    """Allocate an existing ML budget without starving resolved provider rows.
+
+    Receipt-shaped rows alone never qualify for a card. Prioritize only the
+    current exact output contracts of the existing Kambi->API-Football resolver
+    and SGO native parser; the unchanged model, L15 and visual gates still
+    decide whether any resulting leg is eligible. No I/O or extra budget.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    def utc(value):
+        try:
+            stamp = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
+            return stamp.astimezone(timezone.utc) if stamp.tzinfo and stamp.utcoffset() is not None else None
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    now = now if now is not None else datetime.now(timezone.utc)
+    if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("timezone-aware clock required")
+
+    # Use the existing pre-match card age; the resolver's 15-minute
+    # issuance limit is checked at its source, not re-applied after a scan.
+    try:
+        age_minutes = float(os.getenv("NETRATTLER_QUOTE_MAX_AGE_MIN", "720"))
+        max_age = timedelta(minutes=age_minutes) if math.isfinite(age_minutes) and age_minutes >= 0 else None
+    except (TypeError, ValueError, OverflowError):
+        max_age = None
+
+    excluded = {
+        "btts", "btts_ht", "over_goals", "result", "double_chance",
+        "team_corners", "match_corners", "team_cards", "match_cards",
+        "match_goals", "half_goals_1st", "half_goals_2nd",
+    }
+
+    def resolved(row, category, line):
+        if builder_pool_quote_counts([row])["receipt_fields_present"] != 1:
+            return None
+        if row.get("odds_observed") is not True or isinstance(row.get("line"), bool):
+            return None
+        fields = ("fixture_id", "home_id", "away_id", "player_id", "player_team_id", "quote_id")
+        ids = tuple(str(row.get(k) or "").strip() for k in fields)
+        fixture, home, away, player, team, quote = ids
+        if team not in (home, away):
+            return None
+        source = str(row.get("source") or "")
+        provider = str(row.get("fixture_provider") or "")
+        starts = [utc(row[k]) for k in ("kickoff", "commence_time", "_kickoff", "kickoff_utc",
+                  "fixture_kickoff", "kickoff_at", "ko") if row.get(k)]
+        observed = utc(row.get("quote_observed_at"))
+        if not starts or None in starts or len(set(starts)) != 1 or observed is None:
+            return None
+        kickoff = starts[0]
+        if max_age is None or not observed <= now < kickoff or now - observed > max_age:
+            return None
+        names = str(row.get("match") or "").split(" vs ")
+        if len(names) != 2 or not row.get("team") or normalize_name(names[0]) == normalize_name(names[1]):
+            return None
+        selected = names[0 if team == home else 1]
+        from netrattler_crest_identity import same_club
+        if same_club(names[0], names[1]) or not same_club(row["team"], selected):
+            return None
+        # Both existing producers encode native outcome identity. A name-only
+        #/synthetic/bare receipt-shaped row is not promoted to this priority.
+        market = str(row.get("market") or "")
+        over = re.search(r"\bOver\s+(\d+\.5)\s*$", market, re.I)
+        if provider == "apifootball" and source.startswith("kambi_"):
+            brand = source.removeprefix("kambi_")
+            token = quote.split(":")
+            from netrattler_prop_routing import valid_market
+            if (row.get("bookmaker") not in (None, "", source)
+                    or not re.fullmatch(r"[a-z0-9]+", brand) or not valid_market(category, market)
+                    or len(token) != 6 or token[:2] != ["kambi", brand]
+                    or not all(re.fullmatch(r"[1-9][0-9]*", x)
+                               for x in (*ids[:5], *token[2:]))):
+                return None
+            # The existing Kambi bridge rewrites native half-line to explicit
+            # N+ count, never infer it for an arbitrary integer/Asian market.
+            if not over or float(over.group(1)) + .5 != line:
+                return None
+        elif provider == "sportsgameodds" and source.startswith("sgo_"):
+            from netrattler_sgo_props import STAT_CATEGORY
+            book = source.removeprefix("sgo_")
+            prefix, suffix = fixture + ":", ":" + book
+            if (not book or row.get("bookmaker") != source
+                    or not quote.startswith(prefix) or not quote.endswith(suffix)
+                    or len(quote) <= len(prefix) + len(suffix)):
+                return None
+            stat = market.split(" ", 1)[0]
+            if STAT_CATEGORY.get(stat) != category:
+                return None
+            if over:
+                if float(over.group(1)) + .5 != line:
+                    return None
+            elif not (market == stat + " 1+" and line == 1):
+                return None
+        else:
+            return None
+        return (provider, fixture, home, away, player, team, source, quote,
+                observed.isoformat(), kickoff.isoformat(), category, line,
+                market, float(row["odds"]))
+
+    eligible = []
+    # Legacy dedupe used names before checking receipt. Keep its behaviour
+    # when no exact producer-backed row exists, and preserve distinct original
+    # native receipts rather than collapsing them by a display key.
+    identities = {}
+    for row in rows:
+        try:
+            odds = float(row.get("odds") or 0)
+            if not math.isfinite(odds) or odds <= 1:
+                continue
+            player = str(row.get("player") or "").strip()
+            category = str(row.get("category") or "").strip()
+            if not player or category in excluded:
+                continue
+            line = float(row.get("line") or .5)
+            if not math.isfinite(line):
+                continue
+            key = (normalize_name(player), str(row.get("match") or ""), category, line)
+        except (KeyError, TypeError, ValueError, OverflowError, AttributeError):
+            continue
+        try:
+            proof = resolved(row, category, line)
+        except (KeyError, TypeError, ValueError, OverflowError, AttributeError):
+            proof = None  # retain the existing anonymous ranking path
+        eligible.append((row, key, proof))
+        if proof is not None:
+            identities.setdefault(key[0], set()).add((proof[0], proof[4]))
+    # Name-keyed ML cannot safely privilege homonymous native IDs from
+    # different players/providers. Keep the original legacy decision there.
+    promoted = {key for _, key, proof in eligible
+                if proof is not None and len(identities[key[0]]) == 1}
+    seen_proofs, seen_legacy, ranked = set(), set(), []
+    for row, key, proof in eligible:
+        if key in promoted:
+            if proof is None or proof in seen_proofs:
+                continue
+            seen_proofs.add(proof)
+            priority = True
+        else:
+            if key in seen_legacy:
+                continue
+            seen_legacy.add(key)
+            priority = False
+        ranked.append((row, priority))
+    def rank(item):
+        row, priority = item
+        try:
+            games = int(float(row.get("games") or 0))
+        except (TypeError, ValueError, OverflowError):
+            games = 0
+        return (not priority, -games, abs(float(row["odds"]) - 2.0))
+    ranked.sort(key=rank)
+    selected = ranked[:max(0, cap)]
+    if stats is not None:
+        stats["receipt_candidates"] = sum(priority for _, priority in ranked)
+        stats["receipt_selected"] = sum(priority for _, priority in selected)
+    return [row for row, _ in selected]
+
 def select_builder_window_cohort(rows, contexts, target_day, win_start, win_end, *, now):
     """Reuse one engine call: tomorrow only if its verified cohort is exclusive.
 
