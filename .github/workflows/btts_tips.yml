@@ -126,11 +126,11 @@ jobs:
               out.write('ready='+str(ready).lower()+'\n')
           print('MASTER_READY' if ready else 'MASTER_UPLOAD_REQUIRED: '+str(MASTER))
           PY
-      # Scheduled approved main runs execute this exact suite on the runtime runner,
-      # before any send, so repeating it here costs two minutes without adding coverage.
-      # All non-production, push and manual paths keep the independent offline QA.
+      # Scheduled or explicitly publishing manual approved main runs execute this
+      # exact suite on the runtime runner before any send. Avoid duplicating it.
+      # All non-production, push and non-publishing manual paths keep offline QA.
       - name: Strict stadium and team-form offline QA on non-production paths
-        if: ${{ github.event_name != 'schedule' || github.ref != 'refs/heads/main' || steps.stadium-master.outputs.ready != 'true' || !(vars.NETRATTLER_TG_PRODUCTION_APPROVED == 'true' || (vars.NETRATTLER_TG_PRODUCTION_APPROVED == '' && steps.owner-release.outputs.approved == 'true')) }}
+        if: ${{ !(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish_telegram == true)) || github.ref != 'refs/heads/main' || steps.stadium-master.outputs.ready != 'true' || !(vars.NETRATTLER_TG_PRODUCTION_APPROVED == 'true' || (vars.NETRATTLER_TG_PRODUCTION_APPROVED == '' && steps.owner-release.outputs.approved == 'true')) }}
         run: python -m pytest -q -rs test_netrattler_stadium_portrait.py test_netrattler_card_team_form.py
       - name: Verify no send capability was granted
         run: echo 'NETRATTLER_OWNER_CARD_QA_PASS - NO TELEGRAM OR DATABASE WRITES'
