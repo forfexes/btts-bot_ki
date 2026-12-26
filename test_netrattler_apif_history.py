@@ -1430,3 +1430,75 @@ def test_prior_signed_empty_survives_later_status_increase_only():
     cycle("resume",restored)
     assert cycle("malformed_empty",new_cache()) == b""
     assert cycle("other_pause",new_cache()) == b""
+
+
+def test_scheduled_smaller_team_cap_keeps_complete_conflict_inventory_before_write():
+    import netrattler_apif_history as h
+    from pathlib import Path
+    from datetime import timedelta
+    from copy import deepcopy
+    workflow=(Path(__file__).with_name(".github")/"workflows"/"netrattler_apif_history.yml").read_text()
+    assert "APIF_HISTORY_MAX_TEAMS: ${{ github.event_name == 'schedule' && '32' || '200' }}" in workflow
+    assert "APIF_HISTORY_MAX_CALLS: '5000'" in workflow
+    assert "APIF_HISTORY_MAX_PLAYER_ROWS: '40000'" in workflow
+
+    now=datetime.now(timezone.utc)
+    upcoming=[_extension_fixture(10000+i,now,100+2*i,101+2*i,"NS") for i in range(60)]
+    past=now-timedelta(days=2)
+    history={tid:_extension_fixture(20000+tid,past,tid,1000+tid) for tid in range(100,220)}
+    conflict=_extension_fixture(9999,past,100,101)
+    other=deepcopy(conflict); other["goals"]["home"]=2
+    def cycle(team_cap,stop_after=None):
+        imp=Importer.__new__(Importer);imp.calls=0;imp.max_calls=5000;imp.initial_mb=100
+        imp.capacity=Mock(return_value=100);imp.rest=Mock(return_value=[])
+        calls=[]; writes=[]
+        def save(table,rows,conflict_key):
+            writes.append((table,deepcopy(rows),conflict_key))
+            return len(rows)
+        imp.save=Mock(side_effect=save)
+        def api(path,params,**kwargs):
+            calls.append((path,dict(params)));imp.calls+=1
+            if stop_after is not None and imp.calls>stop_after:
+                raise h.HistoryQuotaPaused("synthetic_quota_guard")
+            if "date" in params:
+                return upcoming if params["date"]==now.date().isoformat() else []
+            if "team" in params:
+                tid=params["team"]
+                return [history[tid]]+([conflict] if tid==100 else [other] if tid==101 else [])
+            fid=params["fixture"]
+            assert fid!=9999
+            # Discovery for the chosen cap must be complete before *any* details.
+            assert len([p for name,p in calls if "team" in p])==team_cap
+            fx=history[fid-20000]
+            ids=[fx["teams"][s]["id"] for s in ("home","away")]
+            if path=="/fixtures/players":
+                return [{"team":{"id":tid},"players":[{"player":{"id":tid*100+i,"name":f"Player {tid} {i}"},
+                         "statistics":[{"games":{"minutes":90},"shots":{"total":0}}]} for i in range(1,12)]}
+                        for tid in ids]
+            assert path=="/fixtures/statistics"
+            return [{"team":{"id":tid},"statistics":[{"type":"Corner Kicks","value":2}]} for tid in ids]
+        imp.api=api
+        with patch.dict(os.environ,{"APIF_HISTORY_MAX_TEAMS":str(team_cap),"APIF_HISTORY_MAX_PLAYER_ROWS":"40000",
+                                     "APIF_HISTORY_PLAYER_EXTENSION":"0","APIF_HISTORY_WINDOW_PILOT":"0",
+                                     "APIF_CAPTURE_COMPACT_PROOF":"0"}):
+            try:
+                report=imp.run()
+            except h.HistoryQuotaPaused as exc:
+                assert str(exc)=="synthetic_quota_guard"
+                report=None
+        targets=[p["team"] for _,p in calls if "team" in p]
+        player_ids={r["match_id"] for table,rows,_ in writes if table=="fplci_player_match" for r in rows}
+        corner_ids={r["fixture_id"] for table,rows,_ in writes if table=="netrattler_api_corner_history" for r in rows}
+        return report,targets,player_ids,corner_ids,calls
+
+    report,targets,players,corners,calls=cycle(32)
+    assert report["teams"]==32 and report["available_player_fixtures"]==32
+    assert targets==list(range(100,132))
+    assert len(players)==len(corners)==32 and 9999 not in corners and "apif:9999" not in players
+    assert report["api_calls"]==3+32+2*32
+    # 87 completed calls, then synthetic guard stops on next attempt.
+    report,targets,players,corners,_=cycle(32,87)
+    assert report is None and len(targets)==32 and len(players)==len(corners)==26
+    report,targets,players,corners,calls=cycle(200,87)
+    assert report is None and len(targets)==85 and not players and not corners
+    assert not any("fixture" in p for _,p in calls)
