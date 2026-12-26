@@ -576,8 +576,23 @@ class Importer:
             raise RuntimeError('History import paused: database capacity reserve')
         return mb
 
+    def _api_http_session(self):
+        # One connection pool for this sequential, single-key provider only.
+        # Database transport stays unchanged and never uses this session.
+        if getattr(self, "_api_session", None) is None:
+            self._api_session = requests.Session()
+        return self._api_session
+
+    def _close_api_session(self):
+        session = getattr(self, "_api_session", None)
+        self._api_session = None
+        if session is not None:
+            session.close()
+
     def api(self, path, params):
         self._last_api_outcome = None
+        if path not in ("/fixtures", "/fixtures/players", "/fixtures/statistics"):
+            raise ValueError("Unsupported history API endpoint")
         if self.calls >= self.max_calls:
             raise RuntimeError('History API budget reached')
         r = None
@@ -587,13 +602,24 @@ class Importer:
                 return []  # a retry may not exceed the same actual request cap
             self.calls += 1
             try:
-                r = requests.get(BASE + path, headers={'x-apisports-key': self.api_key}, params=params, timeout=25)
+                session = self._api_http_session()
+                # No provider cookies are needed; retain the old stateless request
+                # semantics while reusing only the underlying connection.
+                session.cookies.clear()
+                try:
+                    r = session.get(BASE + path, headers={'x-apisports-key': self.api_key},
+                                    params=params, timeout=25, allow_redirects=False)
+                finally:
+                    session.cookies.clear()
                 break
             except (requests.exceptions.Timeout, requests.exceptions.ConnectionError):
                 if attempt == 1:
                     print('API timeout, skipping call:', path)
                     self._last_api_outcome = "transport_unavailable"
                     return []
+        # Never follow redirects that could pass the API key to another origin.
+        if 300 <= r.status_code < 400:
+            raise RuntimeError(f"API-Football HTTP {r.status_code}")
         result = checked_response(r)
         reason = empty_fixture_envelope_reason(r, path, params, result)
         self._last_api_outcome = "explicit_empty" if reason is None else "provider_response"
@@ -622,6 +648,12 @@ class Importer:
         return len(r.json())
 
     def run(self):
+        try:
+            return self._run()
+        finally:
+            self._close_api_session()
+
+    def _run(self):
         self._empty_detail_envelopes = {}
         today = datetime.now(timezone.utc).date()
         upcoming, upcoming_seen, upcoming_conflicts = {}, {}, set()
