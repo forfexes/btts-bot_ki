@@ -117,15 +117,26 @@ def parse_players(resp, fx):
     return rows
 
 
-def verified_daily_player_rows(payload, fx, day):
+def verified_daily_player_rows(payload, fx, day, rejection=None):
     """Only import independently identified two-sided participation blocks.
 
     A missing metric on an observed positive-minute player remains unknown.
     A fixture with an incomplete/contradictory squad must not become known
     merely because a few rows could be parsed.
     """
-    if _daily_identity(fx, day) is None or not isinstance(payload, list) or len(payload) != 2:
+    def reject(reason):
+        if rejection is not None and not rejection:
+            rejection.append(reason)
         return []
+
+    if _daily_identity(fx, day) is None:
+        return reject("fixture_identity")
+    if not isinstance(payload, list):
+        return reject("response_shape")
+    if not payload:
+        return reject("empty_response")
+    if len(payload) != 2:
+        return reject("team_block_count")
     expected = {fx["teams"][side]["id"]: fx["teams"][side]["name"] for side in ("home", "away")}
     seen_teams, seen_players, normalized = set(), set(), []
     # Only known numeric fields used by parse_players; invalid/missing values
@@ -135,47 +146,49 @@ def verified_daily_player_rows(payload, fx, day):
               "cards": ("yellow", "red"), "tackles": ("total",), "passes": ("total",)}
     for block in payload:
         if not isinstance(block, dict) or not isinstance(block.get("team"), dict):
-            return []
+            return reject("team_block_shape")
         tid = block["team"].get("id")
         players = block.get("players")
-        if not _native_id(tid) or tid not in expected or tid in seen_teams or not isinstance(players, list):
-            return []
+        if not _native_id(tid) or tid not in expected or tid in seen_teams:
+            return reject("team_identity")
+        if not isinstance(players, list):
+            return reject("player_block_shape")
         seen_teams.add(tid)
         played = []
         for p in players:
             if not isinstance(p, dict) or not isinstance(p.get("player"), dict):
-                return []
+                return reject("player_row_shape")
             person, stats = p["player"], p.get("statistics")
             pid, name = person.get("id"), person.get("name")
             if (not _native_id(pid) or pid in seen_players
                     or not isinstance(name, str) or not name.strip()
                     or not isinstance(stats, list) or len(stats) != 1 or not isinstance(stats[0], dict)):
-                return []
+                return reject("player_identity_or_statistics_shape")
             seen_players.add(pid)
             s, g = stats[0], stats[0].get("games")
             if not isinstance(g, dict) or "minutes" not in g:
-                return []
+                return reject("participation_missing")
             raw_minutes = g["minutes"]
             minutes = _stat(raw_minutes)
             if raw_minutes is not None and minutes is None:
-                return []
+                return reject("participation_invalid")
             for group, fields in groups.items():
                 metric = s.get(group)
                 if metric is not None and not isinstance(metric, dict):
-                    return []
+                    return reject("metric_group_shape")
                 if not minutes and metric and any((_stat(metric.get(f)) or 0) > 0 for f in fields):
-                    return []
+                    return reject("participation_stat_conflict")
             if minutes:
                 played.append(p)
         if len(played) < 11:
-            return []
+            return reject("positive_minutes_below_eleven")
         # Bind the team name to the exact native fixture ID, never use a
         # missing or conflicting display name from the player block.
         normalized.append({"team": {"id": tid, "name": expected[tid]}, "players": played})
     if seen_teams != set(expected):
-        return []
+        return reject("team_identity")
     rows = parse_players(normalized, fx)
-    return rows if len(rows) == sum(len(block["players"]) for block in normalized) else []
+    return rows if len(rows) == sum(len(block["players"]) for block in normalized) else reject("normalized_row_count")
 
 
 def post_with_retry(url, rows, headers, tries=4, pause=3.0):
@@ -343,7 +356,7 @@ def report_suspended():
         print(f"diag not saved: {type(exc).__name__}")
 
 
-def fetch_players(H, fixture_id, wait=65, budget=None):
+def fetch_players(H, fixture_id, wait=65, budget=None, rejection=None):
     """Spielerdaten holen; bei rateLimit (Minutenkontingent) einmal warten und wiederholen."""
     import time
     for attempt in (0, 1):
@@ -359,8 +372,12 @@ def fetch_players(H, fixture_id, wait=65, budget=None):
             if isinstance(params, dict) and "fixture" in params:
                 echoed = params["fixture"]
                 if isinstance(echoed, bool) or str(echoed) != str(fixture_id):
+                    if rejection is not None:
+                        rejection.append("envelope_fixture_mismatch")
                     return []
             if "results" in body and (isinstance(body["results"], bool) or str(body["results"]) != str(len(rows))):
+                if rejection is not None:
+                    rejection.append("envelope_result_count_mismatch")
                 return []
             return rows
         except RuntimeError as e:
@@ -591,6 +608,7 @@ def run():
     known = fetch_known_fixture_ids(ids)
     saved = 0
     partial = 0
+    rejection_counts = {}
     selected = pick_fixtures(candidates, known, budget[0])
     provider_stopped = False
     print(f"daily eligible fixtures={len(candidates)} selected={len(selected)} existing_markers={len(known)}; existing fixture IDs are skipped, historical completeness unverified")
@@ -599,7 +617,10 @@ def run():
             provider_stopped = True
             break
         try:
-            rows = verified_daily_player_rows(fetch_players(H, fx["fixture"]["id"], budget=budget), fx, d)
+            rejection = []
+            rows = verified_daily_player_rows(
+                fetch_players(H, fx["fixture"]["id"], budget=budget, rejection=rejection),
+                fx, d, rejection=rejection)
         except RuntimeError as e:
             if is_rate_limited(e):
                 # Minutenlimit trotz Wartezeit: bereits gespeicherte Spiele bleiben, Rest folgt im naechsten Lauf.
@@ -613,7 +634,9 @@ def run():
             raise RuntimeError("API-Football player response rejected") from None
         if not rows:
             partial += 1
-            print(f"::warning::API-Football fixture {fx['fixture']['id']} incomplete or invalid player blocks; not written")
+            reason = rejection[0] if rejection else "unclassified"
+            rejection_counts[reason] = rejection_counts.get(reason, 0) + 1
+            print(f"::warning::API-Football fixture {fx['fixture']['id']} incomplete or invalid player blocks; not written; reason={reason}")
         if rows:
             p = post_with_retry(f"{SB}/rest/v1/apif_player_match", rows,
                                 _sb({"Prefer": "resolution=ignore-duplicates,return=minimal"}))
@@ -621,6 +644,10 @@ def run():
             saved += len(rows)
     if not provider_stopped and os.getenv("APIF_REPAIR_RECENT_SHOTS") == "1":
         repair_recent_shots(H, today, budget)
+    print("daily player block rejection counts:", " ".join(
+        f"{reason}={count}" for reason, count in sorted(rejection_counts.items())) or "none")
+    if selected and saved == 0:
+        print("::warning::Daily player import observed zero valid rows; data availability not verified")
     print("rows", saved, "submitted and acknowledged (not independently counted inserts); partial_or_invalid_fixtures", partial)
     return saved
 
