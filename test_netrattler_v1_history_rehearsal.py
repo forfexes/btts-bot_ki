@@ -93,6 +93,7 @@ class RehearsalTest(unittest.TestCase):
             lambda x: fixture(x)["fixture"].update(date="2026-10-14T01:00:00Z"),
             lambda x: x["receipts"]["1"]["players"].update(errors={"requests": "limit"}),
             lambda x: x["receipts"]["1"]["players"].update(parameters={"fixture": "2"}),
+            lambda x: x["receipts"]["1"]["players"].update(parameters={"fixture": True}),
             lambda x: x["receipts"]["1"]["players"].update(paging={"current": 1, "total": 2}),
             lambda x: x["receipts"]["1"]["players"].update(results=99),
             lambda x: x["receipts"]["1"]["players"]["response"][1]["players"].append(deepcopy(player(x))),
@@ -129,7 +130,7 @@ class RehearsalTest(unittest.TestCase):
             original = json.dumps(sample())
             path.write_text(original)
             cli = Path(r.__file__)
-            proc = subprocess.run([sys.executable, str(cli), str(path)], check=True,
+            proc = subprocess.run([sys.executable, "-S", str(cli), str(path)], check=True,
                                   capture_output=True, text=True)
             self.assertEqual(json.loads(proc.stdout)["anticipated_total_requests"], 2)
             self.assertEqual(path.read_text(), original)
