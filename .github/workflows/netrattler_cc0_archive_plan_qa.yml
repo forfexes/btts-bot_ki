@@ -1,0 +1,24 @@
+name: NETRATTLER CC0 archive input planner offline QA
+on:
+  pull_request:
+    paths:
+      - netrattler_cc0_archive_plan.py
+      - test_netrattler_cc0_archive_plan.py
+      - netrattler_free_archive.py
+      - .github/workflows/netrattler_cc0_archive_plan_qa.yml
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install pytest
+      - run: python -m pytest -q test_netrattler_cc0_archive_plan.py test_netrattler_free_archive.py
