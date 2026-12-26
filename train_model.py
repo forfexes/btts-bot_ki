@@ -1751,6 +1751,7 @@ def load_player_prop_training_frame():
     # nor a median derived from future teams. Resolve conflicts fail-closed.
     from bisect import bisect_left
     _elo_by_day = {}
+    neutral_absent_elo = False
     try:
         _erows = _safe_rest_get("team_elo_history",
             {"select": "team_name,elo,rating_date", "order": "rating_date.desc"},
@@ -1773,6 +1774,9 @@ def load_player_prop_training_frame():
             except (TypeError, ValueError, OverflowError):
                 continue
             _elo_by_day.setdefault(_tn, {}).setdefault(_day, set()).add(_rating)
+        # Only a completed read/explicit unavailable return and no valid dated
+        # rows can prove the neutral convention used by this training frame.
+        neutral_absent_elo = not _elo_by_day and (_erows is None or isinstance(_erows, list))
     except TrainingReadError:
         raise
     except Exception:
@@ -1880,6 +1884,8 @@ def load_player_prop_training_frame():
 
     if "match_date" in out.columns:
         out = out.sort_values("match_date", kind="stable").reset_index(drop=True)  # chronological for the holdout
+    if neutral_absent_elo:
+        out.attrs["elo_context"] = "neutral_absent"
     print(f"   ✅ Player-Prop Trainingsframe: {len(out)} Spieler-Matches")
     return out
 
@@ -1949,6 +1955,13 @@ def train_player_prop_model(dfp, stat, line, model_name):
         "trained_at": datetime.now(timezone.utc).isoformat(),
         "training_fingerprint": _TRAINING_FINGERPRINT or None,
     }
+    # Metadata applies to this exact fitted subset, not other models or
+    # historical registry rows. Verify all actual feature values first.
+    if (dfp.attrs.get("elo_context") == "neutral_absent"
+            and (d["elo_diff"] == 0.0).all() and (d["opponent_elo"] == ELO_BASE).all()
+            and d["is_home"].isin((0.0, 0.5, 1.0)).all()
+            and (d["is_favorite"] == d["is_home"]).all()):
+        meta["elo_context"] = "neutral_absent"
     return calibrated, meta
 
 

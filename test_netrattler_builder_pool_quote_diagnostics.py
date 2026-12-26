@@ -192,10 +192,12 @@ def test_actual_ml_enrichment_keeps_existing_cap_and_source_receipt(monkeypatch)
     model_load = Mock(return_value=1)
     predict = Mock(return_value=.65)
     empirical = Mock(return_value=.65)
+    neutral_context = Mock(side_effect=AssertionError("unmarked legacy model must not use neutral role override"))
     monkeypatch.setitem(sys.modules, "netrattler_ml_player", SimpleNamespace(
         load_player_models=model_load, predict_player_prop=predict,
         empirical_player_prop_probability=empirical, model_for=lambda *a: "test_model",
-        _LINE_MODELS={"shots": {1.5: "test_model"}}, player_model_load_status=lambda: {}))
+        _LINE_MODELS={"shots": {1.5: "test_model"}}, player_model_load_status=lambda: {},
+        model_uses_neutral_elo=Mock(return_value=False), neutral_elo_model_context=neutral_context))
     monkeypatch.setitem(sys.modules, "netrattler_role_context", SimpleNamespace(
         load_team_elo=Mock(), team_elo=lambda *a: 1500, favorite=lambda *a: None))
     import netrattler_builder_engine as engine
@@ -210,6 +212,7 @@ def test_actual_ml_enrichment_keeps_existing_cap_and_source_receipt(monkeypatch)
     exec(compile(ast.Module(body=[func],type_ignores=[]), "<actual-entrypoint>", "exec"), ns)
     before = dict(exact)
     result = ns[func.name]([anonymous, other, exact])
+    neutral_context.assert_not_called()
     assert result["eligible"] == result["enriched"] == 1
     assert result["receipt_candidates"] == result["receipt_selected"] == 1
     assert exact["games"] == 15 and exact["model_prob"] == .65
@@ -347,10 +350,12 @@ def _run_model_plan(monkeypatch, rows, *, model_for, line_models, loaded, cap):
     load=Mock(return_value=loaded)
     predict=Mock(return_value=None)
     empirical=Mock(return_value=.60)
+    neutral_context=Mock(side_effect=AssertionError("unmarked legacy model must not use neutral role override"))
     monkeypatch.setitem(sys.modules,"netrattler_ml_player",SimpleNamespace(
         load_player_models=load,predict_player_prop=predict,
         empirical_player_prop_probability=empirical,model_for=model_for,
-        _LINE_MODELS=line_models,player_model_load_status=lambda:{}))
+        _LINE_MODELS=line_models,player_model_load_status=lambda:{},
+        model_uses_neutral_elo=Mock(return_value=False),neutral_elo_model_context=neutral_context))
     monkeypatch.setitem(sys.modules,"netrattler_role_context",SimpleNamespace(
         load_team_elo=Mock(),team_elo=lambda *a:1500,favorite=lambda *a:None))
     monkeypatch.setattr(engine,"LEG_HISTORY",{})
@@ -361,6 +366,7 @@ def _run_model_plan(monkeypatch, rows, *, model_for, line_models, loaded, cap):
         get_supabase_player_avg_stats=lambda p:{"shots":{"avg":2,"games":15}},_GL_DEBUG={})
     exec(compile(ast.Module(body=[fn],type_ignores=[]),"<actual planner>","exec"),ns)
     report=ns[fn.name](rows)
+    neutral_context.assert_not_called()
     return report,load,predict,empirical,history
 
 
