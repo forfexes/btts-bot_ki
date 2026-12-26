@@ -15,6 +15,27 @@ from typing import Any, Dict, List
 from urllib.parse import urlparse
 
 
+# Explicitly blocked upstream hosts: never use a browser as an alternate route.
+_BROWSER_BLOCKED_DOMAINS = ("fbref.com", "sofascore.com")
+
+
+def browser_target_host(url: str):
+    try:
+        parsed = urlparse(str(url or ""))
+        if parsed.scheme not in ("https", "http") or not parsed.hostname:
+            return None
+        host = parsed.hostname.rstrip(".").lower()
+        if any(host == domain or host.endswith("." + domain) for domain in _BROWSER_BLOCKED_DOMAINS):
+            return None
+        return host
+    except ValueError:
+        return None
+
+
+def browser_source_key(host):
+    return host.removeprefix("www.")
+
+
 def _bounded_int(name: str, default: int, high: int) -> int:
     try:
         return max(0, min(high, int(os.environ.get(name, str(default)))))
@@ -155,17 +176,13 @@ def install(bot: Any) -> None:
         # Minimal, non-sensitive browser telemetry: hostname only; never
         # persist rendered HTML, query parameters, cookies or credentials.
         stats = {"used": 0, "first": None, "warned": False,
-                 "hosts": {}, "useful": 0, "empty": 0}
+                 "hosts": {}, "nonempty_html": 0, "empty": 0}
 
         def browser(url: str, wait_for=None, timeout=8000):
             if not bot.PLAYWRIGHT_AVAILABLE or max_pages == 0:
                 return None
-            parsed = urlparse(str(url or ""))
-            if parsed.scheme not in ("https", "http") or not parsed.hostname:
-                return None
-            if parsed.hostname == "fbref.com" or parsed.hostname.endswith(".fbref.com"):
-                # The caller only launches a browser here after an explicit
-                # 403/429; do not try to defeat the upstream access restriction.
+            host = browser_target_host(url)
+            if host is None or browser_source_key(host) in getattr(bot, "_PW_REFUSED_HOSTS", ()):
                 return None
             elapsed = 0 if stats["first"] is None else time.monotonic() - stats["first"]
             if stats["used"] >= max_pages or elapsed >= seconds:
@@ -174,18 +191,17 @@ def install(bot: Any) -> None:
                     by_host = ",".join(f"{host}:{count}" for host, count in sorted(stats["hosts"].items()))
                     bot.log(
                         f"Playwright browser budget reached ({stats['used']} pages / {seconds}s); "
-                        f"hosts={by_host or 'none'} useful={stats['useful']} empty={stats['empty']}; "
+                        f"hosts={by_host or 'none'} nonempty_html={stats['nonempty_html']} empty={stats['empty']}; parsed_rows=unknown; "
                         "using other sources", "WARN"
                     )
                 return None
             if stats["first"] is None:
                 stats["first"] = time.monotonic()
             stats["used"] += 1
-            host = parsed.hostname.lower()
             stats["hosts"][host] = stats["hosts"].get(host, 0) + 1
             result = current(url, wait_for=wait_for, timeout=min(int(timeout), 8000))
             if result:
-                stats["useful"] += 1
+                stats["nonempty_html"] += 1
             else:
                 stats["empty"] += 1
             return result

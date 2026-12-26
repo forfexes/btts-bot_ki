@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Regression: Chromium remains bounded, and ESPN 400 cannot corrupt fixtures."""
 import unittest
+import ast
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -85,7 +87,7 @@ class BrowserRuntimeTests(unittest.TestCase):
         # Only hosts and outcomes are logged, never page paths or query tokens.
         summary = bot.log.call_args.args[0]
         self.assertIn("hosts=example.org:2", summary)
-        self.assertIn("useful=2 empty=0", summary)
+        self.assertIn("nonempty_html=2 empty=0; parsed_rows=unknown", summary)
         self.assertNotIn("/one", summary)
         self.assertNotIn("/two", summary)
         runtime.install(bot)
@@ -107,7 +109,7 @@ class BrowserRuntimeTests(unittest.TestCase):
         msg = bot.log.call_args.args[0]
         self.assertIn("sports.example.org:1", msg)
         self.assertIn("stats.example.org:1", msg)
-        self.assertIn("useful=1 empty=1", msg)
+        self.assertIn("nonempty_html=1 empty=1; parsed_rows=unknown", msg)
         self.assertNotIn("q=private", msg)
         self.assertNotIn("/public", msg)
 
@@ -168,6 +170,29 @@ class BrowserRuntimeTests(unittest.TestCase):
         self.assertEqual(AdvancedPropsManager._requests, 4)
         bot.log.assert_not_called()
 
+    def test_known_disabled_sofascore_never_launches_browser(self):
+        bot, _ = self.make_bot(SimpleNamespace(ok=False, status_code=403))
+        original = bot.scrape_with_playwright
+        with (patch.dict("os.environ", {"NETRATTLER_PLAYWRIGHT_ENABLED": "true"}),
+              patch.object(runtime.importlib.util, "find_spec", return_value=object())):
+            runtime.install(bot)
+        for url in ("https://sofascore.com/", "https://api.sofascore.com/",
+                    "https://WWW.SOFASCORE.COM./football/"):
+            self.assertIsNone(bot.scrape_with_playwright(url))
+        original.assert_not_called()
+        self.assertEqual(bot.scrape_with_playwright._ntr_browser_stats["used"], 0)
+
+    def test_wrapper_pauses_refused_host_before_budget(self):
+        bot, _ = self.make_bot(SimpleNamespace(ok=False, status_code=403))
+        bot._PW_REFUSED_HOSTS = {"example.org"}
+        original = bot.scrape_with_playwright
+        with (patch.dict("os.environ", {"NETRATTLER_PLAYWRIGHT_ENABLED": "true"}),
+              patch.object(runtime.importlib.util, "find_spec", return_value=object())):
+            runtime.install(bot)
+        self.assertIsNone(bot.scrape_with_playwright("https://www.example.org/"))
+        original.assert_not_called()
+        self.assertEqual(bot.scrape_with_playwright._ntr_browser_stats["used"], 0)
+
     def test_browser_disabled_by_default(self):
         bot, _ = self.make_bot(SimpleNamespace(ok=False, status_code=403))
         with (patch.dict("os.environ", {"NETRATTLER_PLAYWRIGHT_ENABLED": "false"}),
@@ -176,6 +201,64 @@ class BrowserRuntimeTests(unittest.TestCase):
         self.assertFalse(bot.PLAYWRIGHT_AVAILABLE)
         self.assertIsNone(bot.scrape_with_playwright("https://example.org"))
         self.assertEqual(bot.scrape_with_playwright._ntr_browser_stats["used"], 0)
+
+
+class ActualLoaderTests(unittest.TestCase):
+    def make_loader(self, status, html="<html>ok</html>", final_url="https://example.org/first"):
+        # Execute the actual production loader body in an isolated namespace:
+        # no btts_bot import side effects, DB, real browser or source calls.
+        source = Path(__file__).with_name("btts_bot.py").read_text(encoding="utf-8")
+        node = next(node for node in ast.parse(source).body
+                    if isinstance(node, ast.FunctionDef) and node.name == "scrape_with_playwright")
+        page = Mock()
+        page.goto.return_value = SimpleNamespace(status=status, url=final_url)
+        page.content.return_value = html
+        browser = Mock()
+        browser.new_context.return_value.new_page.return_value = page
+        entered = SimpleNamespace(chromium=SimpleNamespace(launch=Mock(return_value=browser)))
+        context = Mock()
+        context.__enter__ = Mock(return_value=entered)
+        context.__exit__ = Mock(return_value=False)
+        env = dict(PLAYWRIGHT_AVAILABLE=True, PLAYWRIGHT_CACHE={}, _PW_REFUSED_HOSTS=set(),
+                   _PW_FAST_TIPS=False, _PW_ATTEMPTS=0, _PW_CALL_CAP_HIT=False,
+                   _PW_FIRST_CALL_TS=None, _PW_BUDGET_HIT=False, _PW_MAX_CALLS=4, _PW_BUDGET_SEC=45,
+                   sync_playwright=Mock(return_value=context), log=Mock())
+        exec(compile(ast.Module(body=[node], type_ignores=[]), "btts_bot.py", "exec"), env)
+        return env["scrape_with_playwright"], env, page, browser
+
+    def test_real_loader_refusal_never_reads_or_caches_then_pauses(self):
+        for status in (403, 429):
+            render, env, page, browser = self.make_loader(status)
+            self.assertIsNone(render("https://example.org/first"))
+            self.assertIsNone(render("https://www.example.org/second"))
+            self.assertEqual(page.goto.call_count, 1)
+            page.content.assert_not_called()
+            self.assertEqual(env["PLAYWRIGHT_CACHE"], {})
+            self.assertIn("example.org", env["_PW_REFUSED_HOSTS"])
+            self.assertIn(f"status={status}", env["log"].call_args.args[0])
+            browser.close.assert_called_once()
+
+    def test_real_loader_legitimate_empty_html_is_not_refused(self):
+        render, env, page, browser = self.make_loader(200, html="")
+        self.assertEqual(render("https://example.org/first"), "")
+        self.assertEqual(render("https://example.org/second"), "")
+        self.assertEqual(page.content.call_count, 2)
+        self.assertFalse(env["_PW_REFUSED_HOSTS"])
+
+    def test_real_loader_success_keeps_cache_and_selector(self):
+        render, env, page, browser = self.make_loader(200)
+        self.assertEqual(render("https://example.org/first", wait_for="#x"), "<html>ok</html>")
+        self.assertEqual(render("https://example.org/first"), "<html>ok</html>")
+        page.wait_for_selector.assert_called_once_with("#x", timeout=5000)
+        page.goto.assert_called_once()
+        browser.close.assert_called_once()
+
+    def test_real_loader_known_disabled_source_before_cache(self):
+        render, env, page, browser = self.make_loader(200)
+        env["PLAYWRIGHT_CACHE"]["pw_https://www.sofascore.com/"] = "<html>old</html>"
+        self.assertIsNone(render("https://www.sofascore.com/"))
+        page.goto.assert_not_called()
+        page.content.assert_not_called()
 
 
 if __name__ == "__main__":
