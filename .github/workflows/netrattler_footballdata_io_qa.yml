@@ -1,0 +1,20 @@
+name: Footballdata.io Offline Collector QA
+on:
+  pull_request:
+    paths:
+      - 'netrattler_footballdata_io.py'
+      - 'test_footballdata_io.py'
+      - '.github/workflows/netrattler_footballdata_io_qa.yml'
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install --prefer-binary requests pytest
+      - run: python -m pytest -q test_footballdata_io.py
