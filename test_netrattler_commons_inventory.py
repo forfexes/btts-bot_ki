@@ -65,5 +65,67 @@ class CommonsInventoryTests(unittest.TestCase):
             self.assertEqual([x["Spieler"] for x in rows],["B Name","C Name"])
             self.assertEqual(rows[0]["Position"],"DF")
 
+    def test_mononyms_require_independent_identity_not_name_or_metadata(self):
+        from unittest.mock import Mock
+        examples=[
+            ("Allan","File:Edgar Allan Poe.jpg"),
+            ("Arthur","File:King Arthur depiction.jpg"),
+            ("Neymar","File:Neymar Santos player 2026.jpg"),
+            ("Pelé","File:Pelé team photograph.jpg"),
+            ("Kaká","File:Kaká AC Milan.jpg"),
+            ("Jean-Pierre","File:Jean-Pierre match.jpg"),
+            ("Allan_Arthur","File:Allan Arthur match.jpg"),
+            ("Allan 9","File:Allan 9 shirt.jpg"),
+            ("Allan _","File:Allan player.jpg"),
+            ("球员","File:球员 team photograph.jpg"),
+        ]
+        for player,title in examples:
+            with self.subTest(player=player):
+                page={"title":title,"imageinfo":[{
+                    "url":"https://upload.wikimedia.org/wikipedia/commons/test.jpg",
+                    "extmetadata":{"LicenseShortName":{"value":"CC0"},
+                                   "Artist":{"value":"Photographer"},
+                                   "ImageDescription":{"value":player+" A Club"},
+                                   "Wikidata":{"value":"Q12345"}}}]}
+                # Metadata, team text and name are not a reviewed identity receipt.
+                self.assertIsNone(inv.candidate_row(player,"A Club",page))
+                session=Mock()
+                self.assertEqual(inv.search_commons(session,player,"A Club"),[])
+                session.get.assert_not_called()
+
+    def test_full_names_still_review_only(self):
+        page={"title":"File:Jean-Pierre Dubois match.jpg","imageinfo":[{
+            "url":"https://upload.wikimedia.org/wikipedia/commons/test.jpg",
+            "extmetadata":{"LicenseShortName":{"value":"CC0"},
+                           "Artist":{"value":"Photographer"}}}]}
+        row=inv.candidate_row("Jean-Pierre Dubois","A Club",page)
+        self.assertEqual(row["Pruefstatus"],"manuell_pruefen")
+        self.assertTrue(inv.has_full_name("Vinícius Júnior"))
+        self.assertFalse(inv.has_full_name(None))
+        self.assertFalse(inv.has_full_name("123 456"))
+
+    def test_inventory_marks_mononym_for_identity_without_query(self):
+        import csv
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import Mock, patch
+        with tempfile.TemporaryDirectory() as d:
+            source=Path(d)/"roster.csv"
+            output=Path(d)/"result.csv"
+            source.write_text("Player,Squad,Pos\nAllan,A Club,FW\nNeymar,B Club,FW\nA Name,C Club,DF\n",encoding="utf-8")
+            session=Mock()
+            session.get.return_value.json.return_value={}
+            with patch.object(inv,"search_commons",wraps=inv.search_commons) as search:
+                self.assertEqual(inv.build(source,output,limit=3,pause=0,session=session),0)
+                self.assertEqual(search.call_count,1)
+                self.assertEqual(inv.build(source,output,limit=3,pause=0,session=session,resume=True),0)
+                self.assertEqual(search.call_count,1)
+            self.assertEqual(session.get.call_count,1)
+            with output.open(encoding="utf-8-sig",newline="") as fh:
+                rows=list(csv.DictReader(fh))
+            self.assertEqual([r["Pruefstatus"] for r in rows],
+                             ["identitaet_noetig","identitaet_noetig","kein_eindeutiger_kandidat"])
+            self.assertTrue(all(not r["Bild_URL"] for r in rows))
+
 if __name__=="__main__":
     unittest.main()
