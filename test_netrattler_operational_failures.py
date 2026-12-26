@@ -203,3 +203,59 @@ def test_daily_report_change_preserves_legacy_sender_fallback():
     assert scope["_ntr_send_telegram_impl"]("legacy", "-100111") == 12
     assert post.call_count == 2
     assert post.call_args.kwargs["json"]["chat_id"] == "-100999"
+
+
+def test_group_performance_report_never_claims_unverified_fixture_pause():
+    """Reports historical performance; existing tips or date are not a schedule."""
+    import ast
+    from datetime import datetime, timezone
+    from pathlib import Path
+    from unittest.mock import patch
+    tree = ast.parse(Path("btts_bot.py").read_text(encoding="utf-8"))
+    funcs = [n for n in tree.body if isinstance(n, ast.FunctionDef)
+             and n.name == "_send_daily_auswertung_to_all_groups"]
+    assert len(funcs) == 1
+    code = compile(ast.Module(body=funcs, type_ignores=[]), "<group report>", "exec")
+
+    # December run #1924 had three confirmed new corner cards immediately
+    # before the historical-performance report. No schedule evidence enters
+    # this report, in December or during the former June/July notices.
+    for month, day in ((12, 26), (6, 8), (6, 26), (7, 26)):
+        for has_history in (True, False):
+            class Clock(datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return cls(2026,month,day,14,47,tzinfo=timezone.utc)
+            receipt = {}
+            delivered = []
+            def sender(msg, chat):
+                delivered.append((msg, chat))
+                receipt.update(message_id=7, receipt_chat_id=chat)
+                return 7
+            stats = {"total":3, "pct":67, "won":2, "lost":1,
+                     "roi":1.25, "priced":3, "month_total":0,
+                     "top_leagues":[]}
+            read = Mock(return_value=stats if has_history else None)
+            logger = Mock()
+            scope = {
+                "TELEGRAM_GROUPS":{"corners":"corner-test"},
+                "_get_market_stats_from_supabase":read,
+                "_LAST_TELEGRAM_SEND":receipt,
+                "send_telegram":sender, "log":logger,
+                "env":lambda key, default="":"true" if key=="SEND_EMPTY_PERFORMANCE_CARDS" else default,
+            }
+            with patch("datetime.datetime",Clock):
+                exec(code, scope)
+                scope["_send_daily_auswertung_to_all_groups"]({"corners":3})
+            read.assert_called_once_with("corners")
+            assert len(delivered)==1
+            msg, chat = delivered[0]
+            assert chat=="corner-test"
+            assert "spielfrei" not in msg.lower() and "morgen wieder" not in msg.lower()
+            assert "WM 2026" not in msg and "täglich Tipps" not in msg
+            assert "Corner Sniper" in msg
+            if has_history:
+                assert "67%" in msg and "+1.25 Units" in msg and "3 ausgewertete Tipps" in msg
+            else:
+                assert "Mindestens 3 ausgewertete Tipps nötig." in msg
+            logger.assert_called_once_with("Gruppen-Auswertung bestätigt: 1/1 Gruppen", "INFO")
