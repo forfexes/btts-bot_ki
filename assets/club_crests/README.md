@@ -23,3 +23,8 @@
 
 - real_oviedo.png: exact transparent PNG supplied and explicitly approved by the project owner on 2026-12-20.
   The uploaded bytes are unchanged. No independent third-party licence is documented.
+
+
+## Club-provided press original (not owner upload)
+
+- `union_saint_gilloise_press.png`: senior Union Saint-Gilloise, API-Football team 1393; exact source labels `Union Saint-Gilloise` and `Union St. Gilloise`. The official club [press page](https://rusg.brussels/en/press) and [club page](https://rusg.brussels/en/club) link the same [original PDF](https://s3.rusg.upthrust.dev/rusg/2023-05/RUSG_ORIGINAL_CMYK.pdf) for external communication about the club; the separate digital-only logo is not used. Private informational match-card identification only; no endorsement or commercial licence implied. Verified 2026-12-26. Original 1-page PDF title USG-logo, SHA256 `1beeffca78c64034d2905a58420e6005af1df2510e9aa7a82dadb95e2d88416e`. The PDF contains an opaque embedded JPEG. Rendered with Poppler at 768px page width to 768×753 RGBA; only exterior-connected near-white matte pixels (minimum RGB 248, maximum channel difference 5, four-neighbour connectivity) were made transparent, with 4px crop margin. All non-removed pixels unchanged, including enclosed white crest interiors. Compared visually on light/dark. PNG 394×471 SHA256 `90b0249f40b316ffb6d8007c6a8d7d363da90b5ca3f754575024a81f7a0309cd`.

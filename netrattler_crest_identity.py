@@ -95,6 +95,51 @@ _OWNER_CRESTS = {
 }
 
 
+
+# Club-provided external-communication original, distinct from owner uploads
+# and from RUSG's reserved digital-only logo. See assets/club_crests/README.md.
+_PRESS_CRESTS = {
+    "union saint gilloise": {
+        "path": "assets/club_crests/union_saint_gilloise_press.png",
+        "sha256": "90b0249f40b316ffb6d8007c6a8d7d363da90b5ca3f754575024a81f7a0309cd",
+        "api_football_team_id": "1393",
+    }
+}
+
+
+def official_press_crest_identity(team):
+    """Only these exact senior-club labels; never bare Union/USG or youth."""
+    name = unicodedata.normalize("NFKC", str(team or "")).casefold()
+    name = " ".join(re.findall(r"[a-z0-9]+", name))
+    if name in ("union saint gilloise", "union st gilloise"):
+        return "union saint gilloise"
+    return ""
+
+
+def official_press_crest_bytes(team, *, native_id=None, fixture_provider=None):
+    """Pinned official press asset; optional native proof must match exactly.
+
+    Name-only historical restorers still require the original saved pixel hash.
+    Production single-candidate callers pass source fixture identity.
+    """
+    import os
+    from hashlib import sha256
+    record = _PRESS_CRESTS.get(official_press_crest_identity(team))
+    if not record:
+        return b""
+    if native_id is not None or fixture_provider is not None:
+        if (fixture_provider not in ("api-football", "apifootball")
+                or type(native_id) not in (int, str)
+                or str(native_id) != record["api_football_team_id"]):
+            return b""
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), record["path"]), "rb") as fh:
+            data = fh.read()
+    except OSError:
+        return b""
+    return data if sha256(data).hexdigest() == record["sha256"] else b""
+
+
 def owner_supplied_crest_bytes(team):
     """Bytes of an owner-supplied crest for an exact club identity, else b""."""
     import os

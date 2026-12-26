@@ -172,6 +172,13 @@ def _asset_native_id(value):
 
 def _checked_asset(loader, label, minimum, family, row, log, *, id_origin=None):
     try:
+        if label in ("home", "away"):
+            from netrattler_crest_identity import official_press_crest_identity, official_press_crest_bytes
+            if official_press_crest_identity(row.get(label)):
+                # Exact source team/fixture namespace, not a fuzzy club name.
+                payload = official_press_crest_bytes(row[label], native_id=row.get(label + "_id") or "",
+                                                     fixture_provider=row.get("fixture_provider") or "")
+                return _raw_asset(payload, label, minimum)
         return _raw_asset(loader(), label, minimum)
     except (ValueError, RuntimeError, OSError, TypeError, KeyError):
         if family in ("goal", "corner") and log is not None:
@@ -314,7 +321,19 @@ def restore_record(cards,state):
             assets["player_photo"]=lambda:cards._player_photo(row["player_name"],row["player_team"])
         for field,provider in assets.items():
             old=row.get(field)
-            image=_raw_asset(provider(),field,80 if field=="player_photo" else 40)
+            image=None
+            if field in ("home_crest", "away_crest") and isinstance(old,dict):
+                # Name-only recovery is allowed only if the immutable original
+                # saved pixel hash proves this exact local press art. This is
+                # never a new candidate or alternate crest authorization.
+                from netrattler_crest_identity import official_press_crest_bytes
+                local=official_press_crest_bytes(row[field.split("_",1)[0]])
+                if local:
+                    candidate=_raw_asset(local,field,40)
+                    if old.get("asset_digest")==_asset_signature(candidate):
+                        image=candidate
+            if image is None:
+                image=_raw_asset(provider(),field,80 if field=="player_photo" else 40)
             if not isinstance(old,dict) or old.get("asset_digest")!=_asset_signature(image):
                 raise ValueError("Original asset cannot be recovered unchanged")
             row[field]=image
