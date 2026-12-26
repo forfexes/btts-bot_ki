@@ -148,7 +148,58 @@ def corner_stats(row,observed):
         "stat_3":dict(base,value=f"{line} · {_de(prob,0)} %"),
     }
 
-def single_record(cards,tip,family,target_date,*,now=None):
+def _asset_name(value):
+    """Single bounded public sports label; never emit raw URLs or metadata."""
+    if not isinstance(value, str):
+        return None
+    value = " ".join(value.split())
+    if not value or len(value) > 120:
+        return None
+    if not all(ch.isalnum() or ch in " .,'’()-–&" for ch in value):
+        return None
+    return value
+
+
+def _asset_native_id(value):
+    # Native numeric sports IDs only; no arbitrary identifiers, URLs or tokens.
+    if type(value) is int:
+        value = str(value)
+    if (isinstance(value, str) and 0 < len(value) <= 20
+            and value.isascii() and value.isdecimal() and int(value) > 0):
+        return value
+    return None
+
+
+def _checked_asset(loader, label, minimum, family, row, log, *, id_origin=None):
+    try:
+        return _raw_asset(loader(), label, minimum)
+    except (ValueError, RuntimeError, OSError, TypeError, KeyError):
+        if family in ("goal", "corner") and log is not None:
+            # Diagnostic only: failure here must not change the asset gate.
+            try:
+                data = dict(family=family, asset=label,
+                            home=_asset_name(row.get("home")),
+                            away=_asset_name(row.get("away")),
+                            fixture_id=_asset_native_id(row.get("fixture_id")))
+                if label in ("home", "away"):
+                    data.update(club=_asset_name(row.get(label)),
+                                club_id=_asset_native_id(row.get(label + "_id")))
+                if family == "goal":
+                    player_id = _asset_native_id(row.get("player_id"))
+                    data.update(player_name=_asset_name(row.get("player_name")),
+                                player_team=_asset_name(row.get("player_team") or row.get("team")),
+                                player_id=player_id,
+                                player_team_id=_asset_native_id(row.get("player_team_id")),
+                                player_id_origin=(id_origin or "source_candidate") if player_id else None)
+                log("CANDIDATE_ASSET_IDENTITY_DEFERRED " +
+                    json.dumps({k: v for k, v in data.items() if v is not None},
+                               ensure_ascii=True, separators=(",", ":")))
+            except Exception:
+                pass
+        raise
+
+
+def single_record(cards,tip,family,target_date,*,now=None,asset_failure_log=None):
     """Use the original source receipt; never invent a missing provider ID."""
     if family not in ("goal","corner","player_props","fouls_cards","late_goals","live_halftime","combo"):
         raise ValueError("Not a single selection")
@@ -190,18 +241,22 @@ def single_record(cards,tip,family,target_date,*,now=None):
     if family=="corner":
         row["stats"]=corner_stats(row,clock)
         row["_production_stats_required"]=True
-    row["home_crest"]=_raw_asset(cards._badge_bytes(home),"home",40)
-    row["away_crest"]=_raw_asset(cards._badge_bytes(away),"away",40)
+    row["home_crest"]=_checked_asset(lambda: cards._badge_bytes(home),"home",40,family,row,asset_failure_log)
+    row["away_crest"]=_checked_asset(lambda: cards._badge_bytes(away),"away",40,family,row,asset_failure_log)
     if row.get("player_name"):
         team=row.get("player_team") or row.get("team")
         if sum(same_club(team,name) for name in (home,away))!=1:
             raise ValueError("Unverified player club")
         row["player_team"]=team
+        id_origin="source_candidate" if row.get("player_id") else None
         if family=="goal":
             if not row.get("player_id"):
                 from netrattler_scorer_squad import squad_identity
                 row.update(squad_identity(row["player_name"],team,row))
-        row["player_photo"]=_raw_asset(cards._player_photo(row["player_name"],team),"player",80)
+                if row.get("player_id"):
+                    id_origin="squad_identity"
+        row["player_photo"]=_checked_asset(lambda: cards._player_photo(row["player_name"],team),
+                                           "player",80,family,row,asset_failure_log,id_origin=id_origin)
         if family=="goal" and not row.get("player_photo_source"):
             # Erst nach dem Laden bekannt: Adresse, von der die Bytes stammen.
             source=getattr(cards,"player_photo_source",None)
@@ -212,7 +267,7 @@ def single_record(cards,tip,family,target_date,*,now=None):
 
 def send_single(cards,token,chat,family,tip,target_date,log=print):
     try:
-        record=single_record(cards,tip,family,target_date)
+        record=single_record(cards,tip,family,target_date,asset_failure_log=log)
         return dispatch(cards,token,chat,family,record,log)
     except (ValueError,RuntimeError,OSError,TypeError,KeyError) as exc:
         log("CANDIDATE_CARD_DEFERRED "+family+": "+str(exc)[:150])
