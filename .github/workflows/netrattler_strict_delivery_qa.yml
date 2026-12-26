@@ -6,6 +6,7 @@ name: NETRATTLER Strict Card Delivery QA
       - btts_bot.py
       - netrattler_visual_gate.py
       - test_builder_card_gate_prefilter.py
+      - test_builder_unmodelled_block.py
       - netrattler_builder_guard.py
       - test_netrattler_strict_combo_ranking.py
       - test_netrattler_combo_receipt_same_book.py
@@ -187,6 +188,8 @@ jobs:
         run: python -m pytest -q test_builder_card_gate_prefilter.py -k 'anonymous_and_observed or same_leg_is_checked_once'
       - name: Separate model-only and receipt-field Builder diagnostics offline
         run: python -m pytest -q test_netrattler_builder_pool_quote_diagnostics.py
+      - name: Strict Builder unmodelled and receipt-funnel diagnostics offline
+        run: python -m pytest -q test_builder_unmodelled_block.py
       - name: Verify exact single-match BTTS plus Over 2.5 outcome offline
         run: python -m pytest -q test_netrattler_single_match_combo_quote.py test_netrattler_correlated_observation.py
       - name: Run ordinary combo ranking and mock photo transport in isolation
