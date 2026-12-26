@@ -1,4 +1,4 @@
-"""Guard against duplicating scheduled strict QA or bypassing it before delivery."""
+"""Guard against duplicating approved production strict QA or bypassing it before delivery."""
 from itertools import product
 from pathlib import Path
 import ast
@@ -72,7 +72,8 @@ def test_every_event_and_owner_gate_combination():
         common = ref == "refs/heads/main" and ready == "true" and owner_allows
         upstream = evaluate(UPSTREAM_TEST["if"], values)
         runtime = evaluate(RUNTIME["if"], values)
-        assert upstream == (not (event == "schedule" and common)), values
+        production_path = event == "schedule" or (event == "workflow_dispatch" and publish)
+        assert upstream == (not (production_path and common)), values
         assert runtime == (common and result == "success" and (
             event == "schedule" or (event == "workflow_dispatch" and publish)
             or (event == "push" and explicit == "true"))), values
