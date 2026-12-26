@@ -27474,6 +27474,48 @@ def _ntr_target_date(now_utc):
     return now_utc.astimezone(ZoneInfo("Europe/Zurich")).date()
 
 
+# Only slots explicitly intended for afternoon/early-evening fixtures in
+# .github/workflows/btts_tips.yml. Unknown/manual/push runs retain old windows.
+_NTR_AFT_SLOTS = frozenset({
+    "0 13 * * 6,0", "0 16 * * 6,0",
+    "13 12 * * *", "44 14 * * *", "23 17 * * *",
+    "37 15 * * *", "7 17 * * *",
+    "53 12 * * 6,0", "37 16 * * 6,0",
+})
+
+
+def _ntr_scheduled_afternoon_slot(event_name, event_path):
+    if event_name != "schedule" or not event_path:
+        return False
+    try:
+        import json
+        from pathlib import Path
+        event = json.loads(Path(event_path).read_text(encoding="utf-8"))
+        slot = event.get("schedule") if isinstance(event, dict) else None
+        return isinstance(slot, str) and slot in _NTR_AFT_SLOTS
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def _ntr_tip_window(now_utc, afternoon_slot=False):
+    """CH scheduled selection window; no starts before the existing run clock."""
+    from datetime import timedelta
+    from zoneinfo import ZoneInfo
+    now_ch = now_utc.astimezone(ZoneInfo("Europe/Zurich"))
+    today_ch = now_ch.replace(hour=0, minute=0, second=0, microsecond=0)
+    if now_ch.hour < 14:
+        start, end = today_ch.replace(hour=12), today_ch.replace(hour=20)
+        label = "heute 12:00–20:00 CH (Morgen-Run)"
+    else:
+        start = today_ch.replace(hour=20)
+        end = (today_ch + timedelta(days=1)).replace(hour=12)
+        label = "heute 20:00 – morgen 12:00 CH (Abend-Run)"
+        if afternoon_slot and now_ch.hour < 20:
+            start = now_ch
+            label = "ab jetzt – morgen 12:00 CH (geplanter Nachmittag-Run)"
+    return max(start.astimezone(timezone.utc), now_utc), end.astimezone(timezone.utc), label
+
+
 def _ntr_ht_prob_plausible(prob_pct, odds):
     """Calibration guard for HT specials: a model probability far above the market's
     implied probability is a miscalibrated model (fake edge), not a value bet."""
@@ -27742,32 +27784,13 @@ def main():
         log(f"   ⚠️ Pinnacle: {e}")
 
     pinnacle_tips_count = 0
-    # ⏰ Gestaffeltes Zeitfenster (Schweizer Zeit):
-    #    Run vor 14:00 CH  → Spiele heute 12:00–20:00 CH (Nachmittag/Abend)
-    #    Run ab 14:00 CH   → Spiele heute 20:00 – morgen 12:00 CH (spät/Nacht/Morgen)
-    from datetime import timedelta as _td
-    try:
-        from zoneinfo import ZoneInfo as _ZI
-        _ch_tz = _ZI("Europe/Zurich")
-    except Exception:
-        _ch_tz = timezone(_td(hours=2))
-    _now_ch = now_utc.astimezone(_ch_tz)
-    _today_ch = _now_ch.replace(hour=0, minute=0, second=0, microsecond=0)
-    if _now_ch.hour < 14:
-        _win_start = _today_ch.replace(hour=12)
-        _win_end = _today_ch.replace(hour=20)
-        log(f"⏰ Fenster: heute 12:00–20:00 CH (Morgen-Run)")
-    else:
-        _win_start = _today_ch.replace(hour=20)
-        _win_end = (_today_ch + _td(days=1)).replace(hour=12)
-        log(f"⏰ Fenster: heute 20:00 – morgen 12:00 CH (Abend-Run)")
-    _win_start_utc = _win_start.astimezone(timezone.utc)
-    _win_end_utc = _win_end.astimezone(timezone.utc)
-    # 🆕 Fix: Untergrenze nie in der Vergangenheit — falls der Run spät im Fenster
-    # startet (oder lange läuft), werden bereits angepfiffene Spiele ausgeschlossen.
-    if now_utc > _win_start_utc:
-        log(f"   ⏰ Fenster-Untergrenze angepasst: {_win_start_utc.strftime('%H:%M')} → {now_utc.strftime('%H:%M')} UTC (Run startet spät im Fenster)")
-        _win_start_utc = now_utc
+    # ⏰ Gestaffeltes CH-Fenster, einschl. der expliziten Nachmittag-Slots.
+    from zoneinfo import ZoneInfo as _ZI
+    _ch_tz = _ZI("Europe/Zurich")
+    _afternoon_slot = _ntr_scheduled_afternoon_slot(
+        os.getenv("GITHUB_EVENT_NAME"), os.getenv("GITHUB_EVENT_PATH"))
+    _win_start_utc, _win_end_utc, _window_label = _ntr_tip_window(now_utc, _afternoon_slot)
+    log(f"⏰ Fenster: {_window_label} · {_win_start_utc.strftime('%H:%M')}–{_win_end_utc.strftime('%H:%M')} UTC")
     if _PINNACLE_MATCHUPS:
         log(f"🎰 Analysiere {len(_PINNACLE_MATCHUPS)} Pinnacle Matches...")
         from datetime import datetime as _pdt
