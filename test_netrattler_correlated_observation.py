@@ -164,3 +164,55 @@ def test_diagnostic_only_from_actual_parser_is_not_publishable_receipt():
     assert OBSERVATION in observed
     with pytest.raises(ValueError):
         validate_correlated_combo_receipt(observed)
+
+
+def _actual_delivery_blocks():
+    """Locate actual strict dispatch + immediate receipt guard + sent marker."""
+    tree = ast.parse((Path(__file__).parent / "btts_bot.py").read_text())
+    blocks = []
+    for parent in ast.walk(tree):
+        for body in (getattr(parent, "body", None), getattr(parent, "orelse", None)):
+            if not isinstance(body, list):
+                continue
+            for n, stmt in enumerate(body[:-2]):
+                if not isinstance(stmt, ast.If):
+                    continue
+                has_correlated = any(isinstance(x, ast.Call) and isinstance(x.func, ast.Name)
+                                     and x.func.id == "send_correlated_combo" for x in ast.walk(stmt))
+                guard_node, marker = body[n+1:n+3]
+                if (has_correlated and isinstance(guard_node, ast.If)
+                        and isinstance(marker, ast.Expr) and isinstance(marker.value, ast.Call)
+                        and isinstance(marker.value.func, ast.Name) and marker.value.func.id == "mark_tip_sent"):
+                    blocks.append([stmt, guard_node, marker])
+    return blocks
+
+
+@pytest.mark.parametrize("receipt,should_mark", [(None, False), (False, False), (True, False),
+                                                  (0, False), (-9, False), (45, True)])
+def test_actual_strict_main_callers_route_and_mark_only_positive_receipt(monkeypatch, receipt, should_mark):
+    import sys
+    import types
+    blocks = _actual_delivery_blocks()
+    assert len(blocks) == 2
+    for block in blocks:
+        actual_calls, marks = [], []
+        fake = types.ModuleType("netrattler_strict_delivery")
+        fake.send_regular = lambda *a: (_ for _ in ()).throw(AssertionError("wrong regular route"))
+        fake.send_correlated_combo = lambda *a: actual_calls.append(a) or receipt
+        monkeypatch.setitem(sys.modules, "netrattler_strict_delivery", fake)
+        cards = types.ModuleType("netrattler_stats_match_cards")
+        monkeypatch.setitem(sys.modules, "netrattler_stats_match_cards", cards)
+        body = ast.For(target=ast.Name(id="_loop", ctx=ast.Store()), iter=ast.Tuple(elts=[ast.Constant(0)], ctx=ast.Load()),
+                       body=block, orelse=[])
+        actual_code = compile(ast.fix_missing_locations(ast.Module(body=[body], type_ignores=[])),
+                              "<actual_main_dispatch>", "exec")
+        tip = {"market": "combo", "tip": "BTTS + Over 2.5"}
+        ctx = {"market_id": "combo", "r": tip, "target_date": "2026-12-26",
+               "tip_day": "2026-12-26", "match_name": "Alpha vs Beta",
+               "TELEGRAM_TOKEN": "fake", "target_chat": "fake", "env": lambda *a:"1",
+               "original_only": True, "log": lambda *a:None,
+               "mark_tip_sent": lambda *a: marks.append(a),
+               "send_telegram": lambda *a: (_ for _ in ()).throw(AssertionError("text fallback"))}
+        exec(actual_code, ctx)
+        assert len(actual_calls) == 1 and actual_calls[0][3] == tip
+        assert bool(marks) is should_mark
