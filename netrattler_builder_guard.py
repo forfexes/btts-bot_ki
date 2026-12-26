@@ -121,6 +121,63 @@ def _is_unsupported_specialty(category: str, market: str) -> bool:
     return False
 
 
+
+# Binary categories settle the first occurrence only. Do not bind the quote
+# identity of a higher threshold or an explicitly negative outcome to it.
+_BINARY_NEGATIVE = re.compile(r"\b(?:no|not|never|without|none|neither|exactly)\b|\b(?:at most|less than|up to)\b|\bunder(?=\W|\d|$)", re.I)
+_BINARY_OVER_NUMBER = re.compile(r"\bover\s*([+-]?\d+(?:[.,]\d+)?)", re.I)
+_BINARY_N_PLUS = re.compile(r"(?<![\w.,])([+-]?\d+(?:[.,]\d+)?)\s*\+", re.I)
+_BINARY_MINIMUM = re.compile(r"\bat\s+least\s+([+-]?\d+(?:[.,]\d+)?)|(?<![\w.,])([+-]?\d+(?:[.,]\d+)?)\s+or\s+more\b", re.I)
+_BINARY_COUNT = re.compile(r"(?<![\w.,])([+-]?\d+(?:[.,]\d+)?)\s+(?:goals?|assists?|(?:yellow\s+)?cards?)\b", re.I)
+_BINARY_WORD_THRESHOLDS = re.compile(r"\b(?:two|three|four|five|six|seven|eight|nine|ten)\s*(?:\+|or\s+more|goals?\b|assists?\b|cards?\b)|\b(?:brace|hat[ -]?trick)\b", re.I)
+_BINARY_BLANK_LABELS = {
+    "score": {"to score", "to score a goal", "anytime goalscorer", "anytime goal scorer", "any time goalscorer", "any time goal scorer"},
+    "assist": {"to give an assist", "to make an assist", "to record an assist"},
+    "yellow_cards": {"to get a card", "to be booked", "to receive a yellow card", "to get a yellow card"},
+    "first_scorer": {"first goalscorer", "first goal scorer"},
+    "last_scorer": {"last goalscorer", "last goal scorer"},
+    "score_assist": {"to score or assist", "to score or give an assist"},
+}
+
+
+def _binary_text(value: Any, player: str) -> str:
+    text = str(value or "").strip()
+    # A participant's full name may itself contain "No", "Not" or "Under".
+    # Strip only the independently identified exact phrase, never infer names.
+    if player:
+        text = re.sub(r"(?<!\w)" + re.escape(player) + r"(?!\w)", " ", text, flags=re.I)
+    return " ".join(text.casefold().split())
+
+
+def _binary_first_occurrence(out: Dict[str, Any], category: str, player: str, market: str) -> bool:
+    label = _binary_text(market, player)
+    texts = (label, _binary_text(out.get("side"), "")) + tuple(
+        _binary_text(out.get(k), player) for k in ("selection", "outcome"))
+    for text in texts:
+        if _BINARY_NEGATIVE.search(text) or _BINARY_WORD_THRESHOLDS.search(text):
+            return False
+        for m in _BINARY_OVER_NUMBER.finditer(text):
+            if _as_float(m.group(1), math.nan) not in (0.5, 1.0):
+                return False
+        for pattern in (_BINARY_N_PLUS, _BINARY_MINIMUM, _BINARY_COUNT):
+            for m in pattern.finditer(text):
+                if pattern is _BINARY_COUNT and re.search(r"\bover\s*$", text[:m.start()], re.I):
+                    continue  # an explicit O/U threshold was checked above
+                if _as_float(next(g for g in m.groups() if g is not None), math.nan) != 1.0:
+                    return False
+    line = out.get("line")
+    if line is None or (isinstance(line, str) and not line.strip()):
+        # A missing number must not become an inferred first occurrence.
+        # Exact legacy positive labels, or an explicit first threshold, prove it.
+        positive = label.removeprefix("player ").removesuffix(" yes").strip()
+        return (positive in _BINARY_BLANK_LABELS.get(category, set())
+                or any(_BINARY_OVER_NUMBER.search(t) or _BINARY_N_PLUS.search(t)
+                       or _BINARY_MINIMUM.search(t) for t in texts))
+    if isinstance(line, bool) or not isinstance(line, (int, float, str)):
+        return False
+    return _as_float(line, math.nan) in (0.5, 1.0)
+
+
 def _sanitize_row(row: Dict[str, Any]) -> Dict[str, Any] | None:
     out = dict(row or {})
     category = str(out.get("category") or "").strip().lower()
@@ -148,6 +205,8 @@ def _sanitize_row(row: Dict[str, Any]) -> Dict[str, Any] | None:
         return None
 
     if category in _BINARY_CATEGORIES:
+        if not _binary_first_occurrence(out, category, player, market):
+            return None
         out["line"] = 0.5
         out["market"] = _CLEAN_BINARY_MARKET.get(category, market)
 
