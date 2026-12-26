@@ -159,18 +159,18 @@ def test_actual_api_outcome_never_caches_transport_or_invalid_empty():
     import netrattler_apif_history as h
     imp=Importer.__new__(Importer);imp.calls=0;imp.max_calls=20;imp.api_key="test-key"
     path="/fixtures/players";params={"fixture":1}
-    with patch.object(h.requests,"get",side_effect=h.requests.exceptions.Timeout):
+    with patch.object(h.requests.Session,"get",side_effect=h.requests.exceptions.Timeout):
         assert imp.api(path,params)==[]
         assert imp._last_api_outcome=="transport_unavailable"
-    with patch.object(h.requests,"get",return_value=_empty_envelope(path,paging={"current":1,"total":2})):
+    with patch.object(h.requests.Session,"get",return_value=_empty_envelope(path,paging={"current":1,"total":2})):
         assert imp.api(path,params)==[]
         assert imp._last_api_outcome=="provider_response"
     response=_empty_envelope(path);response.ok=False;response.status_code=429
-    with patch.object(h.requests,"get",return_value=response):
+    with patch.object(h.requests.Session,"get",return_value=response):
         with pytest.raises(RuntimeError):
             imp.api(path,params)
         assert imp._last_api_outcome is None
-    with patch.object(h.requests,"get",return_value=_empty_envelope(path)):
+    with patch.object(h.requests.Session,"get",return_value=_empty_envelope(path)):
         assert imp.api(path,params)==[]
         assert imp._last_api_outcome=="explicit_empty"
 
@@ -274,7 +274,7 @@ def test_actual_importer_skips_only_proven_empty_then_retries_and_measures():
                       {"team":{"id":20},"statistics":[{"type":"Corner Kicks","value":4}]}]
                 return _empty_envelope(path,results=2,response=rows)
             return _empty_envelope(path)
-        with patch.object(cache,"persist"),patch.object(h.requests,"get",side_effect=response) as get, \
+        with patch.object(cache,"persist"),patch.object(h.requests.Session,"get",side_effect=response) as get, \
              patch.dict(os.environ,{"APIF_CAPTURE_COMPACT_PROOF":"0","APIF_HISTORY_MAX_TEAMS":"2"}):
             report=imp.run()
         return report,get,imp.save
@@ -533,15 +533,15 @@ def test_empty_detail_envelope_actual_transport_counts_exclusive_cause_without_a
         response=_empty_envelope(path,**changes)
         if missing:
             response.json().pop(missing)
-        with patch.object(h.requests,"get",return_value=response):
+        with patch.object(h.requests.Session,"get",return_value=response):
             assert imp.api(path,params)==[]
         assert imp._last_api_outcome == ("explicit_empty" if reason=="explicit_empty_proof" else "provider_response")
         assert imp._empty_detail_envelopes["fixtures/players"][reason]==1
-    with patch.object(h.requests,"get",return_value=_empty_envelope("/fixtures/statistics")):
+    with patch.object(h.requests.Session,"get",return_value=_empty_envelope("/fixtures/statistics")):
         imp.api("/fixtures/statistics",params)
-    with patch.object(h.requests,"get",return_value=_empty_envelope(path,response=[{}],results=1)):
+    with patch.object(h.requests.Session,"get",return_value=_empty_envelope(path,response=[{}],results=1)):
         imp.api(path,params)
-    with patch.object(h.requests,"get",side_effect=h.requests.exceptions.Timeout):
+    with patch.object(h.requests.Session,"get",side_effect=h.requests.exceptions.Timeout):
         imp.api(path,params)
     assert imp._empty_detail_envelopes=={"fixtures/players":{reason:1 for reason,_,_ in cases},
                                         "fixtures/statistics":{"explicit_empty_proof":1}}
@@ -573,7 +573,7 @@ def test_full_importer_reuses_restored_proofs_during_cyclic_overflow():
         def response(url, params, **kwargs):
             now[0]+=0.1
             return _empty_envelope(url.replace(h.BASE,""),fid=params["fixture"])
-        with patch.object(cache,"persist"), patch.object(h.requests,"get",side_effect=response) as get, \
+        with patch.object(cache,"persist"), patch.object(h.requests.Session,"get",side_effect=response) as get, \
              patch.dict(os.environ,{"APIF_CAPTURE_COMPACT_PROOF":"0","APIF_HISTORY_MAX_TEAMS":"12",
                                     "APIF_HISTORY_PLAYER_EXTENSION":"0"}):
             report=imp.run()
@@ -596,3 +596,162 @@ def test_full_importer_reuses_restored_proofs_during_cyclic_overflow():
     now[0]+=h.EMPTY_HISTORY_TTL
     third,third_calls,third_reads=cycle(restored)
     assert third_calls==calls and third_reads==reads
+
+
+def test_api_history_session_loopback_request_parity_denial_and_closure(monkeypatch):
+    """Exercise the actual Importer API method and run lifecycle on one local TCP connection."""
+    import json
+    import socket
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import netrattler_apif_history as h
+
+    payload = {
+        "get": "fixtures/players", "parameters": {"fixture": "1"},
+        "errors": [], "results": 1, "paging": {"current": 1, "total": 1},
+        "response": [{"team": {"id": 10}, "players": []}],
+    }
+    body = json.dumps(payload, separators=(",", ":")).encode()
+    seen = []
+    connections = []
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            seen.append((self.path, self.headers.get("x-apisports-key"),
+                         self.headers.get("Cookie"), self.headers.get("Authorization")))
+            if self.path.endswith("fixture=2"):
+                self.send_response(302)
+                self.send_header("Location", "/leak")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Set-Cookie", "unwanted=provider; Path=/")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    class Server(ThreadingHTTPServer):
+        def get_request(self):
+            sock, addr = super().get_request()
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            connections.append(addr)
+            return sock, addr
+
+    server = Server(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    monkeypatch.setattr(h, "BASE", f"http://127.0.0.1:{server.server_port}")
+    # Loopback only: never let CI proxy/NETRC configuration redirect the test.
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("NETRC", "/nonexistent-test-netrc")
+    imp = Importer.__new__(Importer)
+    imp.calls = 0
+    imp.max_calls = 3
+    imp.api_key = "local-test-key"
+    snapshots = []
+
+    def execute():
+        for _ in range(2):
+            assert imp.api("/fixtures/players", {"fixture": 1}) == payload["response"]
+            snapshots.append(imp._api_session)
+            assert not imp._api_session.cookies
+        # Validate no credential-bearing redirect; also ensure failure closes pool.
+        imp.api("/fixtures/players", {"fixture": 2})
+
+    monkeypatch.setattr(imp, "_run", execute)
+    try:
+        with pytest.raises(RuntimeError, match="API-Football HTTP 302"):
+            imp.run()
+        assert imp._api_session is None
+        assert snapshots[0] is snapshots[1]
+        assert imp.calls == 3
+        assert len(connections) == 1
+        assert seen == [
+            ("/fixtures/players?fixture=1", "local-test-key", None, None),
+            ("/fixtures/players?fixture=1", "local-test-key", None, None),
+            ("/fixtures/players?fixture=2", "local-test-key", None, None),
+        ]
+        with pytest.raises(ValueError, match="Unsupported history API endpoint"):
+            imp.api("//other.example", {})
+        assert imp.calls == 3
+    finally:
+        imp._close_api_session()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+@pytest.mark.parametrize("status", [401, 402, 403, 429, 500, 503])
+def test_api_session_http_failures_do_not_retry_or_switch(status):
+    import netrattler_apif_history as h
+    imp = Importer.__new__(Importer)
+    imp.calls = 0
+    imp.max_calls = 4
+    imp.api_key = "test-key"
+    response = Mock(ok=False, status_code=status)
+    session = Mock()
+    session.get.return_value = response
+    with patch.object(h.requests, "Session", return_value=session) as factory:
+        with pytest.raises(RuntimeError, match=f"API-Football HTTP {status}"):
+            imp.api("/fixtures/players", {"fixture": 1})
+        factory.assert_called_once_with()
+        session.get.assert_called_once_with(
+            h.BASE + "/fixtures/players", headers={"x-apisports-key": "test-key"},
+            params={"fixture": 1}, timeout=25, allow_redirects=False,
+        )
+        assert imp.calls == 1
+        assert imp._last_api_outcome is None
+        assert session.cookies.clear.call_count == 2
+    imp._close_api_session()
+    session.close.assert_called_once_with()
+
+
+def test_api_session_retry_and_provider_json_parity():
+    import netrattler_apif_history as h
+    imp = Importer.__new__(Importer)
+    imp.calls = 0
+    imp.max_calls = 1
+    imp.api_key = "test-key"
+    session = Mock()
+    session.get.side_effect = h.requests.exceptions.Timeout
+    with patch.object(h.requests, "Session", return_value=session):
+        assert imp.api("/fixtures/players", {"fixture": 1}) == []
+        assert imp._last_api_outcome == "transport_budget_exhausted"
+        assert imp.calls == session.get.call_count == 1
+        with pytest.raises(RuntimeError, match="History API budget reached"):
+            imp.api("/fixtures/players", {"fixture": 1})
+        assert session.get.call_count == 1
+    imp._close_api_session()
+
+    for response, expected in [
+        (Mock(ok=True, status_code=200, **{"json.side_effect": ValueError}), "invalid JSON"),
+        (_empty_envelope("/fixtures/players", errors={"requests": "quota"}), "provider error"),
+    ]:
+        imp.calls = 0
+        imp.max_calls = 4
+        session = Mock()
+        session.get.return_value = response
+        imp._api_session = session
+        with pytest.raises(RuntimeError, match=expected):
+            imp.api("/fixtures/players", {"fixture": 1})
+        assert session.get.call_count == imp.calls == 1
+        imp._close_api_session()
+
+    imp.calls = 0
+    session = Mock()
+    session.get.side_effect = [
+        h.requests.exceptions.ConnectionError(),
+        _empty_envelope("/fixtures/players"),
+    ]
+    imp._api_session = session
+    assert imp.api("/fixtures/players", {"fixture": 1}) == []
+    assert imp._last_api_outcome == "explicit_empty"
+    assert imp.calls == session.get.call_count == 2
+    imp._close_api_session()
