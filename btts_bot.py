@@ -4854,6 +4854,7 @@ except ImportError:
     pass
 
 PLAYWRIGHT_CACHE = {}
+_PW_REFUSED_HOSTS = set()
 
 # ── Timeout-Schutz: Playwright ist der langsamste Pfad (jeder Call startet ein
 # eigenes Chromium, ~mehrere Sek). Bei tausenden Matches sprengt das die
@@ -4875,10 +4876,16 @@ _PW_CALL_CAP_HIT = False
 
 def scrape_with_playwright(url, wait_for=None, timeout=8000):
     """
-    Scrapt eine Seite mit echtem Chromium Browser.
-    Umgeht 403 Blocks von SofaScore, Transfermarkt etc.
+    Render public pages with Chromium, stopping on upstream refusal.
     """
     if not PLAYWRIGHT_AVAILABLE:
+        return None
+    from netrattler_playwright_runtime import browser_target_host, browser_source_key
+    host = browser_target_host(url)
+    if host is None:
+        return None
+    source = browser_source_key(host)
+    if source in _PW_REFUSED_HOSTS:
         return None
 
     cache_key = f"pw_{url}"
@@ -4921,16 +4928,26 @@ def scrape_with_playwright(url, wait_for=None, timeout=8000):
                 locale="de-DE",
             )
             page = context.new_page()
-            page.goto(url, timeout=timeout, wait_until="domcontentloaded")
-
-            if wait_for:
-                page.wait_for_selector(wait_for, timeout=5000)
-
-            html = page.content()
-            browser.close()
-
-            PLAYWRIGHT_CACHE[cache_key] = html
-            return html
+            try:
+                response = page.goto(url, timeout=timeout, wait_until="domcontentloaded")
+                status = getattr(response, "status", None)
+                final_host = browser_target_host(getattr(response, "url", ""))
+                if final_host is None or type(status) is not int or not 200 <= status < 300:
+                    if type(status) is int and status in (401, 402, 403, 429, 503):
+                        _PW_REFUSED_HOSTS.add(source)
+                        if final_host is not None:
+                            _PW_REFUSED_HOSTS.add(browser_source_key(final_host))
+                    log(f"Playwright navigation declined: host={host} status={status}", "WARN")
+                    return None
+                if browser_source_key(final_host) in _PW_REFUSED_HOSTS:
+                    return None
+                if wait_for:
+                    page.wait_for_selector(wait_for, timeout=5000)
+                html = page.content()
+                PLAYWRIGHT_CACHE[cache_key] = html
+                return html
+            finally:
+                browser.close()
 
     except Exception as e:
         log(f"Playwright Error: {str(e)[:60]}", "WARN")

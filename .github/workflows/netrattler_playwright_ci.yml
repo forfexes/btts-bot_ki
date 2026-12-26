@@ -6,6 +6,12 @@ on:
       - 'netrattler_playwright_runtime.py'
       - 'test_netrattler_playwright_runtime.py'
       - '.github/workflows/netrattler_playwright_ci.yml'
+  pull_request:
+    paths:
+      - 'btts_bot.py'
+      - 'netrattler_playwright_runtime.py'
+      - 'test_netrattler_playwright_runtime.py'
+      - '.github/workflows/netrattler_playwright_ci.yml'
   workflow_dispatch:
 jobs:
   browser-test:
