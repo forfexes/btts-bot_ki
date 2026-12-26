@@ -270,10 +270,28 @@ def import_clubelo() -> int:
                 })
                 if MAX_ROWS_PER_SOURCE and len(rows) >= MAX_ROWS_PER_SOURCE:
                     break
-            ok = rest_upsert("team_elo_history", rows, "source,rating_date,team_name")
-            health(src, "ok", ok, f"ClubElo imported from {url}")
-            log(f"  ✅ ClubElo: {ok} Teams")
+            # A downloaded CSV is not a persisted history. Do not try another
+            # URL after a database failure or incomplete write.
+            if not rows:
+                health(src, "error", 0, "ClubElo CSV contains no importable team rows")
+                return 0
+            try:
+                ok = rest_upsert("team_elo_history", rows, "source,rating_date,team_name")
+            except DatabaseFullError:
+                health(src, "error", 0, "ClubElo write aborted: database full; saved count unverified")
+                raise
+            except Exception:
+                health(src, "error", 0, "ClubElo write failed; saved count unverified")
+                return 0
+            if type(ok) is not int or not 0 <= ok <= len(rows):
+                health(src, "error", 0, "ClubElo invalid saved count")
+                return 0
+            status = "ok" if ok == len(rows) else "partial" if ok else "error"
+            health(src, status, ok, f"ClubElo saved {ok}/{len(rows)} team rows")
+            log(f"  ClubElo: {status} {ok}/{len(rows)} Teams")
             return ok
+        except DatabaseFullError:
+            raise
         except Exception as e:
             log(f"  ⚠️ ClubElo error: {e}")
     health(src, "error", 0, "all ClubElo URLs failed")
