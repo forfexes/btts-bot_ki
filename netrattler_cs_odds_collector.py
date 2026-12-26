@@ -251,7 +251,9 @@ class Collector:
             batch = ids[i:i + 20]
             js = self.api("/fixtures", {"ids": "-".join(map(str, batch))})
             if not isinstance(js, dict) or js.get("errors") or not isinstance(js.get("response"), list):
-                continue
+                # Provider-declared failures (including quota) and invalid envelopes
+                # halt this result pass. Preserve earlier successful PATCHes; no retry.
+                break
             matches = {fid: [] for fid in batch}
             for f in js["response"]:
                 if not isinstance(f, dict) or not isinstance(f.get("fixture"), dict):
