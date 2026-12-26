@@ -26031,10 +26031,27 @@ def get_bet365_quote_any_source(tip: Dict, odds_data: Optional[List] = None) -> 
                                 _offer(outcome.get("price"), f"{bm_key}:odds_data")
                     elif market == "combo" and key in {"btts_and_totals", "btts_over25", "both_teams_to_score_and_over_2_5"}:
                         for outcome in outcomes:
-                            label = str(outcome.get("name", "")).lower()
-                            # exact combined market only; this is not a derived product of legs
-                            if ("yes" in label and ("over" in label or "2.5" in label)) or "btts + over 2.5" in label:
-                                _offer(outcome.get("price"), f"{bm_key}:odds_data")
+                            label = str(outcome.get("name", "")).strip().lower()
+                            # Require an affirmative BTTS + Over 2.5 outcome, with an
+                            # explicit line in its label or native point. No substring
+                            # matches (e.g. Yes & Over 3.5, No & Over 2.5, team/half variants).
+                            matched = re.fullmatch(
+                                r"(?:yes\s*[&+]\s*over|yes\s+and\s+over|btts\s*\+\s*over)(?:\s+(2\.50*))?",
+                                label,
+                            )
+                            if not matched:
+                                continue
+                            point = outcome.get("point")
+                            if point is None:
+                                if not matched.group(1):
+                                    continue
+                            else:
+                                try:
+                                    if float(point) != 2.5:
+                                        continue
+                                except (TypeError, ValueError, OverflowError):
+                                    continue
+                            _offer(outcome.get("price"), f"{bm_key}:odds_data")
 
     if not quotes:
         return None, "none"
