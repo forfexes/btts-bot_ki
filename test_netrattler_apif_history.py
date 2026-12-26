@@ -1287,3 +1287,61 @@ def test_history_stale_at_pair_start_reserves_refresh_slot(cap,expected_details)
     else:
         imp.rest.assert_not_called()
     imp.save.assert_not_called()
+
+
+@pytest.mark.parametrize("headers,kind",[
+    (_quota_headers(left=70000), "remaining_equal"),
+    (_quota_headers(left=70001), "remaining_increased"),
+    (_quota_headers(daily=75001,left=69999), "daily_limit_changed"),
+    (_quota_headers(minute=451,left=69999), "minute_limit_changed"),
+    (_quota_headers(daily=75001,minute=451,left=69999), "daily_and_minute_limit_changed"),
+])
+def test_history_quota_distinguishes_change_without_extra_calls(headers,kind,capsys):
+    import netrattler_apif_history as h
+    imp,_ = _quota_importer()
+    response = _empty_envelope("/fixtures/players"); response.headers = headers
+    session=Mock(); session.get.side_effect=[_quota_status(),response]
+    with patch.object(h.requests,"Session",return_value=session):
+        for _ in range(2):
+            with pytest.raises(h.HistoryQuotaPaused,match="quota_changed_reset_or_stale"):
+                imp.api("/fixtures/players",{"fixture":1})
+    assert imp.calls == session.get.call_count == 2
+    assert imp._last_api_outcome is None and imp.quota_guard.snapshot[1] == 70000
+    assert capsys.readouterr().out.count(f"APIF quota anomaly: response=data kind={kind}") == 1
+
+
+def test_history_status_increase_still_stops_with_one_distinct_diagnostic(capsys):
+    import netrattler_apif_history as h
+    imp,now=_quota_importer()
+    session=Mock(); session.get.side_effect=[_quota_status(),_refresh_data(69999),_refresh_reply(70000)]
+    with patch.object(h.requests,"Session",return_value=session):
+        imp.api("/fixtures/players",{"fixture":1})
+        now[0]+=61
+        for _ in range(2):
+            with pytest.raises(h.HistoryQuotaPaused,match="quota_changed_reset_or_stale"):
+                imp.api("/fixtures/players",{"fixture":2})
+    assert imp.calls==session.get.call_count==3
+    assert session.get.call_args.args[0]==h.BASE+"/status"
+    assert capsys.readouterr().out.count("APIF quota anomaly: response=status kind=remaining_increased")==1
+
+@pytest.mark.parametrize("header_left,body_left,kind",[
+    (70001,70000,"initial_header_above_body"),
+    (70000,70001,"initial_header_below_body"),
+])
+def test_history_initial_status_mismatch_and_equal_data_fail_closed(header_left,body_left,kind,capsys):
+    import netrattler_apif_history as h
+    imp,_=_quota_importer()
+    initial=_quota_status(headers=_quota_headers(left=header_left),current=75000-body_left)
+    response=_empty_envelope("/fixtures/players")
+    response.headers=_quota_headers(left=min(header_left,body_left))
+    session=Mock(); session.get.side_effect=[initial,response]
+    with patch.object(h.requests,"Session",return_value=session):
+        for _ in range(2):
+            with pytest.raises(h.HistoryQuotaPaused,match="quota_changed_reset_or_stale"):
+                imp.api("/fixtures/players",{"fixture":1})
+    assert imp.calls==session.get.call_count==2
+    assert imp._last_api_outcome is None and imp.quota_guard.snapshot[1]==min(header_left,body_left)
+    output=capsys.readouterr().out
+    assert output.count(f"APIF quota anomaly: response=status kind={kind}")==1
+    assert output.count("APIF quota anomaly: response=data kind=remaining_equal")==1
+    assert "never-log@example.invalid" not in output
