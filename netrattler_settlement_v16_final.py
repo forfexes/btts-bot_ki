@@ -2995,8 +2995,8 @@ def settle_tip(tip: Dict[str, Any], results: Sequence[Dict[str, Any]], player_st
     raw_evidence = {"result_source": result_source, "strict_match": True,
                     "result_fixture_id": str(unpack(raw_result).get("fixture_id") or unpack(raw_result).get("event_id") or "")}
     if group=="scorer":
-        from netrattler_scorer_result_receipt import capture, RECEIPT
-        native_scorer=capture(data,result,status)
+        from netrattler_scorer_result_receipt import capture, capture_independent, RECEIPT
+        native_scorer=capture(data,result,status) or capture_independent(data,result,results,status)
         if native_scorer:
             raw_evidence[RECEIPT]=native_scorer
     from netrattler_scorer_result_receipt import without_transient

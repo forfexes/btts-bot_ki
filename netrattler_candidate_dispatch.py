@@ -350,9 +350,15 @@ def settlement_evidence(state,settled):
     # Die tips-Zeile eines Einzeltipps speichert keine fixture_id/quote_id. Die Identitaet
     # kommt dann aus dem Original derselben Telegram-Nachricht, aber nur bei exakt gleicher
     # Auswahl (Spiel, Markt, Tipp). Das Ergebnis muss weiterhin dieselbe fixture_id tragen.
-    if state.get("family")=="goal" and not original.get("legs") and not data.get("fixture_id"):
-        from netrattler_scorer_result_receipt import restore_missing_scorer_identity
+    scorer_restored=False
+    native_scorer_proof=raw.get("native_scorer_result")
+    independent_scorer_proof=(isinstance(native_scorer_proof,Mapping)
+                              and native_scorer_proof.get("independent_result") is not None)
+    if state.get("family")=="goal" and not original.get("legs") and (
+            not data.get("fixture_id") or independent_scorer_proof):
+        from netrattler_scorer_result_receipt import restore_missing_scorer_identity, SOURCE
         data=restore_missing_scorer_identity(state,settled)
+        scorer_restored=True
     elif not original.get("legs") and not data.get("fixture_id") and all(
             str(data.get(k) or "").strip() and str(data.get(k)).strip()==str(original.get(k) or "").strip()
             for k in ("match","market","tip")):
@@ -360,8 +366,9 @@ def settlement_evidence(state,settled):
     if raw.get("strict_match") is not True:
         raise ValueError("No strict settlement evidence")
     items=settled.get("legs_payload") if original.get("legs") else [
-        {"leg":data,"status":settled.get("status"),"result_source":raw.get("result_source"),
-         "result_fixture_id":raw.get("result_fixture_id")}]
+        {"leg":data,"status":settled.get("status"),
+         "result_source":SOURCE if scorer_restored else raw.get("result_source"),
+         "result_fixture_id":data["fixture_id"] if scorer_restored else raw.get("result_fixture_id")}]
     if not isinstance(items,list) or len(items)!=len(expected):
         raise ValueError("Incomplete original selection grades")
     result=[]
