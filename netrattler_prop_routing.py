@@ -71,6 +71,10 @@ def validate_prop(row,home,away):
     return out,''
 
 
+# Fixed diagnostic labels only; never expose untrusted exception text or names.
+_SOURCE_ERROR_CLASSES = frozenset({'TypeError','NameError','AttributeError','KeyError','IndexError','ValueError','RuntimeError','AssertionError','ImportError','ModuleNotFoundError','TimeoutError','ConnectionError','OSError','HTTPError','ReadTimeout','ConnectTimeout','Timeout','SSLError','JSONDecodeError','TooManyRedirects','ChunkedEncodingError'})
+
+
 class SourceOrder:
     """Per-run measurements only. No synthetic trust score or extra DB history."""
     def __init__(self):
@@ -78,11 +82,14 @@ class SourceOrder:
     def record(self,source,accepted,raw_count,elapsed_ms,error='',rejected=None):
         with self._lock:
             r=self._rows.setdefault(source,{'source':source,'calls':0,'raw_rows':0,'accepted_rows':0,'elapsed_ms':0,
-                                            'categories':set(),'rejections':Counter(),'errors':0})
+                                            'categories':set(),'rejections':Counter(),'errors':0,'error_classes':Counter()})
             unique={(str(x.get('player') or '').lower(),x.get('match'),x['category'],x['line']) for x in accepted}
             r['calls']+=1;r['raw_rows']+=raw_count;r['accepted_rows']+=len(unique)
             r['elapsed_ms']+=elapsed_ms;r['categories'].update(x['category'] for x in accepted)
             r['rejections'].update(rejected or {});r['errors']+=bool(error)
+            if error:
+                label=error if isinstance(error,str) and error in _SOURCE_ERROR_CLASSES else 'other'
+                r['error_classes'][label]+=1
     def ordered(self,sources,prefix=''):
         with self._lock:
             def key(item):
@@ -96,8 +103,9 @@ class SourceOrder:
             out=[]
             for source in self.ordered(list(self._rows)):
                 r=self._rows[source]
-                out.append({**{k:v for k,v in r.items() if k not in {'categories','rejections'}},
+                out.append({**{k:v for k,v in r.items() if k not in {'categories','rejections','error_classes'}},
                             'categories':sorted(r['categories']),'rejections':dict(r['rejections']),
+                            'error_classes':dict(sorted(r['error_classes'].items())),
                             'status':'accepted' if r['accepted_rows'] else 'error' if r['errors'] else 'empty',
                             'mean_ms':round(r['elapsed_ms']/r['calls'],1),
                             'acceptance_rate':round(r['accepted_rows']/max(1,r['raw_rows']),4)})
