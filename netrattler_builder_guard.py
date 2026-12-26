@@ -22,7 +22,6 @@ import os
 import re
 from dataclasses import replace
 from datetime import datetime, timezone
-from netrattler_correlated_observation import OBSERVATION, observed_related_market
 from typing import Any, Dict, List
 
 import netrattler_builder_engine as builder
@@ -66,19 +65,9 @@ def _prob01(value: Any) -> float:
     return min(0.999, max(0.0, p))
 
 
-def _pinnacle_decimal(value: Any) -> float:
-    """Convert Pinnacle Arcadia American prices to decimal; keep decimal input."""
-    try:
-        v = float(value)
-    except (TypeError, ValueError):
-        return 0.0
-    if v <= -100.0:
-        return round(1.0 + 100.0 / abs(v), 4)
-    if v >= 100.0:
-        return round(1.0 + v / 100.0, 4)
-    if 1.001 <= v <= 100.0:
-        return round(v, 4)
-    return 0.0
+# Keep the existing compatibility converter import for callers/tests; the shared
+# Arcadia decoder exclusively accepts measured integral American prices.
+from netrattler_pinnacle_native_odds import _pinnacle_decimal, fetch_native_pinnacle_odds
 
 
 def _edge_pp_limit() -> float:
@@ -374,126 +363,13 @@ def _pin_btts_kind(desc):
     return "plain"
 
 
-def _pin_outcome_name(sub, price) -> str:
-    """Pinnacle special prices carry participantId (designation is null): map it to the outcome name."""
-    pid = price.get("participantId")
-    for part in (sub.get("participants") or []):
-        if pid is not None and part.get("id") == pid:
-            return str(part.get("name") or "").strip().lower()
-    return str(price.get("designation") or "").strip().lower()
-
-
-def _pin_wanted(kind: str, name: str) -> bool:
-    n = " ".join(name.replace("&", " & ").split())
-    if kind == "combo_total":
-        return n in {"yes & over 2.5", "yes & over 2,5"}
-    if kind == "combo":
-        return n in {"yes", "home"} or n.startswith("yes")
-    return n in {"yes", "home"}
-
-
-
 def _install_pinnacle_guard(bot) -> None:
     """Replace the buggy direct Pinnacle reader that treated American odds as decimal."""
     def fetch_pinnacle_match_odds_safe(match_id: int):
-        cache_key = f"odds_{match_id}"
-        cached = bot._cache_get(bot._PIN_ODDS_CACHE, cache_key)
-        if cached is not None:
-            return cached
-        try:
-            r = bot.requests.get(
-                f"{bot.PINNACLE_BASE}/matchups/{match_id}/markets/related/straight",
-                headers=bot.PINNACLE_HEADERS,
-                timeout=10,
-            )
-            if not r.ok:
-                bot._cache_set(bot._PIN_ODDS_CACHE, cache_key, None)
-                return None
-
-            result = {"match_id": match_id}
-            for market in r.json() or []:
-                mtype = str(market.get("type") or "").lower()
-                period = int(market.get("period") or 0)
-                for price in market.get("prices") or []:
-                    pv = _pinnacle_decimal(price.get("price"))
-                    des = str(price.get("designation") or "").lower()
-                    pts = price.get("points")
-                    if pv <= 1:
-                        continue
-                    if mtype == "moneyline" and period == 0:
-                        if des == "home":
-                            result["home_win"] = pv
-                        elif des == "draw":
-                            result["draw"] = pv
-                        elif des == "away":
-                            result["away_win"] = pv
-                    elif mtype == "total" and period == 0 and pts == 2.5:
-                        if des == "over":
-                            result["over_25"] = pv
-                        elif des == "under":
-                            result["under_25"] = pv
-                    elif mtype == "total" and period == 1:
-                        if pts == 1.5 and des == "over":
-                            result["over_15_ht"] = pv
-                        elif pts == 0.5 and des == "over":
-                            result["over_05_ht"] = pv
-
-            correlated_observations = []
-            try:
-                r2 = bot.requests.get(
-                    f"{bot.PINNACLE_BASE}/matchups/{match_id}/related",
-                    headers=bot.PINNACLE_HEADERS,
-                    timeout=8,
-                )
-                if r2.ok:
-                    for sub in r2.json() or []:
-                        desc = str((sub.get("special") or {}).get("description") or sub.get("description") or "").lower()
-                        _kind = _pin_btts_kind(desc)
-                        if _kind is None:
-                            continue
-                        is_combo = _kind in ("combo", "combo_total")
-                        sub_id = sub.get("id")
-                        if not sub_id:
-                            if is_combo:
-                                correlated_observations.append(None)
-                            continue
-                        rs = bot.requests.get(
-                            f"{bot.PINNACLE_BASE}/matchups/{sub_id}/markets/straight",
-                            headers=bot.PINNACLE_HEADERS,
-                            timeout=8,
-                        )
-                        if not rs.ok:
-                            if is_combo:
-                                correlated_observations.append(None)
-                            continue
-                        received_at = datetime.now(timezone.utc).isoformat()
-                        for m in rs.json() or []:
-                            pp = int(m.get("period") or 0)
-                            for p in m.get("prices") or []:
-                                if not _pin_wanted(_kind, _pin_outcome_name(sub, p)):
-                                    continue
-                                observed = _pinnacle_decimal(p.get("price"))
-                                if observed <= 1:
-                                    continue
-                                if is_combo and pp == 0:
-                                    result["btts_over25_yes"] = observed
-                                    # Evidence only; no quote_id or eligibility is inferred.
-                                    correlated_observations.append(observed_related_market(
-                                        match_id, sub, m, p, observed, received_at))
-                                elif pp == 0:
-                                    result["btts_yes"] = observed
-                                elif pp == 1:
-                                    result["btts_yes_ht"] = observed
-            except Exception:
-                # A partial/failed lookup cannot certify source observation completeness.
-                correlated_observations.append(None)
-            if len(correlated_observations) == 1 and correlated_observations[0] is not None:
-                result[OBSERVATION] = correlated_observations[0]
-            bot._cache_set(bot._PIN_ODDS_CACHE, cache_key, result)
-            return result
-        except Exception:
-            bot._cache_set(bot._PIN_ODDS_CACHE, cache_key, None)
-            return None
+        return fetch_native_pinnacle_odds(
+            match_id, requests=bot.requests, base=bot.PINNACLE_BASE, headers=bot.PINNACLE_HEADERS,
+            cache=bot._PIN_ODDS_CACHE, cache_get=bot._cache_get, cache_set=bot._cache_set,
+        )
 
     bot.fetch_pinnacle_match_odds = fetch_pinnacle_match_odds_safe
 

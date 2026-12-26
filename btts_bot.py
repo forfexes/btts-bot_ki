@@ -25832,97 +25832,12 @@ def _pin_btts_kind(desc):
 
 
 def fetch_pinnacle_match_odds(match_id: int) -> Optional[Dict]:
-    """Holt alle Quoten für ein einzelnes Pinnacle-Match."""
-    cache_key = f"odds_{match_id}"
-    cached = _cache_get(_PIN_ODDS_CACHE, cache_key)
-    if cached is not None:
-        return cached
-
-    try:
-        r = requests.get(
-            f"{PINNACLE_BASE}/matchups/{match_id}/markets/related/straight",
-            headers=PINNACLE_HEADERS,
-            timeout=10,
-        )
-        if not r.ok:
-            _cache_set(_PIN_ODDS_CACHE, cache_key, None)
-            return None
-
-        markets = r.json()
-        result = {"match_id": match_id}
-
-        for market in markets:
-            mtype = market.get("type", "")
-            period = market.get("period", 0)
-            for price in market.get("prices", []):
-                pv = price.get("price")
-                des = price.get("designation", "")
-                pts = price.get("points")
-                if not pv or pv <= 1:
-                    continue
-
-                if mtype == "moneyline" and period == 0:
-                    if des == "home": result["home_win"] = round(pv, 2)
-                    elif des == "draw": result["draw"] = round(pv, 2)
-                    elif des == "away": result["away_win"] = round(pv, 2)
-                elif mtype == "total" and period == 0:
-                    if pts == 2.5:
-                        if des == "over": result["over_25"] = round(pv, 2)
-                        elif des == "under": result["under_25"] = round(pv, 2)
-                elif mtype == "total" and period == 1:
-                    if pts == 1.5:
-                        if des == "over": result["over_15_ht"] = round(pv, 2)
-                    elif pts == 0.5:
-                        if des == "over": result["over_05_ht"] = round(pv, 2)
-
-        # BTTS / BTTS+Over2.5 via related markets. Only observed prices are kept.
-        try:
-            r2 = requests.get(
-                f"{PINNACLE_BASE}/matchups/{match_id}/related",
-                headers=PINNACLE_HEADERS, timeout=8,
-            )
-            if r2.ok:
-                for sub in r2.json():
-                    desc = str((sub.get("special") or {}).get("description") or sub.get("description") or "").lower()
-                    _kind = _pin_btts_kind(desc)
-                    if _kind is None:
-                        continue
-                    is_combo = _kind == "combo"
-                    sub_id = sub.get("id")
-                    if not sub_id:
-                        continue
-                    rs = requests.get(
-                        f"{PINNACLE_BASE}/matchups/{sub_id}/markets/straight",
-                        headers=PINNACLE_HEADERS, timeout=8,
-                    )
-                    if not rs.ok:
-                        continue
-                    for m in rs.json():
-                        for p in m.get("prices", []):
-                            designation = str(p.get("designation", "")).lower()
-                            if designation not in {"yes", "home"} and "yes" not in designation:
-                                continue
-                            try:
-                                observed = round(float(p.get("price") or 0), 2)
-                            except Exception:
-                                observed = 0
-                            if observed <= 1:
-                                continue
-                            pp = m.get("period", 0)
-                            if is_combo and pp == 0:
-                                result["btts_over25_yes"] = observed
-                            elif pp == 0:
-                                result["btts_yes"] = observed
-                            elif pp == 1:
-                                result["btts_yes_ht"] = observed
-        except Exception:
-            pass
-
-        _cache_set(_PIN_ODDS_CACHE, cache_key, result)
-        return result
-    except Exception:
-        _cache_set(_PIN_ODDS_CACHE, cache_key, None)
-        return None
+    """Shared native Arcadia decoder; also used by installed production guard."""
+    from netrattler_pinnacle_native_odds import fetch_native_pinnacle_odds
+    return fetch_native_pinnacle_odds(
+        match_id, requests=requests, base=PINNACLE_BASE, headers=PINNACLE_HEADERS,
+        cache=_PIN_ODDS_CACHE, cache_get=_cache_get, cache_set=_cache_set,
+    )
 
 
 def _normalize_name(name: str) -> str:
@@ -25961,6 +25876,50 @@ def get_pinnacle_match_odds(home_team: str, away_team: str,
                 odds["league"] = m.get("league_name", "")
             return odds
     return None
+
+
+def _ntr_selected_primary_pinnacle_odds(pm, match_dt):
+    """Bind the existing native scalar quote request to its selected primary fixture.
+
+    The matchup inventory is the identity authority. The legacy scalar decoder
+    echoes the requested ID; this is not independent market receipt evidence.
+    Never substitute another fixture via team names on an unsuccessful request.
+    """
+    if not isinstance(pm, dict) or pm.get("source") or pm.get("_pinnacle_id"):
+        return None
+    native_id = pm.get("match_id")
+    # Native Pinnacle REST inventory supplies a positive integer identifier.
+    if type(native_id) is not int or native_id <= 0:
+        return None
+    home, away, league, starts = (pm.get(k) for k in ("home", "away", "league_name", "starts"))
+    if not all(isinstance(v, str) and v.strip() for v in (home, away, league, starts)):
+        return None
+
+    def kickoff(value):
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        # Match the existing primary loop's UTC interpretation of naive starts.
+        return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
+
+    try:
+        if not isinstance(match_dt, datetime) or match_dt.tzinfo is None or kickoff(starts) != match_dt:
+            return None
+        observed = fetch_pinnacle_match_odds(native_id)
+        if not isinstance(observed, dict) or type(observed.get("match_id")) is not int or observed["match_id"] != native_id:
+            return None
+        for key, expected in (("pinnacle_home", home), ("pinnacle_away", away), ("league", league),
+                              ("home", home), ("away", away), ("league_name", league)):
+            if key in observed and observed[key] != expected:
+                return None
+        for key in ("starts", "startTime", "pinnacle_starts"):
+            if key in observed and kickoff(observed[key]) != match_dt:
+                return None
+    except (TypeError, ValueError, AttributeError, OverflowError):
+        return None
+
+    # Never add metadata to the shared native odds cache object.
+    result = dict(observed)
+    result.update(pinnacle_home=home, pinnacle_away=away, league=league)
+    return result
 
 
 def get_pinnacle_quote_for_market(home_team: str, away_team: str,
@@ -27990,13 +27949,18 @@ def main():
                     # Pinnacle-ID besitzen, obwohl sie im normalen Matchup-Feed
                     # fehlen. Dann direkt diese ID nutzen statt erneut per Namen
                     # im unvollständigen Primary-Feed zu suchen.
-                    _recovered_pin_id = pm.get("_pinnacle_id")
-                    if _recovered_pin_id:
-                        ro = fetch_pinnacle_match_odds(_recovered_pin_id)
-                        if ro:
-                            ro["_recovery_source"] = "oddspapi:pinnacleId"
-                    if not ro:
-                        ro = get_pinnacle_match_odds(home, away)
+                    if pm.get("source") == "oddspapi_recovery":
+                        # Recovery has a separate explicit cross-provider bridge.
+                        # Its fallback behavior is unchanged here.
+                        _recovered_pin_id = pm.get("_pinnacle_id")
+                        if _recovered_pin_id:
+                            ro = fetch_pinnacle_match_odds(_recovered_pin_id)
+                            if ro:
+                                ro["_recovery_source"] = "oddspapi:pinnacleId"
+                        if not ro:
+                            ro = get_pinnacle_match_odds(home, away)
+                    else:
+                        ro = _ntr_selected_primary_pinnacle_odds(pm, match_dt)
                     if ro:
                         if ro.get("btts_yes"):
                             btts_yes = float(ro["btts_yes"])

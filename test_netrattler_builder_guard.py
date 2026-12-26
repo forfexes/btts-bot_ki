@@ -96,12 +96,12 @@ class _FakeRequests:
     def get(self, url, **kwargs):
         if url.endswith("/markets/related/straight"):
             return _FakeResponse([
-                {"type": "moneyline", "period": 0, "prices": [
+                {"matchupId": 123, "type": "moneyline", "period": 0, "prices": [
                     {"designation": "home", "price": 398},
                     {"designation": "draw", "price": 220},
                     {"designation": "away", "price": -150},
                 ]},
-                {"type": "total", "period": 0, "prices": [
+                {"matchupId": 123, "type": "total", "period": 0, "prices": [
                     {"designation": "over", "points": 2.5, "price": 105},
                     {"designation": "under", "points": 2.5, "price": -125},
                 ]},
@@ -301,14 +301,15 @@ class _BttsRequests:
 
     def get(self, url, **kwargs):
         if url.endswith("/markets/related/straight"):
-            return _FakeResponse([])
+            return _FakeResponse([{"matchupId":77,"type":"total","period":0,"prices":[{"designation":"over","points":2.5,"price":-110}]}])
         if url.endswith("/related"):
-            return _FakeResponse([{"id": i, "special": {"description": d}} for i, d in self.SUBS.items()])
+            return _FakeResponse([{"id": i, "parentId":77, "special": {"description": d},
+                "participants":[{"id":i*10+1,"name":"Yes"},{"id":i*10+2,"name":"No"}]} for i, d in self.SUBS.items()])
         for i in self.SUBS:
             if url.endswith("/" + str(i)) or ("/" + str(i) + "/") in url:
-                return _FakeResponse([{"period": 1 if i == 4 else 0, "prices": [
-                    {"designation": "yes", "price": self.PRICES[i]},
-                    {"designation": "no", "price": -150}]}])
+                return _FakeResponse([{"matchupId":i,"type":"moneyline","period": 1 if i == 4 else 0, "prices": [
+                    {"designation": "yes", "participantId":i*10+1,"price": self.PRICES[i]},
+                    {"designation": "no", "participantId":i*10+2,"price": -150}]}])
         return _FakeResponse([], ok=False)
 
 
@@ -329,34 +330,35 @@ def test_pinnacle_btts_only_plain_market():
     )
     guard._install_pinnacle_guard(fake)
     odds = fake.fetch_pinnacle_match_odds(77) or {}
-    if odds.get("btts_yes") is not None:
-        assert abs(odds["btts_yes"] - 1.8333) < 1e-3
+    assert abs(odds["btts_yes"] - 1.8333) < 1e-3
+    assert odds["btts_yes_ht"] == 4.0
+    assert odds["btts_over25_yes"] == 2.3
 
 
 class _PinParticipantRequests:
-    """Real Pinnacle shape: designation null, outcome identified by participantId."""
+    """Synthetic native envelope, observed convention: null designation + participantId."""
     def get(self, url, **kwargs):
         if url.endswith("/markets/related/straight"):
-            return _FakeResponse([])
+            return _FakeResponse([{"matchupId":55,"type":"total","period":0,"prices":[{"designation":"over","points":2.5,"price":-110}]}])
         if url.endswith("/related"):
             return _FakeResponse([
-                {"id": 11, "special": {"description": "Both Teams To Score?"},
+                {"id": 11, "parentId":55, "special": {"description": "Both Teams To Score?"},
                  "participants": [{"id": 101, "name": "Yes"}, {"id": 102, "name": "No"}]},
-                {"id": 12, "special": {"description": "Both Teams To Score and Total Goals"},
+                {"id": 12, "parentId":55,"special": {"description": "Both Teams To Score and Total Goals"},
                  "participants": [{"id": 201, "name": "Yes & Over 2.5"}, {"id": 202, "name": "Yes & Under 2.5"},
                                   {"id": 203, "name": "No & Over 2.5"}, {"id": 204, "name": "No & Under 2.5"}]},
-                {"id": 13, "special": {"description": "Both Teams To Score and Moneyline"},
+                {"id": 13, "parentId":55,"special": {"description": "Both Teams To Score and Moneyline"},
                  "participants": [{"id": 301, "name": "Yes & Brighton"}]},
             ])
         if "/11/" in url:
-            return _FakeResponse([{"period": 0, "prices": [{"designation": None, "participantId": 101, "price": -136},
+            return _FakeResponse([{"matchupId":11,"type":"moneyline","period": 0, "prices": [{"designation": None, "participantId": 101, "price": -136},
                                                            {"designation": None, "participantId": 102, "price": 119}]}])
         if "/12/" in url:
-            return _FakeResponse([{"period": 0, "prices": [{"designation": None, "participantId": 201, "price": 150},
+            return _FakeResponse([{"matchupId":12,"type":"moneyline","period": 0, "prices": [{"designation": None, "participantId": 201, "price": 150},
                                                            {"designation": None, "participantId": 202, "price": 900},
                                                            {"designation": None, "participantId": 203, "price": 300}]}])
         if "/13/" in url:
-            return _FakeResponse([{"period": 0, "prices": [{"designation": None, "participantId": 301, "price": 500}]}])
+            return _FakeResponse([{"matchupId":13,"type":"moneyline","period": 0, "prices": [{"designation": None, "participantId": 301, "price": 500}]}])
         return _FakeResponse([], ok=False)
 
 
