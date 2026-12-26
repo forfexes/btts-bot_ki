@@ -316,3 +316,39 @@ def test_probability_shrinks_toward_market():
             os.environ.pop("NETRATTLER_PROP_PROB_SHRINK", None)
         else:
             os.environ["NETRATTLER_PROP_PROB_SHRINK"] = old
+
+
+def test_min_edge_funnel_diagnostic_keeps_existing_gate(monkeypatch):
+    monkeypatch.setenv("NETRATTLER_PROP_PROB_SHRINK", "0.4")
+    monkeypatch.setenv("NETRATTLER_PROP_BUILDER_MIN_EDGE", "0.02")
+    monkeypatch.setenv("NETRATTLER_BUILDER_STRICT_EDGE", "true")
+    monkeypatch.setenv("NETRATTLER_BUILDER_MIN_LEG_EDGE", "2.0")
+    monkeypatch.setenv("NETRATTLER_BUILDER_MAX_LEG_EDGE", "35.0")
+    row = _row(category="sot", market="Player Shots on Target Over 0.5", line=0.5,
+               odds=1.80, model_prob=0.60, games=15,
+               fixture_id="123", home_id="12", away_id="13", player_id="99",
+               player_team_id="12", quote_id="q123",
+               quote_observed_at="2026-12-26T10:00:00Z", odds_observed=True)
+    # Engine raw EV is +8%; the independent guard compares post-shrink pp.
+    raw = guard._orig_normalize_prop(row)
+    assert raw is not None and abs(raw.edge - 8.0) < 1e-6
+    assert guard.normalize_prop_safe(row) is None
+    assert guard.builder._LAST_REJECT[0] == "g_min_edge"
+    assert guard.builder._LAST_MIN_EDGE_BUCKETS[0] == ("sot", "2_to_lt5", "0_to_lt2")
+    monkeypatch.setattr(guard.builder, "normalize_prop", guard.normalize_prop_safe)
+    monkeypatch.setattr(guard.builder, "builder_pool_quote_counts",
+                        lambda rows: {"receipt_fields_present": len(rows)})
+    previous = ("shots", "negative", "negative")
+    monkeypatch.setattr(guard.builder, "_LAST_MIN_EDGE_BUCKETS", [previous])
+    monkeypatch.setattr(guard.builder, "_LAST_REJECT", ["previous"])
+    logs = []
+    guard.builder._log_complete_receipt_funnel([row], [], logs.append)
+    assert "normalize_g_min_edge=1" in logs[0]
+    assert "min_edge_raw_pp_sot_2_to_lt5=1" in logs[0]
+    assert "min_edge_shrunk_pp_sot_0_to_lt2=1" in logs[0]
+    assert "Test Player" not in logs[0] and "q123" not in logs[0]
+    assert guard.builder._LAST_REJECT == ["previous"]
+    assert guard.builder._LAST_MIN_EDGE_BUCKETS == [previous]
+    monkeypatch.setenv("NETRATTLER_PROP_BUILDER_MIN_EDGE", "0.0")
+    assert guard.normalize_prop_safe(row) is not None
+    assert guard.builder._LAST_MIN_EDGE_BUCKETS == [None]
