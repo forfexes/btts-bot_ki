@@ -702,3 +702,167 @@ def test_candidate_issue_receipt_does_not_survive_a_second_attempt():
         assert transport._send_photo("OFFLINE","-123","",out.getvalue(),print) is None
         assert transport.issue_receipt is None
         assert post.call_count==3
+
+
+# The original dispatch should report the exact rejected asset, not merely a
+# fixture and generic missing/tiny/opaque message. These tests exercise the
+# original-mode public Goal Hunter and Corner Sniper entrypoints with all
+# external operations mocked; no asset recovery, receipt or eligibility bypass.
+def _asset_diag_png(valid=True):
+    from PIL import Image
+    image = Image.new("RGBA", (96, 96))
+    image.putdata([(x % 256, (x * 7) % 256, (x * 13) % 256,
+                    (0 if x < 96 else 255) if valid else 255)
+                   for x in range(96 * 96)])
+    out = BytesIO()
+    image.save(out, format="PNG")
+    return out.getvalue()
+
+
+def _asset_diag_tip(**updates):
+    row = dict(match="QA Home vs QA Away", player="É. O’Neil", team="QA Home",
+               league="QA League", market="scorer", odds=2.2, probability=60,
+               bookmaker="Pinnacle", fixture_id=1001, home_id="101", away_id="102",
+               quote_id="PRIVATE-QUOTE-NOT-FOR-LOGS",
+               quote_observed_at="2099-03-01T17:00:00Z",
+               quote_observed=True, price_estimated=False,
+               kickoff="2099-03-01T18:00:00Z")
+    row.update(updates)
+    return row
+
+
+def _asset_diag_rows(logs):
+    prefix = "CANDIDATE_ASSET_IDENTITY_DEFERRED "
+    return [json.loads(line[len(prefix):]) for line in logs if line.startswith(prefix)]
+
+
+@pytest.mark.parametrize("source_id,lookup_id,expected_origin", [
+    ("7001", None, "source_candidate"),
+    (None, "7002", "squad_identity"),
+    (None, None, None),
+])
+def test_goal_asset_failure_logs_player_and_resolved_identity_without_dispatch(
+        monkeypatch, source_id, lookup_id, expected_origin):
+    from unittest.mock import Mock
+    import netrattler_candidate_dispatch as cd
+    monkeypatch.setenv("NETRATTLER_ORIGINAL_ONLY", "1")
+    monkeypatch.setattr(cd, "require_release", Mock())
+    dispatch = Mock(return_value=123)
+    monkeypatch.setattr(cd, "dispatch", dispatch)
+    badge = Mock(return_value=_asset_diag_png())
+    photo = Mock(return_value=_asset_diag_png(False))
+    monkeypatch.setattr(cards, "_badge_bytes", badge)
+    monkeypatch.setattr(cards, "_player_photo", photo)
+    squad = Mock(return_value={"player_id": lookup_id, "player_team_id": "101"} if lookup_id else {})
+    monkeypatch.setattr("netrattler_scorer_squad.squad_identity", squad)
+    tip = _asset_diag_tip(**({"player_id": source_id, "player_team_id":"101"} if source_id else {}))
+    before = dict(tip)
+    logs = []
+    assert cards.send_scorer_card("OFFLINE", "-1", tip, "2099-03-01",
+                                  log=logs.append, return_id=True) is None
+    event, = _asset_diag_rows(logs)
+    expected = dict(family="goal", asset="player", home="QA Home", away="QA Away",
+                    fixture_id="1001", player_name="É. O’Neil", player_team="QA Home")
+    if source_id or lookup_id:
+        expected.update(player_id=source_id or lookup_id, player_team_id="101",
+                        player_id_origin=expected_origin)
+    assert event == expected
+    assert len(logs) == 2 and "opaque or tiny asset: player" in logs[1]
+    assert not any("PRIVATE-QUOTE-NOT-FOR-LOGS" in line for line in logs)
+    assert badge.call_count == 2
+    photo.assert_called_once_with("É. O’Neil", "QA Home")
+    if source_id:
+        squad.assert_not_called()
+    else:
+        squad.assert_called_once()
+    dispatch.assert_not_called()
+    assert tip == before
+
+
+@pytest.mark.parametrize("label", ["home", "away"])
+def test_corner_asset_failure_logs_exact_crest_club_and_fixture(monkeypatch, label):
+    from unittest.mock import Mock
+    import netrattler_candidate_dispatch as cd
+    from netrattler_corner_cards import send_corner_card
+    monkeypatch.setenv("NETRATTLER_ORIGINAL_ONLY", "1")
+    monkeypatch.setattr(cd, "require_release", Mock())
+    dispatch = Mock()
+    monkeypatch.setattr(cd, "dispatch", dispatch)
+    badge = Mock(side_effect=[b""] if label == "home" else [_asset_diag_png(), b""])
+    monkeypatch.setattr(cards, "_badge_bytes", badge)
+    tip = _asset_diag_tip(market="corners", selection="OVER 9.5",
+                          home_avg_corners=6, away_avg_corners=5,
+                          home_avg_corners_against=4, away_avg_corners_against=5,
+                          expected_corners=10, corner_history_home_games=15,
+                          corner_history_away_games=15)
+    tip.pop("player")
+    tip.pop("team")
+    logs = []
+    assert send_corner_card("OFFLINE", "-1", tip, "2099-03-01", log=logs.append) is None
+    assert _asset_diag_rows(logs) == [
+        dict(family="corner", asset=label, home="QA Home", away="QA Away",
+             fixture_id="1001", club="QA Home" if label=="home" else "QA Away",
+             club_id="101" if label=="home" else "102")]
+    assert len(logs) == 2 and "Missing authentic image bytes: "+label in logs[1]
+    assert badge.call_count == (1 if label=="home" else 2)
+    dispatch.assert_not_called()
+
+
+def test_asset_identity_diagnostic_isolated_from_other_failures_or_success(monkeypatch):
+    from unittest.mock import Mock
+    import netrattler_candidate_dispatch as cd
+    monkeypatch.setenv("NETRATTLER_ORIGINAL_ONLY", "1")
+    monkeypatch.setattr(cd, "require_release", Mock())
+    dispatch = Mock(return_value=123)
+    monkeypatch.setattr(cd, "dispatch", dispatch)
+    badge = Mock(return_value=_asset_diag_png())
+    photo = Mock(return_value=_asset_diag_png())
+    monkeypatch.setattr(cards, "_badge_bytes", badge)
+    monkeypatch.setattr(cards, "_player_photo", photo)
+    tip = _asset_diag_tip(player_id="7001", player_team_id="101",
+                          player_photo_source="mock-source")
+    logs = []
+    assert cards.send_scorer_card("OFFLINE", "-1", dict(tip,quote_observed=False),
+                                  "2099-03-01", log=logs.append, return_id=True) is None
+    assert not _asset_diag_rows(logs)
+    badge.assert_not_called()
+    photo.assert_not_called()
+    dispatch.assert_not_called()
+    logs.clear()
+    assert cards.send_scorer_card("OFFLINE", "-1", tip, "2099-03-01",
+                                  log=logs.append, return_id=True) == 123
+    assert not logs
+    assert badge.call_count == 2 and photo.call_count == 1
+    dispatch.assert_called_once()
+    record = dispatch.call_args.args[4]
+    assert record["player_id"] == tip["player_id"] and record["player_name"] == tip["player"]
+    assert record["quote_id"] == tip["quote_id"] and record["player_photo"].size == (96,96)
+
+
+def test_asset_identity_redacts_malformed_values_and_logging_cannot_change_gate(monkeypatch):
+    from unittest.mock import Mock
+    import netrattler_candidate_dispatch as cd
+    monkeypatch.setenv("NETRATTLER_ORIGINAL_ONLY", "1")
+    monkeypatch.setattr(cd, "require_release", Mock())
+    dispatch = Mock()
+    monkeypatch.setattr(cd, "dispatch", dispatch)
+    monkeypatch.setattr(cards, "_badge_bytes", Mock(return_value=_asset_diag_png()))
+    monkeypatch.setattr(cards, "_player_photo", Mock(return_value=b""))
+    tip = _asset_diag_tip(player="https://example.invalid/?secret=DO-NOT-LOG",
+                          player_id="token:DO-NOT-LOG", fixture_id="secret:value",
+                          player_team_id="x"*121)
+    logs = []
+    assert cards.send_scorer_card("OFFLINE", "-1", tip, "2099-03-01",
+                                  log=logs.append, return_id=True) is None
+    event, = _asset_diag_rows(logs)
+    assert event == dict(family="goal", asset="player", home="QA Home",
+                         away="QA Away", player_team="QA Home")
+    assert not any("DO-NOT-LOG" in line for line in logs)
+    def fail_diagnostic(line):
+        if line.startswith("CANDIDATE_ASSET_IDENTITY_DEFERRED "):
+            raise RuntimeError("diagnostic unavailable")
+        logs.append(line)
+    assert cards.send_scorer_card("OFFLINE", "-1", tip, "2099-03-01",
+                                  log=fail_diagnostic, return_id=True) is None
+    assert "Missing authentic image bytes: player" in logs[-1]
+    dispatch.assert_not_called()
