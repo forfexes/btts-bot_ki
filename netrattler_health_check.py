@@ -63,17 +63,129 @@ def _age_hours(ts: Optional[str]) -> Optional[float]:
         return None
 
 
+
+# UTC, exactly mirrored from .github/workflows/btts_tips.yml. A regression test
+# checks the configured schedules so winter/summer comment changes are irrelevant.
+TIPS_WORKFLOW_ID = 274027329
+TIPS_DAILY_UTC = ((8, 17), (9, 47), (19, 0), (10, 23), (12, 13),
+                  (14, 43), (17, 23), (15, 37), (17, 7), (18, 37))
+TIPS_WEEKEND_UTC = ((13, 0), (16, 0), (12, 53), (16, 37))
+TIPS_GRACE_MINUTES = 60
+TIPS_ACTIVE_MAX_MINUTES = 90
+TIPS_RUN_LIMIT = 20
+
+
+def expected_tips_slot(now: datetime) -> datetime:
+    """Latest expected UTC slot after one hour's allowance for GitHub delay."""
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("now must be timezone-aware")
+    limit = now.astimezone(timezone.utc) - timedelta(minutes=TIPS_GRACE_MINUTES)
+    slots = []
+    for days_ago in (0, 1):
+        day = (limit - timedelta(days=days_ago)).date()
+        clocks = TIPS_DAILY_UTC + (TIPS_WEEKEND_UTC if day.weekday() in (5, 6) else ())
+        for hour, minute in clocks:
+            dt = datetime(day.year, day.month, day.day, hour, minute, tzinfo=timezone.utc)
+            if dt <= limit:
+                slots.append(dt)
+    return max(slots)
+
+
+def classify_tips_schedule(payload: dict, now: datetime) -> tuple[List[str], str]:
+    """Classify the main scheduled workflow only, never infer a Telegram receipt."""
+    due = expected_tips_slot(now)
+    if not isinstance(payload, dict) or not isinstance(payload.get("workflow_runs"), list):
+        raise ValueError("missing run list")
+    rows = payload["workflow_runs"]
+    if len(rows) > TIPS_RUN_LIMIT:
+        raise ValueError("run page exceeds requested maximum")
+    seen = set()
+    latest = None
+    for row in rows:
+        if (not isinstance(row, dict) or row.get("workflow_id") != TIPS_WORKFLOW_ID
+                or row.get("event") != "schedule" or row.get("head_branch") != "main"
+                or type(row.get("id")) is not int or row["id"] <= 0 or row["id"] in seen):
+            raise ValueError("unexpected or duplicated scheduled workflow identity")
+        seen.add(row["id"])
+        ts = row.get("created_at")
+        if not isinstance(ts, str):
+            raise ValueError("run timestamp missing")
+        stamp = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        if stamp.tzinfo is None or stamp.utcoffset() is None or stamp > now:
+            raise ValueError("invalid run timestamp")
+        stamp = stamp.astimezone(timezone.utc)
+        if latest is None or (stamp, row["id"]) > (latest[0], latest[1]["id"]):
+            latest = (stamp, row)
+    prefix = "Tips-Zeitplan"
+    due_text = due.strftime("%d.%m. %H:%M UTC")
+    if latest is None:
+        msg = f"{prefix}: kein geplanter Main-Lauf sichtbar; fälliger Slot {due_text}"
+        return [msg], msg
+    stamp, row = latest
+    running = row.get("status") in ("queued", "in_progress", "waiting", "pending", "requested")
+    created_text = stamp.strftime("%d.%m. %H:%M UTC")
+    if stamp < due:
+        if running:
+            msg = (f"{prefix}: fälliger Slot {due_text} noch nicht erfasst; "
+                   f"älterer Lauf {created_text} ist noch {row['status']} (kein Versandbeleg)")
+        else:
+            msg = (f"{prefix}: fälliger Slot {due_text} fehlt; letzter geplanter Main-Lauf "
+                   f"{created_text} (Versand nicht belegt)")
+        return [msg], msg
+    if running:
+        msg = (f"{prefix}: geplanter Main-Lauf {created_text} ist {row['status']}; "
+               "Telegram-Versand noch nicht belegt")
+        old = (now - stamp).total_seconds() > 60 * TIPS_ACTIVE_MAX_MINUTES
+        return ([msg] if old else []), msg
+    if row.get("status") != "completed":
+        raise ValueError("unknown run status")
+    conclusion = row.get("conclusion")
+    if conclusion == "success":
+        # A successful workflow can be just the owner preflight, with run-bot
+        # skipped. This one-request watchdog cannot inspect job/Telegram receipts.
+        return [], (f"{prefix}: geplanter Main-Lauf {created_text} abgeschlossen; "
+                    "Produktionsjob und Telegram-Versand separat zu prüfen")
+    if conclusion not in ("failure", "timed_out", "startup_failure", "cancelled",
+                           "skipped", "action_required", "neutral", "stale"):
+        raise ValueError("unknown run conclusion")
+    msg = (f"{prefix}: geplanter Main-Lauf {created_text} nicht als erfolgreicher "
+           f"Produktionslauf belegt ({conclusion})")
+    return [msg], msg
+
+
+def check_tips_schedule(now: Optional[datetime] = None) -> List[str]:
+    """One extra bounded GitHub GET on the existing Health Check, no dispatch."""
+    if not GITHUB_TOKEN:
+        return ["Tips-Zeitplan: GitHub-Token fehlt (nicht prüfbar)"]
+    now = now if now is not None else datetime.now(timezone.utc)
+    try:
+        r = requests.get(
+            f"https://api.github.com/repos/{GITHUB_REPO}/actions/workflows/{TIPS_WORKFLOW_ID}/runs",
+            headers={"Authorization": f"Bearer {GITHUB_TOKEN}", "Accept": "application/vnd.github+json"},
+            params={"branch": "main", "event": "schedule", "per_page": TIPS_RUN_LIMIT},
+            timeout=10, allow_redirects=False,
+        )
+        if r.status_code != 200:
+            return [f"Tips-Zeitplan: nicht prüfbar (GitHub HTTP {r.status_code})"]
+        issues, status = classify_tips_schedule(r.json(), now)
+        print(status, flush=True)
+        return issues
+    except (requests.RequestException, ValueError, TypeError, OverflowError) as e:
+        return [f"Tips-Zeitplan: nicht prüfbar ({type(e).__name__})"]
+
+
 def check_github() -> List[str]:
     issues: List[str] = []
     if not GITHUB_TOKEN:
         return ["GitHub-Token fehlt (Runs nicht geprüft)"]
+    issues.extend(check_tips_schedule())
     since = (datetime.now(timezone.utc) - timedelta(hours=26)).strftime("%Y-%m-%dT%H:%M:%SZ")
     r = requests.get(
         f"https://api.github.com/repos/{GITHUB_REPO}/actions/runs",
         headers={"Authorization": f"Bearer {GITHUB_TOKEN}", "Accept": "application/vnd.github+json"},
         params={"created": f">={since}", "per_page": 100}, timeout=30)
     if not r.ok:
-        return [f"GitHub Runs HTTP {r.status_code}"]
+        return issues + [f"GitHub Runs HTTP {r.status_code}"]
     by_wf: Dict[str, Dict[str, int]] = {}
     latest_by_wf: Dict[str, Dict[str, Any]] = {}
     for run in r.json().get("workflow_runs", []):
