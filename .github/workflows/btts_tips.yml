@@ -72,12 +72,6 @@ on:
         default: false
         type: boolean
 
-# Scheduled, manual and push runs must share one production queue.
-# Do not interrupt an existing Telegram/Supabase delivery midway through a run.
-concurrency:
-  group: netrattler-ai-tips-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
   # The release used to be blocked by a constant false, which also skipped
   # ALL diagnostics. Run the strict actual-card QA independently. It never
@@ -136,6 +130,12 @@ jobs:
         run: echo 'NETRATTLER_OWNER_CARD_QA_PASS - NO TELEGRAM OR DATABASE WRITES'
 
   run-bot:
+    # Only an eligible production job joins the shared delivery queue. Offline QA
+    # must not displace a pending scheduled/manual/explicit-owner production job.
+    # Keep the original group to serialize against older workflow revisions too.
+    concurrency:
+      group: netrattler-ai-tips-${{ github.ref }}
+      cancel-in-progress: false
     # The owner can authorize release via the repository variable or an
     # explicit version-controlled release record. Any nonempty variable
     # other than true overrides the record and prevents all sends.

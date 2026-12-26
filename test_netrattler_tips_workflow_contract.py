@@ -123,3 +123,29 @@ def test_both_runtime_test_suites_are_mandatory_before_any_send():
         assert PREFLIGHT["env"][env_name] == ""
         assert RUNTIME_TEST["env"][env_name] == ""
         assert SANDBOX["env"][env_name] == ""
+
+
+def test_only_eligible_production_job_owns_delivery_queue():
+    # An offline push or non-publishing dispatch must never occupy or replace
+    # the single pending slot in the production concurrency group.
+    assert "concurrency" not in TIPS
+    assert "concurrency" not in PREFLIGHT
+    assert {name for name, job in JOBS.items() if "concurrency" in job} == {"run-bot"}
+    assert RUNTIME["concurrency"] == {
+        "group": "netrattler-ai-tips-${{ github.ref }}",
+        "cancel-in-progress": "false",
+    }
+    # The event-independent key preserves serialization of all eligible paths.
+    assert RUNTIME["needs"] == ["owner-card-preflight"]
+    gate = RUNTIME["if"]
+    common = dict(ref="refs/heads/main", ready="true", override="",
+                  approved="true", result="success")
+    for event, publish, explicit, expected in (
+        ("schedule", False, "false", True),
+        ("workflow_dispatch", True, "false", True),
+        ("workflow_dispatch", False, "false", False),
+        ("push", False, "true", True),
+        ("push", False, "false", False),
+        ("pull_request", False, "true", False),
+    ):
+        assert evaluate(gate, dict(common, event=event, publish=publish, explicit=explicit)) == expected
