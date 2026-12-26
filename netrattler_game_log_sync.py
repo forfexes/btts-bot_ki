@@ -182,6 +182,44 @@ def _merge_native_observations(first, next_row, metadata=None):
     return known, None
 
 
+def _standalone_cross_provider_observation(key, raw_candidates):
+    """Choose a standalone raw projection, never assert a provider crosswalk."""
+    identities = [_native_provider_identity(r) for r in raw_candidates]
+    if (len(identities) < 2 or any(i is None for i in identities)
+            or len({i[0] for i in identities}) != len(identities)):
+        return None, None
+    # Different provider-native namespaces are not comparable. Exact context
+    # is an exclusion guard only: the surviving row must stand independently.
+    def context(raw):
+        values = tuple(raw.get(field) for field in ("team", "league", "opponent"))
+        if not all(type(v) is str and v.strip() and v == v.strip() for v in values):
+            return None
+        side = raw.get("is_home")
+        if type(side) is not bool:
+            return None
+        return (*values, side, raw.get("match_date"))
+
+    contexts = [context(r) for r in raw_candidates]
+    if contexts[0] is None or any(c != contexts[0] for c in contexts):
+        return None, None
+    if not all(type(r.get("player_name")) is str and r["player_name"].strip() for r in raw_candidates):
+        return None, None
+    original = [to_log_row(r) for r in raw_candidates]
+    if any(r is None or not r["player_key"] for r in original):
+        return None, None
+    native_named = [r for r in original if (r["player_key"], r["match_date"]) == key]
+    if len(native_named) == 1:
+        # Only the other candidates' legacy name rewrites made this a collision.
+        # Retain the exact original native-named observation. Its fields, source,
+        # and display name are not filled from any discarded raw observation.
+        # Thus complementary minutes, xG, tackles, shots/SOT, goals, assists,
+        # fouls/cards, saves or side evidence from those rows may be lost.
+        # Exact context only excludes obvious conflicts; it proves no crosswalk.
+        return native_named[0], "rewrite_only_single"
+    # Two or more independently named rows may be different people despite
+    # identical displayed context/measurements. No dominant-row guess.
+    return None, None
+
 def build_canonical(rows):
     """rows: Rohzeilen aus fplci_player_match -> Liste verschmolzener Log-Zeilen."""
     espn_by_surname = _espn_surname_index(rows)
@@ -202,6 +240,7 @@ def build_canonical(rows):
             short_to[key_of(r["player_name"])].add((cands[0]["player_name"], cands[0].get("team")))
     merged = {}
     quarantined = {}
+    cross_provider_groups = {}
     for r in rows:
         rr = dict(r)
         if r.get("source") != "espn":
@@ -218,19 +257,30 @@ def build_canonical(rows):
             continue
         k = (row["player_key"], row["match_date"])
         if k in quarantined:
+            if k in cross_provider_groups:
+                raw_candidates = cross_provider_groups[k]
+                provider = _native_provider(r)
+                if provider is None or any(_native_provider(x) == provider for x in raw_candidates):
+                    # A repeated provider cannot be rescued by cross-source
+                    # fallback: retain the existing sticky quarantine.
+                    del cross_provider_groups[k]
+                else:
+                    raw_candidates.append(r)
             continue
         previous = merged.get(k)
         if previous is None:
             # Retain a raw reference only; never attach proof or other fields to output.
             merged[k] = (row, r, None)
         else:
-            old, first_raw, evidence = previous
-            evidence, reason = _merge_native_observations(first_raw, r, evidence)
+            old, first_raw, prior_evidence = previous
+            evidence, reason = _merge_native_observations(first_raw, r, prior_evidence)
             if reason is not None:
                 # The same synthetic key cannot represent two unbound entities.
                 # Keep neither; a later third candidate cannot resurrect it.
                 del merged[k]
                 quarantined[k] = reason
+                if reason == "cross_provider_unbound" and prior_evidence is None:
+                    cross_provider_groups[k] = [first_raw, r]
                 continue
             # Existing measured-value priority within the proven native identity.
             fpl_first = row if row["source"] != "espn" else old
@@ -241,6 +291,16 @@ def build_canonical(rows):
                     out[f] = v
             out["source"] = row["source"]  # same provider; never invent blended provenance
             merged[k] = (out, first_raw, evidence)
+    salvaged = defaultdict(int)
+    for k, raw_candidates in cross_provider_groups.items():
+        standalone, reason = _standalone_cross_provider_observation(k, raw_candidates)
+        if standalone is not None:
+            merged[k] = (standalone, None, None)
+            del quarantined[k]
+            salvaged[reason] += 1
+    if salvaged:
+        print("CANONICAL_STANDALONE_FALLBACK: " +
+              ", ".join(f"{key}={salvaged[key]}" for key in sorted(salvaged)))
     if quarantined:
         counts = defaultdict(int)
         for reason in quarantined.values():
