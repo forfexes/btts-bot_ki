@@ -3,7 +3,7 @@ from decimal import Decimal, InvalidOperation
 import json
 from collections.abc import Mapping
 
-from netrattler_learning_receipts import native_apif_receipt, native_receipt_matches, _id
+from netrattler_learning_receipts import native_apif_receipt, native_receipt_matches, _id, _instant
 
 
 TRANSIENT = "_native_scorer_measurements"
@@ -49,6 +49,9 @@ def measurements(payload, fx):
         receipt={"source":SOURCE,"fixture":native,"player_id":_id(row.get("player_id")),
                  "player_team_id":team_id,"player_name":row.get("player_name"),
                  "player_team":row.get("team"),"goals":row.get("goals"),"minutes":row.get("minutes")}
+        league=fx.get("league")
+        if isinstance(league,Mapping):
+            receipt["_competition"]={k:league[k] for k in ("name","country") if isinstance(league.get(k),str) and league[k].strip()}
         if receipt["player_id"] and _grade(receipt):
             output.append(receipt)
     return output
@@ -71,7 +74,11 @@ def capture(tip, result, status):
            and m.get("player_name")==tip.get("player_name") and m.get("player_team")==tip.get("player_team")]
     if len(found)!=1 or _grade(found[0])!=status:
         return None
-    return dict(found[0])
+    proof=dict(found[0])
+    if not _tip_native_agrees(tip,native,proof):
+        return None
+    proof.pop("_competition",None)
+    return proof
 
 
 
@@ -102,6 +109,60 @@ def _consistent_complete_ht(containers, ft):
                 return False
             observed.append(pair)
     return len(set(observed))<=1
+
+
+def _tip_native_agrees(tip,native,proof):
+    explicit={key:native.get(key) for key in ("fixture_id","home_id","away_id")}
+    explicit.update(player_id=proof.get("player_id"),player_team_id=proof.get("player_team_id"))
+    return (not any(tip.get(key) not in (None,"") and (not _id(tip[key]) or _id(tip[key])!=_id(value))
+                    for key,value in explicit.items())
+            and tip.get("fixture_provider") in (None,"","api-football")
+            and (tip.get("kickoff") in (None,"") or
+                 bool(_instant(tip["kickoff"]) and _instant(tip["kickoff"])==_instant(native.get("kickoff")))))
+
+
+def _canonical_apif_agrees(raw, native):
+    """A different non-APIF event ID is harmless; APIF identity must agree."""
+    nested=raw.get("_native_learning_result")
+    namespaces={"api-football","api_football","apifootball",SOURCE}
+    tagged=any(str(raw.get(k) or "").strip().casefold() in namespaces for k in
+               ("source","_result_table","fixture_provider","provider"))
+    tagged=tagged or isinstance(nested,Mapping) and nested.get("provider")=="api-football"
+    explicit=raw.get("native_fixture_id")
+    if explicit not in (None,"") and _id(explicit)!=_id(native.get("fixture_id")):
+        return False
+    if not tagged:
+        return True
+    for key in ("event_id","fixture_id"):
+        if raw.get(key) not in (None,"") and _id(raw[key])!=_id(native.get("fixture_id")):
+            return False
+    if isinstance(nested,Mapping) and nested.get("provider")=="api-football":
+        for key in ("fixture_id","home_id","away_id"):
+            if _id(nested.get(key))!=_id(native.get(key)):
+                return False
+        if not _instant(nested.get("kickoff")) or _instant(nested.get("kickoff"))!=_instant(native.get("kickoff")):
+            return False
+    return True
+
+
+def _competition_agrees(tip, canonical, candidate, competition, home, away, day):
+    # Use the exact settlement category and exceptional competition exclusion.
+    from netrattler_settlement_v16_final import (_category_flags, _wrong_competition_for_confirmed_melbourne_men,
+                                                unpack, norm)
+    if not isinstance(competition,Mapping):
+        return False
+    name=competition.get("name")
+    country=competition.get("country")
+    permitted={norm(name),norm(str(country or "")+" - "+str(name or ""))} if name else set()
+    rows=(unpack(tip),unpack(canonical),unpack(candidate))
+    known=[row.get("league") for row in rows if row.get("league")]
+    if known and (not permitted or any(norm(v) not in permitted for v in known)):
+        return False
+    if _category_flags(rows[0].get("league") or name,home,away)!=_category_flags(name,home,away):
+        return False
+    if any(_wrong_competition_for_confirmed_melbourne_men(tip,row,home,away,day) for row in rows[1:]):
+        return False
+    return True
 
 
 def capture_independent(tip, result, results, status):
@@ -151,18 +212,18 @@ def capture_independent(tip, result, results, status):
     proof=capture(tip,{**result,"raw":raw,"result_source":SOURCE},status)
     if not proof:
         return None
-    # Existing tip-native evidence cannot be silently replaced with another
-    # independently observed player's or fixture's identity.
-    explicit={"fixture_id":native["fixture_id"],"home_id":native["home_id"],"away_id":native["away_id"],
-              "player_id":proof.get("player_id"),"player_team_id":proof.get("player_team_id")}
-    if any(tip.get(key) not in (None,"") and (not _id(tip[key]) or _id(tip[key])!=_id(value))
-           for key,value in explicit.items()):
+    if not _canonical_apif_agrees(chosen_raw,native):
         return None
-    if tip.get("fixture_provider") not in (None,"","api-football"):
+    observations=raw.get(TRANSIENT,[])
+    matching=[m for m in observations if isinstance(m,Mapping) and m.get("fixture")==native
+              and m.get("player_id")==proof.get("player_id")
+              and m.get("player_name")==proof.get("player_name") and m.get("player_team")==proof.get("player_team")]
+    competition=matching[0].get("_competition",{}) if len(matching)==1 else None
+    if not _competition_agrees(tip,chosen_raw,raw,competition,home,away,day):
         return None
     independent={"source":SOURCE,"event_id":str(raw["event_id"]),
                  "match_date":day,"home_team":home,"away_team":away,
-                 "home_score":scores[0],"away_score":scores[1]}
+                 "home_score":scores[0],"away_score":scores[1],"competition":competition}
     _,ht=_complete_ht(raw,scores)
     if ht is not None:
         independent.update(home_score_ht=ht[0],away_score_ht=ht[1])
@@ -223,7 +284,10 @@ def restore_missing_scorer_identity(state,settled):
               and _score_pair(independent)==_score_pair(result)==_score_pair(rr)
               and _consistent_complete_ht((independent,result,rr),_score_pair(result)))
         proof_day=independent.get("match_date")
-        check(native_receipt_matches(original,native))
+        check(native_receipt_matches(original,native)
+              and _canonical_apif_agrees(rr,native)
+              and _competition_agrees(tip,rr,independent,independent.get("competition"),
+                                      result.get("home"),result.get("away"),proof_day))
     else:
         native=rr.get("_native_learning_result")
         check(rr.get("source")==SOURCE and result.get("result_source")==SOURCE
@@ -236,5 +300,6 @@ def restore_missing_scorer_identity(state,settled):
           and _id(proof.get("player_team_id")) in {_id(original.get("home_id")),_id(original.get("away_id"))}
           and proof.get("player_name")==original.get("player_name")
           and proof.get("player_team")==original.get("player_team"))
-    check(proof_day==tip.get("date")==str(native.get("kickoff"))[:10])
+    check(proof_day==tip.get("date")==str(native.get("kickoff"))[:10]
+          and _tip_native_agrees(tip,native,proof))
     return {**tip,"fixture_id":original["fixture_id"],"quote_id":original["quote_id"]}
