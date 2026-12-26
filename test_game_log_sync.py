@@ -760,8 +760,8 @@ class CanonicalRewriteOnlyFallbackTests(unittest.TestCase):
         self.assertEqual(g.build_canonical([other,native]),[])
 
     def test_rewrite_only_without_exact_context_or_valid_native_ids_is_quarantined(self):
-        for alias in (self.alias(opponent=None),self.alias(opponent="Other"),
-                      self.alias(league="Other"),self.alias(is_home=False),
+        for alias in (self.alias(opponent=None),self.alias(opponent="   "),
+                      self.alias(opponent="Liverpool"),self.alias(league="Other"),self.alias(is_home=False),
                       self.alias(match_id="unknown"),self.alias(player_id=None)):
             with self.subTest(alias=alias):
                 self.assertEqual(g.build_canonical([alias,self.native()]),[])
@@ -770,7 +770,7 @@ class CanonicalRewriteOnlyFallbackTests(unittest.TestCase):
             with self.subTest(native=native):
                 self.assertEqual(g.build_canonical([self.alias(),native]),[])
 
-    def test_historical_name_rewrite_cannot_rescue_conflicting_club(self):
+    def test_historical_name_rewrite_conflicting_labels_do_not_modify_native_row(self):
         from datetime import timedelta, date
         old_day = (date.fromisoformat(self.day)-timedelta(days=1)).isoformat()
         # Ensure previous fixture is in the same legacy season scope even on July 1.
@@ -781,8 +781,33 @@ class CanonicalRewriteOnlyFallbackTests(unittest.TestCase):
         old_n = self.native(match_date=old_day,match_id="espn-777")
         conflicting = self.alias(team="Other Club")
         out = g.build_canonical([old_a,old_n,conflicting,self.native()])
-        self.assertNotIn(self.day,{r["match_date"] for r in out})
-        self.assertEqual(out,[g.to_log_row(old_n)])
+        self.assertEqual({r["match_date"]:r for r in out},
+                         {old_day:g.to_log_row(old_n),self.day:g.to_log_row(self.native())})
+
+    def test_real_club_alias_labels_keep_only_natively_named_observation(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        for alias_team, native_team, alias_opp, native_opp in (
+            ("Man City","Manchester City","Spurs","Tottenham Hotspur"),
+            ("Spurs","Tottenham Hotspur","Man City","Manchester City"),
+        ):
+            alias = self.alias(team=alias_team,opponent=alias_opp)
+            native = self.native(team=native_team,opponent=native_opp)
+            with self.subTest(alias_team=alias_team):
+                for rows in ([alias,native],[native,alias]):
+                    with redirect_stdout(StringIO()) as log:
+                        [out]=g.build_canonical(rows)
+                    self.assertEqual(out,g.to_log_row(native))
+                    self.assertEqual((out["team"],out["home_team"],out["away_team"]),
+                                     (native_team,native_team,native_opp))
+                    self.assertIsNone(out["minutes"]);self.assertIsNone(out["xg"])
+                    self.assertIn("rewrite_only_single=1",log.getvalue())
+
+    def test_different_opponent_label_discarded_and_own_context_preserved(self):
+        native = self.native()
+        [out] = g.build_canonical([self.alias(opponent="Other Opponent"),native])
+        self.assertEqual(out,g.to_log_row(native))
+        self.assertEqual(out["away_team"],"Away")
 
     def test_repeated_provider_and_same_provider_native_conflict_never_rescued(self):
         from itertools import permutations
