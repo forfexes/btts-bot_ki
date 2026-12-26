@@ -94,9 +94,12 @@ def envelope(e, expected_route, expected_parameter, fixture_id):
     require(isinstance(e, dict), "envelope_missing")
     require(e.get("get") == expected_route, "wrong_route")
     require(e.get("errors") in ([], {}), "provider_error")
-    require(e.get("parameters") == {expected_parameter: str(fixture_id)}
-            or e.get("parameters") == {expected_parameter: fixture_id},
+    params = e.get("parameters")
+    require(isinstance(params, dict) and set(params) == {expected_parameter},
             "parameter_mismatch")
+    value = params[expected_parameter]
+    require((type(value) is str and value == str(fixture_id))
+            or (integer(value, 1) and value == fixture_id), "parameter_mismatch")
     require(e.get("paging") == {"current": 1, "total": 1}
             and all(type(v) is int for v in e["paging"].values()), "paging_unverified")
     rows = e.get("response")
