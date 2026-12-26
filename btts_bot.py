@@ -22937,7 +22937,7 @@ def _ntr_enrich_prop_pool_with_player_ml(rows: list) -> dict:
         from netrattler_ml_player import (
             load_player_models, predict_player_prop,
             empirical_player_prop_probability, model_for,
-            player_model_load_status,
+            player_model_load_status, _LINE_MODELS,
         )
     except Exception as exc:
         stats["load_error"] = f"import: {str(exc)[:120]}"
@@ -22954,41 +22954,65 @@ def _ntr_enrich_prop_pool_with_player_ml(rows: list) -> dict:
     # anonymous legacy rows can consume their enrichment slots. Never grants
     # eligibility; the independent model/history and image gates still run.
     from netrattler_builder_engine import select_player_enrichment_candidates
-    candidates = select_player_enrichment_candidates(rows, cap, normalize_team_name, stats=stats)
+    native_model_lines = {}
+    candidates = select_player_enrichment_candidates(rows, cap, normalize_team_name,
+                                                      stats=stats, model_lines=native_model_lines)
+    stats["native_model_lines"] = len(native_model_lines)
     stats["eligible"] = len(candidates)
     if not candidates:
         return stats
 
     required = []
+    planned_models = {}
+    native_exact_candidates = 0
     for row in candidates:
         try:
-            name = model_for(str(row.get("category") or ""), float(row.get("line") or 0.5))
+            category = str(row.get("category") or "")
+            original = float(row.get("line") or 0.5)
+            native = native_model_lines.get(id(row))
+            model_line = original if native is None else native
+            # For a translated native count line, require an actually trained
+            # exact target. Even a nearest-model fallback is not admissible.
+            expected = (_LINE_MODELS.get(category) or {}).get(native) if native is not None else None
+            if native is not None and not expected:
+                continue
+            name = model_for(category, model_line)
+            if native is not None and name != expected:
+                continue
+            if name:
+                planned_models[id(row)] = (name, model_line)
+                native_exact_candidates += int(native is not None)
+                if name not in required:
+                    required.append(name)
         except Exception:
-            name = None
-        if name and name not in required:
-            required.append(name)
+            continue
     stats["required_models"] = len(required)
+    stats["native_exact_candidates"] = native_exact_candidates
 
-    try:
-        stats["models_loaded"] = int(
-            load_player_models(
-                SUPABASE_URL,
-                SUPABASE_KEY,
-                timeout=20,
-                model_names=required or None,
-                batch_size=3,
-            ) or 0
-        )
-        _status = player_model_load_status() or {}
-        stats["load_error"] = str(_status.get("error") or "")[:220]
-    except Exception as exc:
-        stats["load_error"] = f"load: {str(exc)[:180]}"
+    # No exact requested model means history-only, not a failed model load.
+    # Passing None would fetch every model, even if no candidate can use one.
+    if required:
+        try:
+            stats["models_loaded"] = int(
+                load_player_models(
+                    SUPABASE_URL,
+                    SUPABASE_KEY,
+                    timeout=20,
+                    model_names=required,
+                    batch_size=3,
+                ) or 0
+            )
+            _status = player_model_load_status() or {}
+            stats["load_error"] = str(_status.get("error") or "")[:220]
+        except Exception as exc:
+            stats["load_error"] = f"load: {str(exc)[:180]}"
 
-    # If model loading genuinely fails, limit only the expensive history fallback.
-    if stats["models_loaded"] <= 0:
-        candidates = candidates[:min(len(candidates), 24)]
-        stats["eligible"] = len(candidates)
-        stats["receipt_selected"] = min(stats.get("receipt_selected", 0), len(candidates))
+        # Preserve the existing smaller history fallback only after a genuine
+        # failure to load a required model, not a deliberate history-only plan.
+        if stats["models_loaded"] <= 0:
+            candidates = candidates[:min(len(candidates), 24)]
+            stats["eligible"] = len(candidates)
+            stats["receipt_selected"] = min(stats.get("receipt_selected", 0), len(candidates))
 
     try:
         from netrattler_role_context import load_team_elo, team_elo, favorite
@@ -23039,10 +23063,12 @@ def _ntr_enrich_prop_pool_with_player_ml(rows: list) -> dict:
 
         model_p = None
         empirical_p = None
-        try:
-            model_p = predict_player_prop(avg_stats, category, line, context)
-        except Exception:
-            pass
+        plan = planned_models.get(id(row))
+        if plan is not None:
+            try:
+                model_p = predict_player_prop(avg_stats, category, plan[1], context)
+            except Exception:
+                pass
         try:
             empirical_p = empirical_player_prop_probability(avg_stats, category, line)
         except Exception:
@@ -28721,6 +28747,7 @@ def main():
                 f"(required={_pml.get('required_models',0)}) · "
                 f"eligible={_pml.get('eligible',0)} · enriched={_pml.get('enriched',0)} · "
                 f"receipt_candidates={_pml.get('receipt_candidates',0)} · receipt_selected={_pml.get('receipt_selected',0)} · "
+                f"native_model_lines={_pml.get('native_model_lines',0)} · native_exact_candidates={_pml.get('native_exact_candidates',0)} · "
                 f"history_fallback={_pml.get('empirical',0)}"
             )
             if _pml.get("load_error"):
