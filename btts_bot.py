@@ -25788,11 +25788,52 @@ def _pin_btts_kind(desc):
 
 
 def fetch_pinnacle_match_odds(match_id: int) -> Optional[Dict]:
-    """Holt alle Quoten für ein einzelnes Pinnacle-Match."""
+    """Read only scalar markets bound to the requested native Pinnacle matchup."""
+    import math
+    if type(match_id) is not int or match_id <= 0:
+        return None
     cache_key = f"odds_{match_id}"
     cached = _cache_get(_PIN_ODDS_CACHE, cache_key)
     if cached is not None:
-        return cached
+        return dict(cached) if isinstance(cached, dict) else None
+
+    # A related-straight response may include foreign matchups (e.g. corners).
+    # Do not accept incomplete identity, closed/alternate markets, or let later
+    # contradictory duplicate rows overwrite a valid price for the same key.
+    observations = {}
+    conflicts = set()
+
+    def native_market(market, native_id):
+        if not isinstance(market, dict):
+            return False
+        if type(market.get("matchupId")) is not int or market["matchupId"] != native_id:
+            return False
+        if type(market.get("period")) is not int:
+            return False
+        return open_primary(market)
+
+    def open_primary(row):
+        if not isinstance(row, dict):
+            return False
+        if "status" in row and (not isinstance(row["status"], str) or row["status"].lower() != "open"):
+            return False
+        # Absent optional flags do not attest a main line; explicit flags must
+        # agree with the existing main-market interpretation.
+        return "isAlternate" not in row or row["isAlternate"] is False
+
+    def record(key, price):
+        if not open_primary(price):
+            return
+        pv = price.get("price")
+        if type(pv) not in (int, float) or not math.isfinite(pv) or pv <= 1:
+            return
+        if key in conflicts:
+            return
+        if key in observations and observations[key] != pv:
+            observations.pop(key)
+            conflicts.add(key)
+        else:
+            observations[key] = pv
 
     try:
         r = requests.get(
@@ -25805,76 +25846,102 @@ def fetch_pinnacle_match_odds(match_id: int) -> Optional[Dict]:
             return None
 
         markets = r.json()
-        result = {"match_id": match_id}
-
+        if not isinstance(markets, list):
+            return None
         for market in markets:
-            mtype = market.get("type", "")
-            period = market.get("period", 0)
-            for price in market.get("prices", []):
-                pv = price.get("price")
-                des = price.get("designation", "")
-                pts = price.get("points")
-                if not pv or pv <= 1:
+            if not native_market(market, match_id):
+                continue
+            mtype = market.get("type")
+            period = market["period"]
+            prices = market.get("prices")
+            if not isinstance(prices, list):
+                continue
+            for price in prices:
+                if not isinstance(price, dict):
                     continue
-
+                des, pts = price.get("designation"), price.get("points")
+                key = None
                 if mtype == "moneyline" and period == 0:
-                    if des == "home": result["home_win"] = round(pv, 2)
-                    elif des == "draw": result["draw"] = round(pv, 2)
-                    elif des == "away": result["away_win"] = round(pv, 2)
-                elif mtype == "total" and period == 0:
-                    if pts == 2.5:
-                        if des == "over": result["over_25"] = round(pv, 2)
-                        elif des == "under": result["under_25"] = round(pv, 2)
-                elif mtype == "total" and period == 1:
-                    if pts == 1.5:
-                        if des == "over": result["over_15_ht"] = round(pv, 2)
-                    elif pts == 0.5:
-                        if des == "over": result["over_05_ht"] = round(pv, 2)
+                    key = {"home": "home_win", "draw": "draw", "away": "away_win"}.get(des) if isinstance(des, str) else None
+                elif mtype == "total" and type(pts) in (int, float):
+                    if period == 0 and pts == 2.5:
+                        key = {"over": "over_25", "under": "under_25"}.get(des) if isinstance(des, str) else None
+                    elif period == 1 and des == "over":
+                        key = {1.5: "over_15_ht", 0.5: "over_05_ht"}.get(pts)
+                if key:
+                    record(key, price)
+        if not observations:
+            _cache_set(_PIN_ODDS_CACHE, cache_key, None)
+            return None
 
-        # BTTS / BTTS+Over2.5 via related markets. Only observed prices are kept.
+        # BTTS / BTTS+Over2.5: retain only children demonstrably belonging to
+        # this native parent, and only exact native child market observations.
         try:
             r2 = requests.get(
                 f"{PINNACLE_BASE}/matchups/{match_id}/related",
                 headers=PINNACLE_HEADERS, timeout=8,
             )
             if r2.ok:
-                for sub in r2.json():
-                    desc = str((sub.get("special") or {}).get("description") or sub.get("description") or "").lower()
-                    _kind = _pin_btts_kind(desc)
-                    if _kind is None:
-                        continue
-                    is_combo = _kind == "combo"
-                    sub_id = sub.get("id")
-                    if not sub_id:
-                        continue
-                    rs = requests.get(
-                        f"{PINNACLE_BASE}/matchups/{sub_id}/markets/straight",
-                        headers=PINNACLE_HEADERS, timeout=8,
-                    )
-                    if not rs.ok:
-                        continue
-                    for m in rs.json():
-                        for p in m.get("prices", []):
-                            designation = str(p.get("designation", "")).lower()
-                            if designation not in {"yes", "home"} and "yes" not in designation:
+                children = r2.json()
+                if isinstance(children, list):
+                    counts = {}
+                    for sub in children:
+                        if isinstance(sub, dict) and type(sub.get("id")) is int:
+                            counts[sub["id"]] = counts.get(sub["id"], 0) + 1
+                    for sub in children:
+                        if not isinstance(sub, dict):
+                            continue
+                        sub_id = sub.get("id")
+                        if type(sub_id) is not int or sub_id <= 0 or sub_id == match_id or counts[sub_id] != 1:
+                            continue
+                        parent_ids = [sub[k] for k in ("parentId", "parentMatchupId") if k in sub]
+                        if "parent" in sub:
+                            parent = sub["parent"]
+                            parent_ids.append(parent.get("id") if isinstance(parent, dict) else None)
+                        if not parent_ids or any(type(pid) is not int or pid != match_id for pid in parent_ids):
+                            continue
+                        special = sub.get("special")
+                        special = special if isinstance(special, dict) else {}
+                        desc = str(special.get("description") or sub.get("description") or "").lower()
+                        kind = _pin_btts_kind(desc)
+                        if kind is None:
+                            continue
+                        rs = requests.get(
+                            f"{PINNACLE_BASE}/matchups/{sub_id}/markets/straight",
+                            headers=PINNACLE_HEADERS, timeout=8,
+                        )
+                        if not rs.ok:
+                            continue
+                        child_markets = rs.json()
+                        if not isinstance(child_markets, list):
+                            continue
+                        for m in child_markets:
+                            if not native_market(m, sub_id):
                                 continue
-                            try:
-                                observed = round(float(p.get("price") or 0), 2)
-                            except Exception:
-                                observed = 0
-                            if observed <= 1:
+                            prices = m.get("prices")
+                            if not isinstance(prices, list):
                                 continue
-                            pp = m.get("period", 0)
-                            if is_combo and pp == 0:
-                                result["btts_over25_yes"] = observed
-                            elif pp == 0:
-                                result["btts_yes"] = observed
-                            elif pp == 1:
-                                result["btts_yes_ht"] = observed
+                            for price in prices:
+                                if not isinstance(price, dict):
+                                    continue
+                                designation = price.get("designation")
+                                if not isinstance(designation, str):
+                                    continue
+                                designation = designation.lower()
+                                if designation not in {"yes", "home"} and "yes" not in designation:
+                                    continue
+                                pp = m["period"]
+                                if kind == "combo" and pp == 0:
+                                    record("btts_over25_yes", price)
+                                elif kind == "plain" and pp == 0:
+                                    record("btts_yes", price)
+                                elif kind == "plain" and pp == 1:
+                                    record("btts_yes_ht", price)
         except Exception:
             pass
 
-        _cache_set(_PIN_ODDS_CACHE, cache_key, result)
+        result = {"match_id": match_id, **{key: round(pv, 2) for key, pv in observations.items()}}
+        _cache_set(_PIN_ODDS_CACHE, cache_key, dict(result))
         return result
     except Exception:
         _cache_set(_PIN_ODDS_CACHE, cache_key, None)
@@ -25917,6 +25984,50 @@ def get_pinnacle_match_odds(home_team: str, away_team: str,
                 odds["league"] = m.get("league_name", "")
             return odds
     return None
+
+
+def _ntr_selected_primary_pinnacle_odds(pm, match_dt):
+    """Bind the existing native scalar quote request to its selected primary fixture.
+
+    The matchup inventory is the identity authority. The legacy scalar decoder
+    echoes the requested ID; this is not independent market receipt evidence.
+    Never substitute another fixture via team names on an unsuccessful request.
+    """
+    if not isinstance(pm, dict) or pm.get("source") or pm.get("_pinnacle_id"):
+        return None
+    native_id = pm.get("match_id")
+    # Native Pinnacle REST inventory supplies a positive integer identifier.
+    if type(native_id) is not int or native_id <= 0:
+        return None
+    home, away, league, starts = (pm.get(k) for k in ("home", "away", "league_name", "starts"))
+    if not all(isinstance(v, str) and v.strip() for v in (home, away, league, starts)):
+        return None
+
+    def kickoff(value):
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        # Match the existing primary loop's UTC interpretation of naive starts.
+        return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
+
+    try:
+        if not isinstance(match_dt, datetime) or match_dt.tzinfo is None or kickoff(starts) != match_dt:
+            return None
+        observed = fetch_pinnacle_match_odds(native_id)
+        if not isinstance(observed, dict) or type(observed.get("match_id")) is not int or observed["match_id"] != native_id:
+            return None
+        for key, expected in (("pinnacle_home", home), ("pinnacle_away", away), ("league", league),
+                              ("home", home), ("away", away), ("league_name", league)):
+            if key in observed and observed[key] != expected:
+                return None
+        for key in ("starts", "startTime", "pinnacle_starts"):
+            if key in observed and kickoff(observed[key]) != match_dt:
+                return None
+    except (TypeError, ValueError, AttributeError, OverflowError):
+        return None
+
+    # Never add metadata to the shared native odds cache object.
+    result = dict(observed)
+    result.update(pinnacle_home=home, pinnacle_away=away, league=league)
+    return result
 
 
 def get_pinnacle_quote_for_market(home_team: str, away_team: str,
@@ -27944,13 +28055,18 @@ def main():
                     # Pinnacle-ID besitzen, obwohl sie im normalen Matchup-Feed
                     # fehlen. Dann direkt diese ID nutzen statt erneut per Namen
                     # im unvollständigen Primary-Feed zu suchen.
-                    _recovered_pin_id = pm.get("_pinnacle_id")
-                    if _recovered_pin_id:
-                        ro = fetch_pinnacle_match_odds(_recovered_pin_id)
-                        if ro:
-                            ro["_recovery_source"] = "oddspapi:pinnacleId"
-                    if not ro:
-                        ro = get_pinnacle_match_odds(home, away)
+                    if pm.get("source") == "oddspapi_recovery":
+                        # Recovery has a separate explicit cross-provider bridge.
+                        # Its fallback behavior is unchanged here.
+                        _recovered_pin_id = pm.get("_pinnacle_id")
+                        if _recovered_pin_id:
+                            ro = fetch_pinnacle_match_odds(_recovered_pin_id)
+                            if ro:
+                                ro["_recovery_source"] = "oddspapi:pinnacleId"
+                        if not ro:
+                            ro = get_pinnacle_match_odds(home, away)
+                    else:
+                        ro = _ntr_selected_primary_pinnacle_odds(pm, match_dt)
                     if ro:
                         if ro.get("btts_yes"):
                             btts_yes = float(ro["btts_yes"])
