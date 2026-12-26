@@ -429,3 +429,147 @@ def test_card_history_disabled_preserves_no_load():
         results.assert_not_called()
         github.assert_not_called()
         supabase.assert_not_called()
+
+
+
+def _correlated_tip(*, historical=False):
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    kickoff = now - timedelta(hours=2) if historical else now + timedelta(hours=2)
+    kickoff = kickoff.replace(microsecond=0)
+    tip = dict(match="QA HOME vs QA AWAY", league="OFFLINE QA - KEIN ECHTER TIPP",
+               market="combo", tip="BTTS + Over 2.5", selection="YES",
+               bookmaker="QA_TEST_SOURCE", odds_observed=True, combined_odds_observed=True,
+               quote_id="QA-NATIVE-123", combined_quote_id="QA-NATIVE-123",
+               combined_odds=2.56, odds=2.56, oddsYes=2.56,
+               quote_market="btts_over_2_5", quote_selection="yes", quote_period=0,
+               quote_line=2.5, quote_fixture_id=123, fixture_id=123,
+               fixture_provider="QA_NATIVE_FIXTURE", home_id=11, away_id=22,
+               quote_observed_at=(kickoff-timedelta(hours=1) if historical
+                                  else now-timedelta(minutes=15)).isoformat(),
+               commence_time=kickoff.isoformat(), probability=64)
+    from zoneinfo import ZoneInfo
+    return tip, kickoff.astimezone(ZoneInfo("Europe/Zurich")).date().isoformat()
+
+
+def test_correlated_actual_layout_delivery_and_original_result(monkeypatch):
+    from unittest.mock import patch
+    from PIL import Image, ImageChops
+    from test_netrattler_stadium_portrait import _crest_bytes
+    import netrattler_stats_match_cards as cards
+    import netrattler_correlated_combo_card as C
+    import netrattler_one_x_two_card as O
+    import netrattler_bright_background as B
+    import netrattler_stadium_portrait as S
+    from netrattler_strict_delivery import send_correlated_combo
+    import requests
+    monkeypatch.setenv("NETRATTLER_BLOCK_OVERPAINTED_MASTERS", "1")
+    monkeypatch.setenv("NETRATTLER_ORIGINAL_ONLY", "1")
+    tip, day = _correlated_tip()
+    reply = Mock(ok=True)
+    reply.json.return_value = {"ok": True, "result": {"message_id": 987}}
+    with patch.object(requests.adapters.HTTPAdapter, "send", side_effect=AssertionError("no live traffic")), \
+         patch.object(cards, "_badge_bytes", side_effect=_crest_bytes), \
+         patch.object(cards, "_prime_exact_crest_cache"), \
+         patch.object(cards, "save_card") as save, \
+         patch.object(cards.requests, "post", return_value=reply) as post, \
+         patch.object(O, "_text", wraps=O._text) as labels:
+        assert send_correlated_combo(cards, "QA", "-123", tip, day) == 987
+        post.assert_called_once()
+        assert post.call_args.args[0].endswith("/sendPhoto")
+        saved = save.call_args.args[2][0][1]
+        assert saved["card_template_version"] == C.VERSION
+        assert saved["combined_quote_id"] == tip["combined_quote_id"]
+        assert "card_template_version" not in tip
+        words = [str(call.args[2]) for call in labels.call_args_list]
+        assert words.count("QUOTE") == 1
+        assert words.count("2.56") == 1
+        assert {"BTTS + OVER 2.5", "JA · BEIDE TREFFEN + ÜBER 2.5 TORE",
+                "QA_TEST_SOURCE", "@prophunter", "OFFEN"} <= set(words)
+        raw = cards.render_card([("combo", saved)], day)
+        assert C.verified_payload(raw)
+        im = Image.open(BytesIO(raw)).convert("RGB")
+        assert im.size == S.TIGHT_DIMENSIONS
+        bright = B.load_bright_master().convert("RGB")
+        for box in (B.HEADER, (0,350,23,900),(1099,350,1122,900)):
+            assert not ImageChops.difference(im.crop(box), bright.crop(box)).getbbox()
+        # The same geometry/floating crests as ordinary approved BTTS must
+        # remain pixel-identical where only title/selection are not drawn.
+        btts = dict(saved, market="btts", tip="YES", selection="YES",
+                    card_template_version=S.regular_card_version("btts"))
+        regular = Image.open(BytesIO(cards.render_card([("btts", btts)], day))).convert("RGB")
+        for box in ((0,0,1122,248),(0,350,1122,550),(0,735,1122,1122)):
+            assert not ImageChops.difference(im.crop(box), regular.crop(box)).getbbox()
+
+        old, old_day = _correlated_tip(historical=True)
+        old["card_template_version"] = C.VERSION
+        old["date"] = old_day
+        result = dict(match=old["match"], group="combo", fixture_id=123, date=old_day,
+                      odds=2.56, status="win", ft="2-1")
+        settled = cards.render_card([("combo", old)], old_day, {"marks":{"0":"win"},"ft":"2-1"})
+        assert C.verified_payload(settled)
+        assert "GEWONNEN · 2:1" in [str(call.args[2]) for call in labels.call_args_list]
+        assert not C.result_matches(old, dict(result, ft="1-1"))
+        assert not C.result_matches(old, dict(result, group="btts"))
+        assert not C.result_matches(old, dict(result, fixture_id=333))
+        assert C.result_matches(old, result)
+        # Actual result entrypoint edits only the new version and original ID.
+        existing = [{"card_id":1,"chat_id":"-123","message_id":987,"match":old["match"],
+                     "card_date":old_day,"entries":[["combo",old]]},
+                    {"card_id":2,"chat_id":"-123","message_id":988,"match":old["match"],
+                     "card_date":old_day,"entries":[["combo",dict(old,card_template_version="legacy")]]}]
+        get_reply = Mock(ok=True); get_reply.json.return_value = existing
+        with patch.object(cards,"_sb",return_value=("QA",{})), \
+             patch.object(cards,"_crest_cache_load"), \
+             patch.object(cards.requests,"get",return_value=get_reply), \
+             patch.object(cards.requests,"patch") as persist, \
+             patch.object(cards,"_edit_photo",return_value=True) as edit, \
+             patch.object(cards.time,"sleep"):
+            assert cards.update_cards_with_results("QA",[result]) == 1
+            assert edit.call_count == 1 and edit.call_args.args[2] == 987
+            assert C.verified_payload(edit.call_args.args[3])
+            persist.assert_called_once()
+
+
+def test_correlated_diagnostic_formula_old_layout_and_wrong_day_never_send(monkeypatch):
+    from unittest.mock import patch
+    import netrattler_stats_match_cards as cards
+    import netrattler_correlated_combo_card as C
+    from netrattler_strict_delivery import send_correlated_combo
+    from netrattler_correlated_observation import OBSERVATION
+    import requests
+    monkeypatch.setenv("NETRATTLER_BLOCK_OVERPAINTED_MASTERS", "1")
+    tip, day = _correlated_tip()
+    for changes in (
+        {"combined_odds_observed":False}, {"combined_quote_id":None},
+        {"oddsYes":1.95}, {"combined_quote_calculated":True},
+        {"quote_line":3.5}, {"quote_period":1}, {"selection":"NO"},
+        {"card_template_version":"legacy"}, {"legs":[{"odds":2.56}]},
+        {"quote_id":None, OBSERVATION: {"status":"observed_source_evidence_only_not_public_quote_receipt"}},
+    ):
+        with patch.object(requests.adapters.HTTPAdapter,"send",side_effect=AssertionError("no network")), \
+             patch.object(cards,"render_card") as render, \
+             patch.object(cards,"_send_photo") as send, \
+             patch.object(cards,"save_card") as save:
+            assert send_correlated_combo(cards,"QA","-123",dict(tip,**changes),day) is None
+            render.assert_not_called(); send.assert_not_called(); save.assert_not_called()
+    fake = Mock()
+    assert send_correlated_combo(fake,"QA","-123",tip,"2000-01-01") is None
+    fake.render_card.assert_not_called()
+    fake.render_card.return_value = _master_png(tight=True,bright=True,blank=True)
+    assert send_correlated_combo(fake,"QA","-123",tip,day) is None
+    fake._send_photo.assert_not_called()
+    assert not C.is_version("combo",dict(tip,card_template_version="legacy"))
+
+
+def test_correlated_transport_one_attempt_only(monkeypatch):
+    from unittest.mock import patch
+    import requests
+    import netrattler_stats_match_cards as cards
+    monkeypatch.setenv("STATS_MATCH_CARDS_RETRIES", "4")
+    monkeypatch.setenv("NETRATTLER_ORIGINAL_ONLY", "0")
+    with patch.object(requests.adapters.HTTPAdapter,"send",side_effect=AssertionError("no network")), \
+         patch.object(cards.requests,"post",side_effect=TimeoutError) as post:
+        assert cards._send_photo("QA","-123","",b"mock",lambda _ : None,
+                                 max_attempts=1) is False
+        post.assert_called_once()

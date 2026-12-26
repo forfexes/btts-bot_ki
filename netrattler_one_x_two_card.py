@@ -221,9 +221,9 @@ def render(spec, home, away, first, second):
     return _finish(im, original, result)
 
 
-def render_btts(spec, home, away, first, second):
-    """Compact BTTS shares the same unchanged owner masthead and floating crests."""
-    im, original = _start("BTTS · BEIDE TEAMS TREFFEN", spec.get("league") or "", bright=spec.get("bright_stadium",False))
+def _render_btts_layout(spec, home, away, first, second, *, title):
+    """Shared geometry; market-specific title is selected only by explicit wrappers."""
+    im, original = _start(title, spec.get("league") or "", bright=spec.get("bright_stadium",False))
     _pair(im, home, away, first, second, clock=spec.get("kickoff") or "", contrast=True)
     _pick(im, 552, spec["tip"], spec["odds"])
     evidence = []
@@ -238,6 +238,16 @@ def render_btts(spec, home, away, first, second):
     if spec.get("final_score"):
         result = f"{result} · {spec['final_score']}"
     return _finish(im, original, result, compact_body=spec.get("compact_body", False))
+
+
+def render_btts(spec, home, away, first, second):
+    """Compact BTTS shares the same unchanged owner masthead and floating crests."""
+    return _render_btts_layout(spec, home, away, first, second, title="BTTS · BEIDE TEAMS TREFFEN")
+
+
+def render_correlated_btts_over25(spec, home, away, first, second):
+    """Approved BTTS geometry for one independently observed correlated market."""
+    return _render_btts_layout(spec, home, away, first, second, title="BTTS + OVER 2.5")
 
 
 def render_regular_market(market, spec, home, away, first, second):
