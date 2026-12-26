@@ -129,13 +129,43 @@ def test_results_rejects_incomplete_non_terminal_and_mismatched_results(monkeypa
         assert result == 0 and len(apis) == 1 and patches == []
 
 
-def test_results_bounded_existing_batches_and_error_envelope(monkeypatch):
+def test_results_bounded_existing_batches_success(monkeypatch):
     rows = [_cs_result_row(fid) for fid in range(1, 22)]
+
     def response(args):
         ids = [int(x) for x in args[1]["ids"].split("-")]
-        if len(ids) == 20:
-            return {"errors": {"limit": "exceeded"}, "response": [_cs_provider_result(1)]}
-        return {"errors": [], "response": [_cs_provider_result(21)]}
+        return {"errors": [], "response": [_cs_provider_result(fid) for fid in ids]}
+
+    result, gets, apis, patches = _run_results(monkeypatch, rows, response)
+    assert result == 21 and len(gets) == 1 and len(apis) == 2 and len(patches) == 21
+    assert len(apis[0][1]["ids"].split("-")) == 20
+    assert apis[1][1]["ids"] == "21"
+
+
+def test_results_provider_error_stops_before_second_batch(monkeypatch):
+    rows = [_cs_result_row(fid) for fid in range(1, 22)]
+    for error in ({"limit": "exceeded"}, ["rate limited"], "unavailable"):
+        result, gets, apis, patches = _run_results(monkeypatch, rows,
+            {"errors": error, "response": [_cs_provider_result(1)]})
+        assert result == 0 and len(gets) == len(apis) == 1 and patches == []
+
+
+def test_results_error_after_success_preserves_count_and_stops(monkeypatch):
+    rows = [_cs_result_row(fid) for fid in range(1, 42)]
+
+    def response(args):
+        ids = [int(x) for x in args[1]["ids"].split("-")]
+        if ids[0] == 1:
+            return {"errors": {}, "response": [_cs_provider_result(1)]}
+        return {"errors": {"limit": "exceeded"}, "response": [_cs_provider_result(ids[0])]}
+
     result, gets, apis, patches = _run_results(monkeypatch, rows, response)
     assert result == 1 and len(gets) == 1 and len(apis) == 2 and len(patches) == 1
-    assert patches[0]["params"]["fixture_id"] == "eq.21"
+    assert patches[0]["params"]["fixture_id"] == "eq.1"
+
+
+def test_results_malformed_envelope_fails_closed(monkeypatch):
+    rows = [_cs_result_row(fid) for fid in range(1, 22)]
+    for payload in (None, [], {"response": {}}, {"errors": []}, {"response": None}):
+        result, _, apis, patches = _run_results(monkeypatch, rows, payload)
+        assert result == 0 and len(apis) == 1 and patches == []
