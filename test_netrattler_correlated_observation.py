@@ -24,7 +24,7 @@ class Feed:
                     "special": {"description": "Both Teams To Score and Total Goals"},
                     "participants": [{"id": 201, "name": "Yes & Over 2.5"},
                                      {"id": 202, "name": "Yes & Under 2.5"}]}
-        self.market = {"period": 0, "prices": [{"designation": None, "participantId": 201, "price": 150},
+        self.market = {"matchupId":12,"type":"moneyline","period": 0, "prices": [{"designation": None, "participantId": 201, "price": 150},
                                                  {"designation": None, "participantId": 202, "price": 900}]}
         self.extra_market = []
         self.extra_sub = []
@@ -33,7 +33,7 @@ class Feed:
     def get(self, url, **kwargs):
         self.calls.append(url)
         if url.endswith("/55/markets/related/straight"):
-            return Reply([])
+            return Reply([{"matchupId":55,"type":"total","period":0,"prices":[{"designation":"over","points":2.5,"price":-110}]}])
         if url.endswith("/55/related"):
             return Reply([self.sub, *self.extra_sub])
         if url.endswith("/12/markets/straight"):
