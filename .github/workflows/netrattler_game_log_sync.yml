@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       refresh_days:
-        description: 'Wie viele Tage zurueck bestehende Zeilen neu geschrieben werden (Standard 7)'
+        description: 'Wie viele Tage zurueck Insert-Versuche ohne Ueberschreiben (Standard 7)'
         default: '7'
   schedule:
     - cron: "55 4,10,16,22 * * *"

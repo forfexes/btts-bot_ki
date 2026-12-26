@@ -197,7 +197,7 @@ def fetch_all():
 
 
 def fetch_existing_keys(out, today, refresh_days):
-    """Inventory only old canonical target keys; the recent rows are refreshed anyway.
+    """Inventory only old canonical target keys; recent rows are insert-attempted anyway.
 
     Bounds follow the date prefix of the event_id itself, NOT the stored
     match_date column. A legacy row with a wrong/null match_date must still
@@ -253,9 +253,9 @@ def fetch_existing_keys(out, today, refresh_days):
 
 
 def plan_writes(out, existing, today=None, refresh_days=None):
-    """Delta statt Vollschreiben: nur neue Schluessel und juengste Spiele (Statistik-Korrekturen) upserten.
-    Ein Upsert aller ~200k Zeilen pro Lauf erzeugte ebenso viele tote Tupel (Tabellen-/Index-Bloat).
-    Rueckgabe: (zu_schreiben, veraltete_event_ids)."""
+    """Delta statt Vollschreiben: nur neue Schluessel und juengste Spiele zum Insert versuchen.
+    Bereits bestehende synthetische Schluessel bleiben unveraendert (siehe sync_update).
+    Rueckgabe: (insert_versuche, veraltete_event_ids)."""
     from datetime import date as _date, timedelta
     if existing is None:
         return list(out), []
@@ -275,14 +275,18 @@ def plan_writes(out, existing, today=None, refresh_days=None):
 
 
 def sync_update(write):
-    written = 0
+    # The synthetic name/day PK is not a source-native fixture identity.
+    # A recent refresh may represent another fixture/player or omit measured stats.
+    # Insert only; keep every existing row untouched until native identity can
+    # be proven transactionally. The return value counts acknowledged input rows,
+    # not actual inserts (return=minimal supplies no per-row receipt).
+    acknowledged = 0
     # PostgREST fills missing keys with NULL per batch: group by key set so rows without a known
     # home/away side never overwrite a value that was patched earlier.
     groups = {}
     for row in write:
-        # NULL shots/passes mean unobserved, not a measured revision. Keep a
-        # previously recorded value rather than erasing it with a partial
-        # refresh. Preserve explicit measured 0, and group homogeneous keys.
+        # Keep previous sparse payload contract for new rows: NULL shots/passes
+        # mean unobserved. Preserve measured 0 and group homogeneous keys.
         payload = {k: v for k, v in row.items() if not (k in ("shots", "passes") and v is None)}
         groups.setdefault(tuple(sorted(payload)), []).append(payload)
     batches = [g[i:i + 800] for g in groups.values() for i in range(0, len(g), 800)]
@@ -291,10 +295,10 @@ def sync_update(write):
             w = requests.post(f"{SB}/rest/v1/player_game_log?on_conflict=player_key,event_id",
                               timeout=60, json=part,
                               headers={**H, "Content-Type": "application/json",
-                                       "Prefer": "resolution=merge-duplicates,return=minimal"})
+                                       "Prefer": "resolution=ignore-duplicates,return=minimal"})
         except requests.RequestException:
-            print(f"WRITE_FAILED: {written}/{len(write)} acknowledged; request failed")
-            return written, 1
+            print(f"WRITE_FAILED: {acknowledged}/{len(write)} acknowledged input rows; request failed")
+            return acknowledged, 1
         if not w.ok:
             try:
                 payload = w.json()
@@ -302,12 +306,12 @@ def sync_update(write):
             except ValueError:
                 code = None
             if code == "53100" or w.status_code == 402:
-                print(f"::warning::CAPACITY_PAUSED: {written}/{len(write)} written; no retries or prune")
-                return written, 75
-            print(f"WRITE_FAILED: {written}/{len(write)} written; HTTP {w.status_code}")
-            return written, 1
-        written += len(part)
-    return written, 0
+                print(f"::warning::CAPACITY_PAUSED: {acknowledged}/{len(write)} acknowledged; no retries or prune")
+                return acknowledged, 75
+            print(f"WRITE_FAILED: {acknowledged}/{len(write)} acknowledged; HTTP {w.status_code}")
+            return acknowledged, 1
+        acknowledged += len(part)
+    return acknowledged, 0
 
 # fplci_player_match lacks a passes column (V1 schema); never add an
 # unsupported SELECT or synthesize it from another statistic.  The daily
@@ -609,8 +613,9 @@ def main():
     for o in write:
         o["updated_at"] = run_start
     ok, status = sync_update(write)
-    print(f"player_game_log: {ok}/{len(write)} Zeilen geschrieben (Soll gesamt {len(out)}, "
-          f"unveraendert uebersprungen {len(out) - len(write)})")
+    print(f"player_game_log: {ok}/{len(write)} Insert-Versuche bestaetigt (Soll gesamt {len(out)}, "
+          f"unveraendert uebersprungen {len(out) - len(write)}; "
+          "Anzahl neuer Zeilen unbekannt; vorhandene Schluessel nicht aktualisiert)")
     if status:
         return status
     if os.getenv("GAME_LOG_REPAIR_PASSES")=="1":
