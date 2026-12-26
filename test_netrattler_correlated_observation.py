@@ -7,7 +7,7 @@ import ast
 import pytest
 
 import netrattler_builder_guard as guard
-from netrattler_correlated_observation import OBSERVATION, attach_candidate_observation, validate_correlated_combo_receipt
+from netrattler_correlated_observation import OBSERVATION, attach_candidate_observation, validate_correlated_combo_receipt, trusted_correlated_receipt
 
 
 class Reply:
@@ -187,9 +187,10 @@ def _actual_delivery_blocks():
     return blocks
 
 
+@pytest.mark.parametrize("original_only", [True, False])
 @pytest.mark.parametrize("receipt,should_mark", [(None, False), (False, False), (True, False),
                                                   (0, False), (-9, False), (45, True)])
-def test_actual_strict_main_callers_route_and_mark_only_positive_receipt(monkeypatch, receipt, should_mark):
+def test_actual_strict_main_callers_route_and_mark_only_positive_receipt(monkeypatch, receipt, should_mark, original_only):
     import sys
     import types
     blocks = _actual_delivery_blocks()
@@ -209,10 +210,16 @@ def test_actual_strict_main_callers_route_and_mark_only_positive_receipt(monkeyp
         tip = {"market": "combo", "tip": "BTTS + Over 2.5"}
         ctx = {"market_id": "combo", "r": tip, "target_date": "2026-12-26",
                "tip_day": "2026-12-26", "match_name": "Alpha vs Beta",
-               "TELEGRAM_TOKEN": "fake", "target_chat": "fake", "env": lambda *a:"1",
-               "original_only": True, "log": lambda *a:None,
+               "TELEGRAM_TOKEN": "fake", "target_chat": "fake", "env": lambda *a:"1" if original_only else "0",
+               "original_only": original_only, "log": lambda *a:None,
                "mark_tip_sent": lambda *a: marks.append(a),
                "send_telegram": lambda *a: (_ for _ in ()).throw(AssertionError("text fallback"))}
         exec(actual_code, ctx)
         assert len(actual_calls) == 1 and actual_calls[0][3] == tip
         assert bool(marks) is should_mark
+
+
+def test_arbitrary_verified_looking_fields_do_not_grant_source_authority():
+    tip, now = verified_receipt()
+    assert validate_correlated_combo_receipt(tip, now=now) == (2.5, "TEST_BOOK")
+    assert trusted_correlated_receipt(tip) is False
