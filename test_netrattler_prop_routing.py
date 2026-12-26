@@ -102,3 +102,88 @@ def test_market_scope_and_anytime_proof_apply_to_rich_runtime(monkeypatch):
     assert len(rows)==1 and rows[0]['category']=='score' and 'Anytime' in rows[0]['market']
     payload['events']=[{'id':eid,'state':'STARTED'}]
     assert runtime.fetch_kambi_player_props_rich('Arsenal','Chelsea','ub')==[]
+
+
+def test_source_error_class_labels_are_bounded_and_do_not_affect_order():
+    order=SourceOrder()
+    for cls in ("TypeError","TypeError","TimeoutError","Customer123Secret","Customer456Secret", {"not":"text"}):
+        order.record("failed",[],0,0,cls)
+    order.record("healthy",[prop()],1,10)
+    order.record("empty",[],0,0)
+    assert order.ordered(["failed","empty","healthy"]) == ["healthy","failed","empty"]
+    by_source={item["source"]:item for item in order.report()}
+    assert by_source["failed"]["errors"] == 6
+    assert by_source["failed"]["error_classes"] == {"TypeError":2,"TimeoutError":1,"other":3}
+    assert by_source["healthy"]["error_classes"] == by_source["empty"]["error_classes"] == {}
+    assert "Customer" not in str(by_source)
+
+
+def test_collector_reports_only_fixed_error_class_not_exception_text(monkeypatch):
+    import netrattler_prop_sources as p
+    for key in ("SUPABASE_URL","SUPABASE_KEY","SUPABASE_SERVICE_ROLE_KEY"):
+        monkeypatch.delenv(key,raising=False)
+    monkeypatch.setenv("NETRATTLER_PROP_WORKERS","1")
+    monkeypatch.setattr(p,"_KAMBI_BRANDS",["bad","unknown","good"])
+    custom=type("PrivateProviderPayload", (Exception,), {})
+    calls=[]
+    def fetch(home,away,brand):
+        calls.append(brand)
+        if brand=="bad": raise TypeError("private-key-and-payload")
+        if brand=="unknown": raise custom("private-player")
+        return [prop()]
+    monkeypatch.setattr(p,"fetch_kambi_player_props",fetch)
+    for name in ("fetch_1xbet_player_props","fetch_oddspedia_player_props","fetch_footymetrics_player_props"):
+        monkeypatch.setattr(p,name,lambda *a:[])
+    monkeypatch.setattr(p,"X1_SNAPSHOT",[])
+    logs=[]
+    rows=p.collect_extra_player_props([{"home":"Arsenal","away":"Chelsea"}],log=logs.append)
+    assert calls == ["bad","unknown","good"]
+    assert len(rows)==1 and rows[0]["source"]=="kambi_good"
+    report={item["source"]:item for item in p.collect_extra_player_props.last_source_report}
+    assert report["kambi_bad"]["error_classes"]=={"TypeError":1}
+    assert report["kambi_unknown"]["error_classes"]=={"other":1}
+    assert report["kambi_good"]["error_classes"]=={}
+    assert all("private" not in log.lower() for log in logs)
+
+
+def test_mixed_error_and_success_keeps_existing_report_and_bounded_class_counts():
+    order=SourceOrder()
+    for cls in ("ReadTimeout","ConnectTimeout","Timeout","HTTPError","SSLError","JSONDecodeError",
+                "TooManyRedirects","ChunkedEncodingError"):
+        order.record("mixed",[],0,10,cls)
+    for i in range(30):
+        order.record("mixed",[],0,10,"untrusted"+str(i))
+    order.record("mixed",[prop()],1,20)
+    report=order.report()[0]
+    classes=report.pop("error_classes")
+    assert list(classes)==sorted(classes)
+    assert classes["other"]==30 and len(classes)==9 and sum(classes.values())==38
+    assert report=={"source":"mixed","calls":39,"raw_rows":1,"accepted_rows":1,
+                    "elapsed_ms":400,"errors":38,"categories":["shots"],"rejections":{},
+                    "status":"accepted","mean_ms":round(400/39,1),"acceptance_rate":1.0}
+
+
+def test_existing_source_ranking_post_adds_only_bounded_error_class_field(monkeypatch):
+    import requests
+    import netrattler_prop_sources as p
+    monkeypatch.setenv("SUPABASE_URL","https://example.invalid")
+    monkeypatch.setenv("SUPABASE_KEY","test-only")
+    monkeypatch.delenv("SUPABASE_SERVICE_ROLE_KEY",raising=False)
+    monkeypatch.setenv("NETRATTLER_PROP_WORKERS","1")
+    monkeypatch.setattr(p,"_KAMBI_BRANDS",["bad"])
+    def bad(*a,**k): raise TypeError("private-info")
+    monkeypatch.setattr(p,"fetch_kambi_player_props",bad)
+    for name in ("fetch_1xbet_player_props","fetch_oddspedia_player_props","fetch_footymetrics_player_props"):
+        monkeypatch.setattr(p,name,lambda *a:[])
+    monkeypatch.setattr(p,"X1_SNAPSHOT",[])
+    posts=[]
+    monkeypatch.setattr(requests,"post",lambda url,**kwargs:posts.append((url,kwargs)))
+    rows=p.collect_extra_player_props([{"home":"Arsenal","away":"Chelsea"}])
+    assert rows==[] and len(posts)==1
+    url,request=posts[0]
+    assert url=="https://example.invalid/rest/v1/netrattler_card_diag"
+    info=request["json"]["info"]
+    assert set(info)=={"probe","paths","per_source","per_cat","unique","source_ranking"}
+    assert info["source_ranking"]==p.collect_extra_player_props.last_source_report
+    assert next(v["error_classes"] for v in info["source_ranking"] if v["source"]=="kambi_bad")=={"TypeError":1}
+    assert "private-info" not in str(info)

@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'netrattler_prop_sources.py'
+      - 'netrattler_prop_routing.py'
+      - 'netrattler_source_audit.py'
       - 'netrattler_builder_guard.py'
       - 'netrattler_runtime_patch.py'
       - 'netrattler_kambi_builder_receipt.py'
@@ -12,6 +14,7 @@ on:
       - 'test_netrattler_kambi_builder_receipt.py'
       - 'test_netrattler_prop_routing.py'
       - 'test_netrattler_kambi_workflow_import_order.py'
+      - 'test_netrattler_scorer_native_duplicate.py'
       - '.github/workflows/btts_tips.yml'
       - '.github/workflows/netrattler_ai_master_v35.yml'
       - '.github/workflows/netrattler_kambi_scorer_ci.yml'
@@ -19,6 +22,8 @@ on:
     branches: [main]
     paths:
       - 'netrattler_prop_sources.py'
+      - 'netrattler_prop_routing.py'
+      - 'netrattler_source_audit.py'
       - 'netrattler_builder_guard.py'
       - 'netrattler_runtime_patch.py'
       - 'netrattler_kambi_builder_receipt.py'
@@ -28,6 +33,7 @@ on:
       - 'test_netrattler_kambi_builder_receipt.py'
       - 'test_netrattler_prop_routing.py'
       - 'test_netrattler_kambi_workflow_import_order.py'
+      - 'test_netrattler_scorer_native_duplicate.py'
       - '.github/workflows/btts_tips.yml'
       - '.github/workflows/netrattler_ai_master_v35.yml'
       - '.github/workflows/netrattler_kambi_scorer_ci.yml'
@@ -54,10 +60,11 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ""
           TELEGRAM_TOKEN: ""
         run: |
-          python -m py_compile netrattler_prop_sources.py netrattler_runtime_patch.py netrattler_kambi_builder_receipt.py netrattler_builder_guard.py btts_bot.py
+          python -m py_compile netrattler_prop_sources.py netrattler_runtime_patch.py netrattler_kambi_builder_receipt.py netrattler_builder_guard.py netrattler_prop_routing.py btts_bot.py
           python -m unittest -v test_netrattler_kambi_scorer_market.py test_netrattler_kambi_target_fixture.py
           python -m pytest -q test_netrattler_prop_routing.py
           python -m unittest -v test_netrattler_kambi_workflow_import_order
+          python -m unittest -v test_netrattler_scorer_native_duplicate
           python -m unittest -v \
             test_netrattler_kambi_builder_receipt.KambiBuilderReceipt.test_collector_does_not_replace_verified_quote_with_higher_anonymous_price \
             test_netrattler_kambi_builder_receipt.KambiBuilderReceipt.test_shared_event_participant_replays_real_collector_with_exact_official_identity \

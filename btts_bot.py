@@ -21729,8 +21729,28 @@ def _ntr_kambi_scorer_props(fixtures, state, cap):
         _native_rows = [r for k, r in _native.items() if k not in _conflicts]
         _native_legacy_keys = {(str(r.get("player")), str(r.get("source")), str(r.get("market")), r.get("odds"))
                                for r in _native.values()}
+        # The Builder guard retains native market evidence but canonicalizes
+        # anonymous binary labels. Suppress only an exact anonymous copy of an
+        # explicit equivalent anytime scorer contract, including a conflicted
+        # native outcome. Never alias or collapse two native observations.
+        def _scorer_alias_key(r):
+            if (r.get("category") != "score" or isinstance(r.get("line"), bool)
+                    or r.get("line") != .5):
+                return None
+            market = " ".join(str(r.get("market") or "").casefold().split())
+            if market not in {"to score", "to score a goal", "anytime goalscorer",
+                              "anytime goal scorer", "any time goalscorer", "any time goal scorer"}:
+                return None
+            terms = tuple(r.get(k) for k in ("side", "selection", "outcome"))
+            if any(v is not None and not isinstance(v, str) for v in terms):
+                return None
+            return (str(r.get("player")), str(r.get("source")), r.get("odds"), r.get("line"), *terms)
+
+        _native_alias_keys = {key for r in _native.values()
+                              if (key := _scorer_alias_key(r)) is not None}
         rows = [(r, True) for r in _native_rows]
-        rows += [(r, False) for k, r in _anonymous.items() if k not in _native_legacy_keys]
+        rows += [(r, False) for k, r in _anonymous.items()
+                 if k not in _native_legacy_keys and _scorer_alias_key(r) not in _native_alias_keys]
         for r, _has_native in rows:
             if str(r.get("category") or "") != "score":
                 continue
