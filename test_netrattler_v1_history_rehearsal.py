@@ -12,7 +12,9 @@ import netrattler_v1_history_rehearsal as r
 
 def envelope(get, parameter, n, rows):
     return {"get": get, "parameters": {parameter: str(n)}, "errors": [],
-            "paging": {"current": 1, "total": 1}, "results": len(rows), "response": rows}
+            "paging": {"current": 1, "total": 1}, "results": len(rows), "response": rows,
+            "receipt": {"source": "apifootball", "http_status": 200,
+                        "observed_at_utc": "2026-10-14T00:10:00Z"}}
 
 
 def sample():
@@ -109,6 +111,44 @@ class RehearsalTest(unittest.TestCase):
                 result = r.reconcile(x)
                 self.assertEqual(result["proposed_cells"], [])
                 self.assertTrue(result["rejections"])
+
+    def test_receipt_metadata_is_required_for_both_envelopes(self):
+        for route in ("fixture", "players"):
+            for mutation in (lambda e: e.pop("receipt"),
+                             lambda e: e["receipt"].update(http_status=403),
+                             lambda e: e["receipt"].update(http_status="200"),
+                             lambda e: e["receipt"].update(source="unknown"),
+                             lambda e: e["receipt"].update(observed_at_utc="invalid"),
+                             lambda e: e["receipt"].update(observed_at_utc="2026-10-13T18:00:00Z"),
+                             lambda e: e["receipt"].update(observed_at_utc="2026-10-14T00:10:00"),
+                             lambda e: e["receipt"].update(observed_at_utc="2026-10-14T01:10:00+01:00")):
+                with self.subTest(route=route, mutation=mutation):
+                    x = sample()
+                    mutation(x["receipts"]["1"][route])
+                    result = r.reconcile(x)
+                    self.assertEqual(result["proposed_cells"], [])
+                    self.assertTrue(result["rejections"])
+
+    def test_effective_shots_consistency_blocks_all_cells(self):
+        x = sample()
+        x["targets"][0]["existing"]["sot"] = 4
+        player(x)["statistics"][0]["shots"]["on"] = None
+        self.assertEqual(r.reconcile(x)["proposed_cells"], [])
+        x = sample()
+        x["targets"][0]["existing"]["shots"] = 0
+        player(x)["statistics"][0]["shots"]["total"] = None
+        self.assertEqual(r.reconcile(x)["proposed_cells"], [])
+
+    def test_duplicate_json_rejected_by_cli(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "duplicate.json"
+            raw = json.dumps(sample()).replace('"project":', '"project":"V2","project":', 1)
+            path.write_text(raw)
+            proc = subprocess.run([sys.executable, "-S", str(Path(r.__file__)), str(path)],
+                                  capture_output=True, text=True)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("duplicate_json_key", proc.stderr)
+            self.assertEqual(proc.stdout, "")
 
     def test_missing_envelopes_returns_only_budget(self):
         x = sample()
