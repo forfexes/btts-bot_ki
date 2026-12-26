@@ -12,22 +12,44 @@ class Harvester(unittest.TestCase):
     def setUp(self):
         h.COLLECTION_STATUS.clear()
 
-    def test_statsbomb_uses_archive_not_incompatible_normalized_table(self):
-        comp=[{"competition_name":"World Cup","season_name":"2026","competition_id":1,"season_id":2}]
-        matches=[{"match_id":3,"match_date":"2026-01-02","home_team":{"home_team_name":"A"},"away_team":{"away_team_name":"B"}}]
+    def test_statsbomb_default_and_legacy_limits_never_fetch_or_archive(self):
+        for settings in ({}, {"MAX_STATSBOMB_MATCHES":"10000"}):
+            with self.subTest(settings=settings), patch.dict(h.os.environ,settings,clear=True), \
+                 patch.object(h,"http_get") as get, patch.object(h.requests,"get") as direct_get, \
+                 patch.object(h,"push_lake") as archive, patch.object(h,"lake_insert_pg") as pg, \
+                 patch.object(h,"sb_insert") as insert:
+                h.collect_statsbomb_open_data()
+            for mocked in (get,direct_get,archive,pg,insert):
+                mocked.assert_not_called()
+            state=h.COLLECTION_STATUS["statsbomb_open_data"]
+            self.assertEqual(state["state"],"skipped_rights_unverified")
+            for key in ("matches","normalized_candidates","normalized_imported","normalized_deferred",
+                        "archive_acknowledged","archive_failed"):
+                self.assertEqual(state[key],0)
+
+    def test_main_skips_statsbomb_without_disabling_independent_jobs(self):
+        from contextlib import ExitStack
+        names = ["collect_known_sources", "collect_github_discovery", "collect_football_data_uk",
+                 "collect_openfootball", "collect_openligadb", "collect_thesportsdb",
+                 "collect_soccerdata_optional", "write_local_summary", "run_source_hub_v30"]
+        with ExitStack() as stack:
+            mocked=[stack.enter_context(patch.object(h,name)) for name in names]
+            guards=[stack.enter_context(patch.object(h,name)) for name in
+                    ("http_get","push_lake","lake_insert_pg","sb_insert")]
+            direct_get=stack.enter_context(patch.object(h.requests,"get"))
+            stack.enter_context(patch.dict(h.os.environ,{"ALL_SOURCE_INCLUDE_ODDS":"false"}))
+            self.assertEqual(h.main(),0)
+        self.assertTrue(all(x.call_count==1 for x in mocked))
+        self.assertTrue(all(x.call_count==0 for x in guards+[direct_get]))
+        self.assertEqual(h.COLLECTION_STATUS["statsbomb_open_data"]["state"],"skipped_rights_unverified")
+
+    def test_statsbomb_synthetic_offline_parser_retains_projection(self):
         events=[{"player":{"name":"P"},"team":{"name":"A"},"type":{"name":"Shot"},"shot":{"outcome":{"name":"Goal"}}}]
-        with patch.object(h,"http_get",side_effect=[comp,matches,events]) as get, patch.object(h,"push_lake",return_value=(1,0)) as archive, patch.object(h,"sb_insert") as insert:
-            h.collect_statsbomb_open_data()
-        self.assertEqual(get.call_count,3); insert.assert_not_called()
-        payload=archive.call_args.args[0][0]["payload"]
-        self.assertEqual(payload["sample"],events)
-        self.assertEqual(payload["events_count"],1)
-        state=h.COLLECTION_STATUS["statsbomb_open_data"]
-        self.assertEqual((state["normalized_candidates"],state["normalized_imported"],state["archive_acknowledged"]),(1,0,1))
         row=h.statbomb_event_to_player_stats(events,{"match_id":3,"home_team":"A","away_team":"B"})[0]
         projection=h.statsbomb_v2_projection(row)
         self.assertNotIn("raw",projection); self.assertNotIn("id",projection)
         self.assertEqual(projection["data_hash"],row["data_hash"])
+        self.assertTrue(any(x.get("name")=="StatsBomb Open Data" for x in h.KNOWN_SOURCES))
 
     def test_archive_failure_not_success(self):
         with patch.dict(h.os.environ,{"DATA_LAKE_DSN":"postgres://fake"}), patch.object(h,"lake_insert_pg",side_effect=RuntimeError("offline")), patch.object(h,"sb_insert") as insert:
