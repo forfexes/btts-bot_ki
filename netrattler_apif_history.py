@@ -680,12 +680,16 @@ class HistoryQuotaGuard:
     MAX_BACKGROUND = 65000
     MAX_PER_MIN = 300
     MAX_SNAPSHOT_AGE = 60.0
+    MAX_REFRESH_AGE = 300.0
+    MAX_STATUS_REFRESHES = 8
     TIMEOUT = 25.0
 
     def __init__(self, clock=time.monotonic, sleep=time.sleep):
         self.clock, self.sleep = clock, sleep
         self.snapshot = None
         self.stopped = None
+        self.refresh_attempts = 0
+        self.last_was_status = False
 
     def stop(self, reason):
         self.stopped = reason
@@ -710,6 +714,8 @@ class HistoryQuotaGuard:
         if (None in (daily, left, minute, minute_left) or not daily or not minute
                 or left > daily or minute_left > minute):
             self.stop("missing_or_invalid_quota_headers")
+        header_left = left
+        status_left = None
         if status:
             try:
                 envelope = response.json()
@@ -725,19 +731,68 @@ class HistoryQuotaGuard:
                 if limit != daily or current is None or current > daily:
                     self.stop("inconsistent_status_quota")
                 # Concurrent usage can change between body and headers. Prefer lower remaining.
-                left = min(left, daily-current)
+                status_left = daily-current
+                left = min(left, status_left)
             except (ValueError, KeyError, TypeError, AttributeError):
                 self.stop("invalid_status_envelope")
         if self.snapshot is not None:
             old_daily, old_left, old_minute, _, _ = self.snapshot
-            if daily != old_daily or minute != old_minute or left >= old_left:
-                # A higher daily remaining may be a reset, but never assume it.
-                # A fresh natural run performs its own status probe.
+            if daily != old_daily or minute != old_minute:
+                self.stop("quota_changed_reset_or_stale")
+            if status:
+                # The documented status endpoint does not consume daily quota.
+                # Equal remaining may therefore be fresh; require BOTH account
+                # usage and headers to be non-increasing, not just their min.
+                if header_left != status_left:
+                    self.stop("inconsistent_refresh_quota")
+                if (header_left > old_left or status_left > old_left
+                        or left > old_left):
+                    self.stop("quota_changed_reset_or_stale")
+            elif left >= old_left:
+                # A data request is charged. Equality is stale or unobserved.
                 self.stop("quota_changed_reset_or_stale")
         self.snapshot = (daily, left, minute, minute_left, started)
+        self.last_was_status = status
         if status:
             print(f"APIF quota observed: daily_limit={daily} daily_remaining={left} "
                   f"minute_limit={minute} minute_remaining={minute_left}")
+
+    def refresh_needed(self):
+        if self.stopped:
+            self.stop(self.stopped)
+        if self.snapshot is None:
+            return False
+        age = self.clock()-self.snapshot[4]
+        if age < 0:
+            self.stop("quota_snapshot_stale")
+        return age > self.MAX_SNAPSHOT_AGE
+
+    def before_refresh(self):
+        """One observed-status-only probe, never guess a minute/day reset.
+
+        Prior minute headroom is a precondition, not proof of current headroom;
+        only a fresh valid status response may authorize a data request.
+        """
+        if self.stopped:
+            self.stop(self.stopped)
+        if self.snapshot is None or self.last_was_status:
+            self.stop("quota_refresh_without_intervening_data")
+        daily,left,minute,minute_left,started=self.snapshot
+        age=self.clock()-started
+        if not self.MAX_SNAPSHOT_AGE < age <= self.MAX_REFRESH_AGE:
+            self.stop("quota_snapshot_stale")
+        if self.refresh_attempts >= self.MAX_STATUS_REFRESHES:
+            self.stop("quota_refresh_cap")
+        concurrent_daily = minute * (math.ceil((age+self.TIMEOUT)/60.0)+1)
+        reserve=max(self.RESERVE,daily-self.MAX_BACKGROUND)
+        if left <= reserve+concurrent_daily+1:
+            self.stop("daily_reserve")
+        # No minute reset is inferred. A previous low snapshot must not be
+        # chased with a refresh. One paced status request may itself be denied,
+        # in which case the same sticky HTTP/transport stop applies.
+        if minute_left<=31:
+            self.stop("minute_reserve")
+        self.refresh_attempts+=1
 
     def before_data(self):
         if self.stopped:
@@ -808,9 +863,17 @@ class Importer:
         guard = self.quota_guard
         if guard.stopped:
             guard.stop(guard.stopped)
-        if self.calls >= self.max_calls:
+        cap=min(self.max_calls,getattr(self,"_window_pilot_call_ceiling",None) or self.max_calls)
+        if self.calls >= cap:
             guard.stop("local_request_cap")
         if path != "/status":
+            if guard.refresh_needed() is True:
+                # Reserve slots for both one probe and the useful request;
+                # a refresh never extends the existing local attempt cap.
+                if self.calls+1>=cap:
+                    guard.stop("local_request_cap")
+                guard.before_refresh()
+                self._quota_request("/status",{})
             guard.before_data()
         self.calls += 1
         started = guard.clock()
@@ -895,11 +958,13 @@ class Importer:
             if isinstance(guard, HistoryQuotaGuard) and guard.snapshot is not None:
                 daily, left, minute, minute_left, _ = guard.snapshot
                 print(f"APIF last observed quota: daily_limit={daily} daily_remaining={left} "
-                      f"minute_limit={minute} minute_remaining={minute_left} local_attempts={self.calls}")
+                      f"minute_limit={minute} minute_remaining={minute_left} local_attempts={self.calls} "
+                      f"status_refresh_attempts={guard.refresh_attempts}")
             self._close_api_session()
 
     def _run(self):
         self._empty_detail_envelopes = {}
+        self._window_pilot_call_ceiling = None
         today = datetime.now(timezone.utc).date()
         upcoming, upcoming_seen, upcoming_conflicts = {}, {}, set()
         for d in range(3):
@@ -1014,6 +1079,7 @@ class Importer:
                 # Reconfirm existing capacity guard before optional discovery.
                 self.capacity()
                 pilot_start=self.calls
+                self._window_pilot_call_ceiling=min(self.max_calls,pilot_start+WINDOW_PILOT_MAX_ATTEMPTS)
                 details,by_identity,pilot_discovery=planned_window_pilot(
                     self,team_windows,fixtures,primary_missing,observed_yield,
                     set(history)|conflicts|set(history_seen),cache,datetime.now(timezone.utc))
