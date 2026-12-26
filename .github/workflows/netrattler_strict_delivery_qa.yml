@@ -85,6 +85,10 @@ jobs:
       - name: Model metadata and runtime player loader finite gate offline
         run: python -m unittest -v test_model_quality
       - run: python -m py_compile btts_bot.py netrattler_strict_delivery.py
+      - name: Selected primary Pinnacle native scalar identity offline
+        run: |
+          python -m pytest -q test_netrattler_native_pinnacle_quote.py test_pinnacle_btts_market.py
+          python -m pytest -q test_netrattler_builder_guard.py -k 'pinnacle'
       - run: python -m pytest -q test_netrattler_strict_delivery.py test_netrattler_stadium_portrait.py test_netrattler_scorer_qualification.py test_netrattler_premium_live_bridge.py test_netrattler_original_release_inventory.py test_netrattler_premium_production_gate.py test_netrattler_premium_mobile_telegram_plan.py
       - name: Verify bright stadium release and historical receipt versions offline
         run: python -m pytest -q test_netrattler_bright_background.py test_corner_premium_v4.py
