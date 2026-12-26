@@ -338,9 +338,99 @@ def kambi_player_from_criterion(crit: str) -> str:
     return flip_comma_name(head)
 
 
-def _select_kambi_prop_event(data, home, away, *, count=None):
+# Only exact constructor-marked synthetic kickoffs. Strong object references
+# avoid Python id reuse; the stored value prevents a later changed time inheriting
+# the placeholder verdict. No fixture row fields, storage, or provider calls.
+_KAMBI_PLACEHOLDER_ROWS = {}
+_KAMBI_PLACEHOLDER_MAX = 4096
+
+
+def remember_kambi_placeholder(fixture, *, malformed=False):
+    if isinstance(fixture, dict) and fixture.get("time_utc") not in (None, ""):
+        _KAMBI_PLACEHOLDER_ROWS[id(fixture)] = (fixture, fixture["time_utc"], bool(malformed))
+        while len(_KAMBI_PLACEHOLDER_ROWS) > _KAMBI_PLACEHOLDER_MAX:
+            _KAMBI_PLACEHOLDER_ROWS.pop(next(iter(_KAMBI_PLACEHOLDER_ROWS)))
+
+
+def kambi_target_context(fixture):
+    """An exact source kickoff or explicit non-sendable unknown; None means conflict."""
+    from netrattler_kambi_builder_receipt import _stamp, _id
+    fields = ("kickoff", "time_utc", "starts", "commence_time")
+    source = str(fixture.get("source") or "").lower()
+    marked = _KAMBI_PLACEHOLDER_ROWS.get(id(fixture))
+    explicit_placeholder = bool(marked and marked[0] is fixture and marked[1] == fixture.get("time_utc"))
+    if explicit_placeholder and marked[2]:
+        return None
+    # These two constructors publish date-only placeholders with this exact
+    # provenance shape. A PW row with real native club IDs is not a placeholder.
+    date_only_shape = (
+        source == "sofascore_pw" and fixture.get("time_local") == "TBD"
+        and not any(fixture.get(key) for key in ("home_id", "away_id", "match_id", "fixture_id"))
+        or source == "martj42" and fixture.get("time_local") == "TBD"
+        and str(fixture.get("match_id") or "").startswith("m42_"))
+    stamps = []
+    for field in fields:
+        value = fixture.get(field)
+        if value is None or isinstance(value, str) and value.strip().upper() in ("", "TBD", "?", "N/A", "-"):
+            continue
+        if field == "time_utc" and (explicit_placeholder or date_only_shape):
+            if _stamp(value) is None:
+                return None
+            continue
+        stamp = _stamp(value)
+        if stamp is None:
+            return None
+        stamps.append(stamp)
+    if len(set(stamps)) > 1:
+        return None
+    target = {"kickoff": stamps[0].isoformat()} if stamps else {"unknown": True}
+    if source in {"api-football", "apifootball", "api_football"}:
+        fixture_ids = [_id(fixture[field]) for field in ("match_id", "fixture_id")
+                       if fixture.get(field) not in (None, "")]
+        supplied = [fixture_ids[0] if fixture_ids else "", _id(fixture.get("home_id")), _id(fixture.get("away_id"))]
+        native_claimed = any(fixture.get(field) not in (None, "")
+                             for field in ("match_id", "fixture_id", "home_id", "away_id"))
+        if stamps or native_claimed:
+            if not all(supplied) or supplied[1] == supplied[2] or any(value != supplied[0] for value in fixture_ids):
+                return None
+            target["native"] = dict(zip(("fixture_id", "home_id", "away_id"), supplied))
+            for field in ("league_id", "season"):
+                if fixture.get(field) not in (None, ""):
+                    value = _id(fixture[field])
+                    if not value:
+                        return None
+                    target["native"][field] = value
+    return target
+
+
+def merge_kambi_target_context(first, second):
+    """Unknown never supplies a kickoff or native identity; conflicts stay closed."""
+    if not first or not second:
+        return None
+    a, b = first.get("native", {}), second.get("native", {})
+    if any(a[key] != b[key] for key in a.keys() & b.keys()):
+        return None
+    if first.get("unknown") or second.get("unknown"):
+        if first.get("unknown") and second.get("unknown"):
+            return {"unknown": True, **({"native": {**a, **b}} if a or b else {})}
+        unknown, exact = (first, second) if first.get("unknown") else (second, first)
+        unknown_ids, exact_ids = unknown.get("native", {}), exact.get("native", {})
+        # Never copy unknown-time native IDs onto a names-only exact row.
+        if any(exact_ids.get(key) != value for key, value in unknown_ids.items()):
+            return None
+        return exact
+    if first.get("kickoff") != second.get("kickoff"):
+        return None
+    return {**first, **({"native": {**a, **b}} if a or b else {})}
+
+
+def _select_kambi_prop_event(data, home, away, *, count=None, expected_kickoff=None):
     """Prefer one exact ordered match over any loose candidates; ambiguity fails closed."""
     from netrattler_identity_hub import normalize_team_name
+    from netrattler_kambi_builder_receipt import _stamp
+    expected = _stamp(expected_kickoff) if expected_kickoff is not None else None
+    if expected_kickoff is not None and expected is None:
+        return None
     h, a = map(normalize_team_name, (home, away))
     exact, loose = [], []
     for raw in data.get("events") or []:
@@ -348,6 +438,8 @@ def _select_kambi_prop_event(data, home, away, *, count=None):
             continue
         e = raw.get("event") or raw
         if not isinstance(e, dict) or not e.get("id") or _kambi_event_live(e):
+            continue
+        if expected is not None and _stamp(e.get("start")) != expected:
             continue
         if not _event_pair_match(e, home, away):
             continue
@@ -359,10 +451,12 @@ def _select_kambi_prop_event(data, home, away, *, count=None):
     return candidates[0] if len(candidates) == 1 else None
 
 
-def fetch_kambi_player_props(home: str, away: str, brand: str = "ub") -> List[Dict[str, Any]]:
+def fetch_kambi_player_props(home: str, away: str, brand: str = "ub", *, expected_kickoff=None) -> List[Dict[str, Any]]:
     """Holt Player-Props fuer ein Spiel ueber die Kambi offering-API."""
     props: List[Dict[str, Any]] = []
-    from netrattler_kambi_builder_receipt import native_quote
+    from netrattler_kambi_builder_receipt import native_quote, _stamp
+    if expected_kickoff is not None and _stamp(expected_kickoff) is None:
+        return []
     event_id = None
     selected_event = None
     host_used = None
@@ -384,7 +478,12 @@ def fetch_kambi_player_props(home: str, away: str, brand: str = "ub") -> List[Di
         if not data["events"]:
             count("list_empty")
             continue
-        selected_event = _select_kambi_prop_event(data, home, away, count=count)
+        selected_event = _select_kambi_prop_event(data, home, away, count=count, expected_kickoff=expected_kickoff)
+        if expected_kickoff is not None and not selected_event and _select_kambi_prop_event(data, home, away):
+            # The old path stopped on this host and would have fetched the
+            # wrong fixture detail. Do not try another host to repair it.
+            count("requested_kickoff_mismatch")
+            return []
         if selected_event:
             event_id = selected_event["id"]
             host_used = host
@@ -1271,11 +1370,28 @@ def collect_extra_player_props(
             return
 
         local_cats = set()
+        target = fx.get("_kambi_target") if "_kambi_target" in fx else kambi_target_context(fx)
+        if prepare_receipts is not None:
+            from netrattler_kambi_builder_receipt import _stamp
+            if not isinstance(target, dict) or _stamp(target.get("kickoff")) is None:
+                target = None
+        # Receipt preparation is the production path. Missing/ambiguous target
+        # kickoff must not fall back to a names-only Kambi event.
+        brands = source_order.ordered(_KAMBI_BRANDS, prefix="kambi_") if prepare_receipts is None or target else []
         # Kambi market depth differs by brand. Merge brands but stop early once
         # a match already has broad coverage, keeping runtime bounded.
-        for brand in source_order.ordered(_KAMBI_BRANDS, prefix="kambi_"):
+        for brand in brands:
             if _time_b.time() - _t0 > _budget: break
-            rows = _fetch(f"kambi_{brand}", lambda: fetch_kambi_player_props(home, away, brand=brand), home, away)
+            if prepare_receipts is None:
+                rows = _fetch(f"kambi_{brand}", lambda: fetch_kambi_player_props(home, away, brand=brand), home, away)
+            else:
+                rows = _fetch(f"kambi_{brand}", lambda: fetch_kambi_player_props(
+                    home, away, brand=brand, expected_kickoff=target["kickoff"]), home, away)
+                # Defensive check after detail decoding; a scalar quote alone
+                # cannot represent the requested fixture in the receipt path.
+                rows = [dict(r, _kambi_target=target) for r in rows
+                        if isinstance(r.get("_kambi_observation"), dict)
+                        and _stamp(r["_kambi_observation"].get("kickoff")) == _stamp(target["kickoff"])]
             _add(rows, home, away, league, f"kambi_{brand}")
             local_cats.update((r.get("category") or map_category(r.get("market", ""))) for r in rows if isinstance(r, dict))
             local_cats.discard("other")
@@ -1344,12 +1460,27 @@ def collect_extra_player_props(
     if prepare_receipts is not None and native_candidates:
         # Keep the best complete quote, not an anonymous higher price. If none
         # can be verified, leave the original ranking and gate behavior intact.
-        prepare_receipts([r for key in sorted(native_candidates) for r in native_candidates[key]])
+        eligible = {}
         for key, candidates in native_candidates.items():
+            first = candidates[0]
+            target = first.get("_kambi_target")
+            if (not isinstance(target, dict) or any(
+                    r.get("_kambi_target") != target or r.get("match") != first.get("match")
+                    for r in candidates)):
+                # The legacy display key can collide across distinct requested
+                # fixtures. Do not choose a price from either target.
+                out_best.pop(key, None)
+                continue
+            eligible[key] = candidates
+        if len(eligible) != len(native_candidates):
+            _log(f"   Kambi requested-target conflicts blocked={len(native_candidates)-len(eligible)}")
+        if eligible:
+            prepare_receipts([r for key in sorted(eligible) for r in eligible[key]])
+        for key, candidates in eligible.items():
             verified = [r for r in candidates if r.get("quote_id") and r.get("quote_observed") is True]
             if verified:
                 out_best[key] = max(verified, key=lambda r: (r["odds"], r["quote_id"]))
-    out = [{k: v for k, v in row.items() if k != "_kambi_observation"} for row in out_best.values()]
+    out = [{k: v for k, v in row.items() if k not in ("_kambi_observation", "_kambi_target")} for row in out_best.values()]
     per_source = Counter(str(r.get("source") or "unknown") for r in out if not r.get("_no_real_odds"))
     mirror_counts = Counter(str(r["bookmaker_host"]) for r in out if r.get("source") == "1xbet" and r.get("bookmaker_host"))
     if mirror_counts:

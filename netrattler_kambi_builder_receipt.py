@@ -127,6 +127,8 @@ def attach_kambi_receipts(rows, *, get, same_club, get_envelope=None, now=None, 
     lookup_failure = {}
     lookup_complete = {}
     squad_alias_eligible = {}
+    fixture_no_match_shapes = Counter()
+    fixture_shape_memo = {}
 
     def fetch(path, param, value):
         nonlocal calls
@@ -553,6 +555,10 @@ def attach_kambi_receipts(rows, *, get, same_club, get_envelope=None, now=None, 
                 and not same_club(h, a)):
             rejected["ordered_club_mismatch"] += 1
             continue
+        target = row.get("_kambi_target")
+        if "_kambi_target" in row and (not isinstance(target, dict) or _stamp(target.get("kickoff")) != start):
+            rejected["requested_fixture_kickoff_mismatch"] += 1
+            continue
         payload = fetch("/fixtures", "date", start.date().isoformat())
         if not payload:
             rejected["official_fixtures_unavailable"] += 1
@@ -570,8 +576,52 @@ def attach_kambi_receipts(rows, *, get, same_club, get_envelope=None, now=None, 
         if len(fixtures) != 1:
             rejected["official_fixture_not_unique"] += 1
             lookup_rejected["fixture_ambiguous" if fixtures else "fixture_no_match"] += 1
+            if not fixtures:
+                # Exclusive *observed shape*, not an inferred matching fixture.
+                # Reuse this in-memory daily payload; no new provider request.
+                shape_key = (h, a, start)
+                if shape_key not in fixture_shape_memo:
+                    pair_other_time = pair_at_time_non_ns = one_club_at_time = malformed = False
+                    for f in payload:
+                        try:
+                            fx, teams = f.get("fixture"), f.get("teams")
+                            if not isinstance(fx, dict) or not isinstance(teams, dict):
+                                malformed = True
+                                continue
+                            home, away, status = teams.get("home"), teams.get("away"), fx.get("status")
+                            when = _stamp(fx.get("date"))
+                            if (not isinstance(home, dict) or not isinstance(away, dict)
+                                    or not isinstance(status, dict) or not when
+                                    or not all(isinstance(value, str) and value.strip()
+                                               for value in (home.get("name"), away.get("name"), status.get("short")))):
+                                malformed = True
+                                continue
+                            same_time = when == start
+                            home_same, away_same = same_club(h, home.get("name")), same_club(a, away.get("name"))
+                            pair_at_time_non_ns |= bool(same_time and home_same and away_same
+                                                         and status.get("short") != "NS")
+                            pair_other_time |= bool(not same_time and home_same and away_same)
+                            one_club_at_time |= bool(same_time and bool(home_same) != bool(away_same))
+                        except Exception:
+                            # Diagnostics must never add a receipt failure.
+                            malformed = True
+                    fixture_shape_memo[shape_key] = (
+                        "ordered_pair_exact_time_non_ns" if pair_at_time_non_ns else
+                        "ordered_pair_other_time" if pair_other_time else
+                        "one_ordered_club_at_exact_time" if one_club_at_time else
+                        "malformed_rows_unclassified" if malformed else
+                        "no_ordered_pair_or_one_club_at_time")
+                fixture_no_match_shapes[fixture_shape_memo[shape_key]] += 1
             continue
         fixture_id, home_id, away_id, lid, season = fixtures[0]
+        if isinstance(target, dict) and "native" in target:
+            expected = target["native"]
+            observed = dict(zip(("fixture_id", "home_id", "away_id", "league_id", "season"), fixtures[0]))
+            if (not isinstance(expected, dict) or not all(_id(expected.get(field)) for field in ("fixture_id", "home_id", "away_id"))
+                    or any(key not in observed or not _id(value) or observed[key] != _id(value)
+                           for key, value in expected.items())):
+                rejected["requested_fixture_native_identity_mismatch"] += 1
+                continue
         if not all(fixtures[0][:3]) or home_id == away_id:
             rejected["official_fixture_native_id_invalid"] += 1
             continue
@@ -646,6 +696,8 @@ def attach_kambi_receipts(rows, *, get, same_club, get_envelope=None, now=None, 
         stats["native_conflict_rejected"] = dict(sorted(conflict_rejected.items()))
     if lookup_rejected:
         stats["official_lookup_rejected"] = dict(sorted(lookup_rejected.items()))
+    if fixture_no_match_shapes:
+        stats["official_fixture_no_match_shape"] = dict(sorted(fixture_no_match_shapes.items()))
     if alias_diagnostics:
         stats["official_full_name_alias"] = dict(sorted(alias_diagnostics.items()))
     if profile_name_rejections:

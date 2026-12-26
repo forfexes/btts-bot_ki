@@ -2406,6 +2406,9 @@ def fetch_sofascore_fixtures(league_name, target_date):
                     "time_local": get_local_time(kickoff_str),
                     "source": "sofascore",
                 })
+                if not start_timestamp:
+                    from netrattler_prop_sources import remember_kambi_placeholder
+                    remember_kambi_placeholder(fixtures[-1])
                 
             except Exception:
                 continue
@@ -2514,6 +2517,9 @@ def fetch_sofascore_all_today(target_date):
                 if tour_slug not in by_league:
                     by_league[tour_slug] = []
                 by_league[tour_slug].append(fixture)
+                if not start_timestamp:
+                    from netrattler_prop_sources import remember_kambi_placeholder
+                    remember_kambi_placeholder(fixture)
                 
             except Exception:
                 continue
@@ -3570,6 +3576,9 @@ def fetch_api_ninjas_fixtures(league_name, target_date):
                     "time_local": get_local_time(kickoff_str),
                     "source": "api-ninjas",
                 })
+                if not time_str:
+                    from netrattler_prop_sources import remember_kambi_placeholder
+                    remember_kambi_placeholder(fixtures[-1])
 
             except Exception:
                 continue
@@ -3686,12 +3695,15 @@ def fetch_thesportsdb_fixtures(league_name, target_date):
 
                 # Zeit Check
                 time_str = event.get("strTime", "12:00:00")
+                _unknown_time = event.get("strTime") in (None, "")
+                _failed_time = False
                 kickoff_str = f"{target_str}T{time_str}Z"
                 try:
                     kickoff = datetime.fromisoformat(kickoff_str.replace("Z", "+00:00"))
                     if kickoff <= now_utc:
                         continue
                 except Exception:
+                    _failed_time = True
                     kickoff_str = f"{target_str}T12:00:00Z"
 
                 fixtures.append({
@@ -3702,6 +3714,9 @@ def fetch_thesportsdb_fixtures(league_name, target_date):
                     "time_local": get_local_time(kickoff_str),
                     "source": "thesportsdb",
                 })
+                if _unknown_time or _failed_time:
+                    from netrattler_prop_sources import remember_kambi_placeholder
+                    remember_kambi_placeholder(fixtures[-1], malformed=_failed_time and not _unknown_time)
 
             except Exception:
                 continue
@@ -3771,6 +3786,8 @@ def fetch_thesportsdb_fixtures(league_name, target_date):
                 # Zeit
                 date_str = event.get("dateEvent", str(target_date))
                 time_str = event.get("strTime", "12:00:00")
+                _unknown_time = event.get("strTime") in (None, "")
+                _failed_time = False
                 kickoff_str = f"{date_str}T{time_str}Z"
 
                 try:
@@ -3778,6 +3795,7 @@ def fetch_thesportsdb_fixtures(league_name, target_date):
                     if kickoff <= now_utc:
                         continue
                 except:
+                    _failed_time = True
                     kickoff_str = f"{date_str}T12:00:00Z"
 
                 fixtures.append({
@@ -3788,6 +3806,9 @@ def fetch_thesportsdb_fixtures(league_name, target_date):
                     "time_local": get_local_time(kickoff_str),
                     "source": "thesportsdb",
                 })
+                if _unknown_time or _failed_time:
+                    from netrattler_prop_sources import remember_kambi_placeholder
+                    remember_kambi_placeholder(fixtures[-1], malformed=_failed_time and not _unknown_time)
 
             except Exception:
                 continue
@@ -12240,6 +12261,9 @@ def fetch_fotmob_fixtures(league_name, target_date):
                         "time_local": get_local_time(kickoff_str),
                         "source": "fotmob",
                     })
+                    if not utc_time:
+                        from netrattler_prop_sources import remember_kambi_placeholder
+                        remember_kambi_placeholder(fixtures[-1])
                 except Exception:
                     continue
 
@@ -13243,6 +13267,9 @@ def fetch_sportsrc_fixtures(league_name, target_date):
                 "time_local": get_local_time(str(kickoff_str)),
                 "source": "sportsrc",
             })
+            if "datetime" not in match and "date" not in match:
+                from netrattler_prop_sources import remember_kambi_placeholder
+                remember_kambi_placeholder(fixtures[-1])
         SPORTSRC_CACHE[cache_key] = fixtures
         if fixtures:
             log(f"   🔥 SportSRC: {len(fixtures)} Spiele für {league_name}")
@@ -13294,6 +13321,9 @@ def fetch_sportsrc_fixtures(league_name, target_date):
                 "time_local": get_local_time(kickoff_str),
                 "source": "sportsrc",
             })
+            if "datetime" not in fix and "date" not in fix:
+                from netrattler_prop_sources import remember_kambi_placeholder
+                remember_kambi_placeholder(fixtures[-1])
         SPORTSRC_CACHE[cache_key] = fixtures
         if fixtures:
             log(f"   🔥 SportSRC: {len(fixtures)} Spiele für {league_name}")
@@ -25014,7 +25044,7 @@ def run_pinnacle_props_bot(win_start_utc=None, win_end_utc=None, ch_tz=None, top
     # Wenn Pinnacle einzelne Matches (z.B. Nationalteam-/AFC-/Copa-Spiele) nicht
     # mit echten Player-Props abdeckt, werden genau diese Fixtures ergänzt.
     try:
-        from netrattler_prop_sources import collect_extra_player_props
+        from netrattler_prop_sources import collect_extra_player_props, kambi_target_context, merge_kambi_target_context
         from netrattler_kambi_builder_receipt import attach_kambi_receipts
         from netrattler_crest_identity import same_club
         from netrattler_candidate_dispatch import receipt_fields
@@ -25072,7 +25102,7 @@ def run_pinnacle_props_bot(win_start_utc=None, win_end_utc=None, ch_tz=None, top
                 "_verified_market": (str(_xp.get("category") or ""), int(_line) + 1) if _verified else None,
             }
 
-        _fx, _seen_fx = [], set()
+        _fx, _seen_fx = [], {}
         for _league, _fixtures in (fixtures_cache or {}).items():
             for _f in (_fixtures or []):
                 _h = str(_f.get("home") or "").strip()
@@ -25080,9 +25110,16 @@ def run_pinnacle_props_bot(win_start_utc=None, win_end_utc=None, ch_tz=None, top
                 if not _h or not _a:
                     continue
                 _k = f"{normalize_team_name(_h)}|{normalize_team_name(_a)}"
-                if not _k or _k in _seen_fx:
+                if not _k:
                     continue
-                _seen_fx.add(_k)
+                _target = kambi_target_context(_f)
+                if _k in _seen_fx:
+                    _existing = _seen_fx[_k]
+                    if same_club(_existing["home"], _h) and same_club(_existing["away"], _a):
+                        _existing["_kambi_target"] = merge_kambi_target_context(_existing["_kambi_target"], _target)
+                    else:
+                        _existing["_kambi_target"] = None
+                    continue
                 _src = str(_f.get("source") or "")
                 _intl = any(x in str(_league).lower() for x in (
                     "international", "nations", "world cup", "wm ", "copa",
@@ -25092,8 +25129,10 @@ def run_pinnacle_props_bot(win_start_utc=None, win_end_utc=None, ch_tz=None, top
                 _fx.append({
                     "home": _h, "away": _a, "league": _league,
                     "source": _src,
+                    "_kambi_target": _target,
                     "_supplement_priority": 0 if _src == "oddspapi_recovery" else (1 if _intl else 2),
                 })
+                _seen_fx[_k] = _fx[-1]
         _fx.sort(key=lambda row: row.get("_supplement_priority", 2))
 
         # Nur Matches als "abgedeckt" zählen, für die Pinnacle tatsächlich einen
