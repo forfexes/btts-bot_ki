@@ -690,6 +690,7 @@ class HistoryQuotaGuard:
         self.stopped = None
         self.refresh_attempts = 0
         self.last_was_status = False
+        self.pause_after_status_increase = False
 
     def stop(self, reason):
         self.stopped = reason
@@ -755,6 +756,7 @@ class HistoryQuotaGuard:
                 if (header_left > old_left or status_left > old_left
                         or left > old_left):
                     print("APIF quota anomaly: response=status kind=remaining_increased")
+                    self.pause_after_status_increase = True
                     self.stop("quota_changed_reset_or_stale")
             elif left >= old_left:
                 # A data request is charged. Equality is stale or unobserved.
@@ -963,6 +965,20 @@ class Importer:
     def run(self):
         try:
             return self._run()
+        except HistoryQuotaPaused:
+            guard = getattr(self, "quota_guard", None)
+            cache = getattr(self, "empty_cache", None)
+            # A later status-only monotonicity discrepancy cannot certify
+            # another request, but earlier accepted explicit empty envelopes
+            # retain their exact signed fixture identity and original expiry.
+            # Do not persist after malformed/denied data or any other pause.
+            if (isinstance(guard, HistoryQuotaGuard)
+                    and guard.stopped == "quota_changed_reset_or_stale"
+                    and guard.pause_after_status_increase is True
+                    and isinstance(cache, EmptyHistoryCache) and cache.changed):
+                guard.pause_after_status_increase = False  # one salvage attempt only
+                cache.persist()
+            raise
         finally:
             guard = getattr(self, "quota_guard", None)
             if isinstance(guard, HistoryQuotaGuard) and guard.snapshot is not None:

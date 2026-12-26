@@ -1345,3 +1345,88 @@ def test_history_initial_status_mismatch_and_equal_data_fail_closed(header_left,
     assert output.count(f"APIF quota anomaly: response=status kind={kind}")==1
     assert output.count("APIF quota anomaly: response=data kind=remaining_equal")==1
     assert "never-log@example.invalid" not in output
+
+
+def test_prior_signed_empty_survives_later_status_increase_only():
+    """Real importer and quota guard; no HTTP, database or filesystem writes."""
+    import io
+    from datetime import timedelta
+    import netrattler_apif_history as h
+    now = datetime.now(timezone.utc)
+    upcoming = _extension_fixture(9970, now, 10, 20, "NS")
+    prior = _extension_fixture(9971, now-timedelta(days=2), 10, 20)
+
+    def cycle(mode, cache):
+        imp, clock = _quota_importer(cap=100)
+        imp.empty_cache = cache
+        imp.capacity = Mock(return_value=100)
+        imp.rest = Mock(return_value=[])
+        imp.save = Mock(side_effect=AssertionError("empty fixture must not write"))
+        def api(path, params, **kwargs):
+            if path == "/fixtures":
+                imp.calls += 1
+                return [prior] if "team" in params else (
+                    [upcoming] if params["date"] == upcoming["fixture"]["date"][:10] else [])
+            value = Importer.api(imp, path, params, **kwargs)
+            if path == "/fixtures/players" and mode != "resume":
+                clock[0] += 61
+            return value
+        imp.api = api
+        player = _empty_envelope("/fixtures/players", fid=9971)
+        player.headers = _quota_headers(left=69999)
+        corner = _empty_envelope("/fixtures/statistics", fid=9971)
+        corner.headers = _quota_headers(left=69999)
+        if mode == "malformed_empty":
+            player = _empty_envelope("/fixtures/players", fid=9971, paging={"current":1,"total":2})
+            player.headers = _quota_headers(left=69999)
+        elif mode == "other_pause":
+            # Valid earlier empty; then invalid status envelope (not permitted to persist).
+            bad = _refresh_reply(69999)
+            bad.json = lambda: {"get":"status","errors":{"token":"invalid"}}
+        session = Mock()
+        session.get.side_effect = ([_quota_status(), corner] if mode == "resume" else
+                                   [_quota_status(), player, bad if mode == "other_pause" else _refresh_reply(70000)])
+        out = io.BytesIO()
+        tmp = Mock(); tmp.__enter__ = Mock(return_value=tmp); tmp.__exit__ = Mock(return_value=False)
+        tmp.name = "temporary"; tmp.write = out.write
+        with patch.object(h.requests, "Session", return_value=session), patch.dict(os.environ, {
+                "APIF_HISTORY_PLAYER_EXTENSION":"0","APIF_HISTORY_WINDOW_PILOT":"0",
+                "APIF_CAPTURE_COMPACT_PROOF":"0","APIF_HISTORY_MAX_TEAMS":"2"}), \
+             patch.object(h.tempfile, "NamedTemporaryFile", return_value=tmp), \
+             patch.object(h.os,"replace") as replace, patch.object(h.os.path,"islink",return_value=False):
+            if mode == "resume":
+                report = imp.run()
+                assert report["explicitly_empty_deferred"] == {"players":1,"corners":0}
+                assert report["player_calls"] == 0 and report["corner_calls"] == 1
+                assert session.get.call_count == 2
+                assert session.get.call_args.args[0] == h.BASE + "/fixtures/statistics"
+            else:
+                with pytest.raises(h.HistoryQuotaPaused):
+                    imp.run()
+                assert session.get.call_count == 3
+                assert session.get.call_args.args[0] == h.BASE + "/status"
+                assert imp.quota_guard.stopped
+                if mode == "valid":
+                    replace.assert_called_once()
+                else:
+                    replace.assert_not_called()
+                # A sticky guard remains stopped; persistence did not allow
+                # any additional transport, nor advance the quota snapshot.
+                with pytest.raises(h.HistoryQuotaPaused):
+                    imp.api("/fixtures/statistics",{"fixture":9971})
+                assert session.get.call_count == 3
+            imp.save.assert_not_called()
+        return out.getvalue()
+
+    def new_cache():
+        with patch.object(h.os.path,"isfile",return_value=False):
+            return h.EmptyHistoryCache("cache.json","fake-key",clock=lambda:100.)
+    data = cycle("valid", new_cache())
+    assert 0 < len(data) <= h.EMPTY_HISTORY_MAX_BYTES
+    restored = _load_cache(data, lambda:100., key="fake-key")
+    assert restored.hit("/fixtures/players",prior)
+    assert not restored.hit("/fixtures/statistics",prior)
+    assert not restored.changed
+    cycle("resume",restored)
+    assert cycle("malformed_empty",new_cache()) == b""
+    assert cycle("other_pause",new_cache()) == b""
