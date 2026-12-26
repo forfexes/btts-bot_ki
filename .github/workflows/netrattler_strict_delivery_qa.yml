@@ -188,7 +188,7 @@ jobs:
       - name: Separate model-only and receipt-field Builder diagnostics offline
         run: python -m pytest -q test_netrattler_builder_pool_quote_diagnostics.py
       - name: Verify exact single-match BTTS plus Over 2.5 outcome offline
-        run: python -m pytest -q test_netrattler_single_match_combo_quote.py
+        run: python -m pytest -q test_netrattler_single_match_combo_quote.py test_netrattler_correlated_observation.py
       - name: Run ordinary combo ranking and mock photo transport in isolation
         run: python -m pytest -q test_netrattler_strict_combo_ranking.py test_netrattler_combo_receipt_same_book.py
       - uses: actions/upload-artifact@v4
