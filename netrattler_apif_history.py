@@ -691,6 +691,7 @@ class HistoryQuotaGuard:
         self.refresh_attempts = 0
         self.last_was_status = False
         self.pause_after_status_increase = False
+        self.pause_after_data_nonmonotonic = False
 
     def stop(self, reason):
         self.stopped = reason
@@ -755,13 +756,14 @@ class HistoryQuotaGuard:
                     self.stop("inconsistent_refresh_quota")
                 if (header_left > old_left or status_left > old_left
                         or left > old_left):
-                    print("APIF quota anomaly: response=status kind=remaining_increased")
+                    print(f"APIF quota anomaly: response=status kind=remaining_increased previous_daily_remaining={old_left} observed_daily_remaining={left}")
                     self.pause_after_status_increase = True
                     self.stop("quota_changed_reset_or_stale")
             elif left >= old_left:
                 # A data request is charged. Equality is stale or unobserved.
                 kind = "remaining_equal" if left == old_left else "remaining_increased"
-                print(f"APIF quota anomaly: response=data kind={kind}")
+                print(f"APIF quota anomaly: response=data kind={kind} previous_daily_remaining={old_left} observed_daily_remaining={left}")
+                self.pause_after_data_nonmonotonic = True
                 self.stop("quota_changed_reset_or_stale")
         self.snapshot = (daily, left, minute, minute_left, started)
         self.last_was_status = status
@@ -968,15 +970,20 @@ class Importer:
         except HistoryQuotaPaused:
             guard = getattr(self, "quota_guard", None)
             cache = getattr(self, "empty_cache", None)
-            # A later status-only monotonicity discrepancy cannot certify
-            # another request, but earlier accepted explicit empty envelopes
-            # retain their exact signed fixture identity and original expiry.
-            # Do not persist after malformed/denied data or any other pause.
+            # A later validated-header nonmonotonicity discrepancy cannot
+            # authorize another request. Earlier accepted explicit empty
+            # envelopes retain their exact signed identity/original expiry.
+            # The anomalous data response never returns from quota.observe,
+            # and so its body cannot enter the proof cache. Other pauses,
+            # changed limits, malformed headers and denied data never salvage.
             if (isinstance(guard, HistoryQuotaGuard)
                     and guard.stopped == "quota_changed_reset_or_stale"
-                    and guard.pause_after_status_increase is True
+                    and (guard.pause_after_status_increase is True
+                         or guard.pause_after_data_nonmonotonic is True)
                     and isinstance(cache, EmptyHistoryCache) and cache.changed):
-                guard.pause_after_status_increase = False  # one salvage attempt only
+                # One salvage attempt only; the quota stop stays sticky.
+                guard.pause_after_status_increase = False
+                guard.pause_after_data_nonmonotonic = False
                 cache.persist()
             raise
         finally:
