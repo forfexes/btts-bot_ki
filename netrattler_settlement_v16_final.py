@@ -1468,28 +1468,65 @@ def _openligadb_results(day: str) -> List[Dict[str, Any]]:
     if not RESULT_USE_OPENLIGADB:
         return []
     output: List[Dict[str, Any]] = []
+    seen_ids = set()
     try:
         r = requests.get(f"https://api.openligadb.de/getmatchdata/{day}", timeout=RESULT_HTTP_TIMEOUT)
         if not r.ok:
             return []
-        for match in r.json() if isinstance(r.json(), list) else []:
-            if not match.get("matchIsFinished"):
+        payload = r.json()
+        if not isinstance(payload, list):
+            return []
+        for match in payload:
+            if not isinstance(match, dict):
                 continue
-            results = match.get("matchResults") or []
-            final = None
-            for item in results:
-                if item.get("resultTypeID") == 2 or str(item.get("resultName") or "").lower() in {"endresult", "endergebnis"}:
-                    final = item
-                    break
-            final = final or (results[-1] if results else {})
-            _append_result(output, "OpenLigaDB", day,
-                (match.get("team1") or {}).get("teamName"),
-                (match.get("team2") or {}).get("teamName"),
-                final.get("pointsTeam1"), final.get("pointsTeam2"), match)
+            match_id = match.get("matchID")
+            if type(match_id) is not int or match_id <= 0:
+                continue
+            if match_id in seen_ids:
+                # A repeated native fixture is ambiguous, even if one row is complete.
+                output = [row for row in output if row["raw"]["matchID"] != match_id]
+                continue
+            seen_ids.add(match_id)
+            if match.get("matchIsFinished") is not True:
+                continue
+            timestamp = match.get("matchDateTime")
+            if not isinstance(timestamp, str) or "T" not in timestamp:
+                continue
+            try:
+                if datetime.fromisoformat(timestamp).date().isoformat() != day:
+                    continue
+            except ValueError:
+                continue
+            teams = (match.get("team1"), match.get("team2"))
+            if not all(isinstance(team, dict) for team in teams):
+                continue
+            ids = [team.get("teamId") for team in teams]
+            names = [team.get("teamName") for team in teams]
+            if (not all(type(team_id) is int and team_id > 0 for team_id in ids)
+                    or ids[0] == ids[1]
+                    or not all(isinstance(name, str) and name.strip() for name in names)
+                    or names[0].strip().casefold() == names[1].strip().casefold()):
+                continue
+            results = match.get("matchResults")
+            if not isinstance(results, list) or not all(isinstance(item, dict) for item in results):
+                continue
+            # Provider's new semantic kind is authoritative for regulation-time
+            # settlement. Older payloads used type 2, never result order or name.
+            if any("resultTypeKind" in item for item in results):
+                finals = [item for item in results if item.get("resultTypeKind") == "After90Minutes"]
+            else:
+                finals = [item for item in results
+                          if type(item.get("resultTypeID")) is int and item["resultTypeID"] == 2]
+            if len(finals) != 1:
+                continue
+            final = finals[0]
+            hs, aw = final.get("pointsTeam1"), final.get("pointsTeam2")
+            if not all(type(score) is int and score >= 0 for score in (hs, aw)):
+                continue
+            _append_result(output, "OpenLigaDB", day, names[0], names[1], hs, aw, match)
     except Exception as exc:
         log(f"OpenLigaDB {day}: {str(exc)[:100]}", "WARN")
     return output
-
 
 def public_results(day: str) -> List[Dict[str, Any]]:
     """Key-freie + Key-basierte Resultat-Fallbacks. Keine einzelne Quelle darf den Run stoppen."""
