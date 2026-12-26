@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'netrattler_prop_sources.py'
+      - 'netrattler_builder_guard.py'
       - 'netrattler_runtime_patch.py'
       - 'netrattler_kambi_builder_receipt.py'
       - 'btts_bot.py'
@@ -15,6 +16,7 @@ on:
     branches: [main]
     paths:
       - 'netrattler_prop_sources.py'
+      - 'netrattler_builder_guard.py'
       - 'netrattler_runtime_patch.py'
       - 'netrattler_kambi_builder_receipt.py'
       - 'btts_bot.py'
@@ -46,7 +48,7 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ""
           TELEGRAM_TOKEN: ""
         run: |
-          python -m py_compile netrattler_prop_sources.py netrattler_runtime_patch.py netrattler_kambi_builder_receipt.py btts_bot.py
+          python -m py_compile netrattler_prop_sources.py netrattler_runtime_patch.py netrattler_kambi_builder_receipt.py netrattler_builder_guard.py btts_bot.py
           python -m unittest -v test_netrattler_kambi_scorer_market.py test_netrattler_kambi_target_fixture.py
           python -m pytest -q test_netrattler_prop_routing.py
           python -m unittest -v \
