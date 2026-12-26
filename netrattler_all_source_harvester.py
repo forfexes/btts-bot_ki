@@ -18,7 +18,7 @@ SUPABASE_KEY               fallback
 GITHUB_TOKEN               optional, höhere Rate Limits
 THESPORTSDB_API_KEY        optional
 ENABLE_SOCCERDATA=0        dieser Harvester nutzt keine blockierten/veralteten Adapter
-MAX_STATSBOMB_MATCHES=40
+StatsBomb raw collection disabled pending rights review; registry only
 MAX_OPENFOOTBALL_FILES=80
 MAX_FOOTBALL_DATA_ROWS_PER_CSV=800
 SEASONS=2526,2425,2324
@@ -256,7 +256,7 @@ KNOWN_SOURCES = [
         "url": "https://github.com/statsbomb/open-data",
         "kind": "open_data",
         "tags": ["events", "lineups", "shots", "fouls", "cards", "tackles", "competitions", "free"],
-        "notes": "Freie Event- und Lineupdaten, gut für player_match_stats.",
+        "notes": "Analytische Forschungsdaten; Registry-only, Rohdatenarchiv mangels verifizierter Rechte deaktiviert.",
         "priority": 98,
     },
     {
@@ -607,86 +607,23 @@ def statsbomb_v2_projection(row):
 
 
 def collect_statsbomb_open_data() -> None:
-    max_matches = int(os.getenv("MAX_STATSBOMB_MATCHES", "40"))
-    try:
-        comps = http_get(f"{SB_BASE}/competitions.json")
-    except Exception as e:
-        log(f"StatsBomb competitions: {str(e)[:160]}", "WARN")
-        COLLECTION_STATUS["statsbomb_open_data"] = {"state": "source_failed", "normalized_imported": 0}
-        return
-
-    # latest/relevant competitions first
-    comps = sorted(comps, key=lambda x: (str(x.get("competition_name")), str(x.get("season_name"))), reverse=True)
-    preferred = []
-    for c in comps:
-        name = str(c.get("competition_name") or "")
-        if any(k in name.lower() for k in ["world cup", "euro", "copa america", "champions league", "laliga", "premier league", "bundesliga"]):
-            preferred.append(c)
-    if not preferred:
-        preferred = comps[:10]
-
-    lake_rows = []
-    match_stat_rows = []
-    used_matches = 0
-
-    for c in preferred[:12]:
-        if used_matches >= max_matches:
-            break
-        cid = c.get("competition_id")
-        sid = c.get("season_id")
-        try:
-            matches = http_get(f"{SB_BASE}/matches/{cid}/{sid}.json")
-        except Exception:
-            continue
-        for m in matches:
-            if used_matches >= max_matches:
-                break
-            mid = m.get("match_id")
-            try:
-                events = http_get(f"{SB_BASE}/events/{mid}.json")
-            except Exception:
-                continue
-
-            home = ((m.get("home_team") or {}).get("home_team_name") or "")
-            away = ((m.get("away_team") or {}).get("away_team_name") or "")
-            mi = {
-                "match_id": mid,
-                "competition": c.get("competition_name"),
-                "season": c.get("season_name"),
-                "match_date": m.get("match_date"),
-                "home_team": home,
-                "away_team": away,
-            }
-
-            lake_rows.append(data_lake_row(
-                "StatsBombOpenData", "events", "match_events",
-                {"match": mi, "events_count": len(events), "sample": events[:20]},
-                url=f"https://github.com/statsbomb/open-data/blob/master/data/events/{mid}.json",
-                league=mi["competition"] or "", season=mi["season"] or "", match_date=mi["match_date"] or "",
-                entity_name=f"{home} vs {away}", category="events"
-            ))
-
-            match_stat_rows.extend(statbomb_event_to_player_stats(events, mi))
-            used_matches += 1
-
-    candidates = [statsbomb_v2_projection(row) for row in match_stat_rows]
-    log(f"StatsBomb: matches={used_matches}, player_match_candidates={len(candidates)}")
-    archive_ok, archive_fail = push_lake(lake_rows)
-    state = "archive_only_id_allocation_blocked" if archive_ok and not archive_fail else "archive_unconfirmed"
+    # The Open Data license permits analytical research under conditions; this
+    # scheduled collector previously uploaded a raw event sample to an external
+    # data lake. That destination/use has no documented permission. Keep the
+    # source registry and offline parser, but do not download or archive data.
+    # See https://github.com/hudl/open-data/blob/master/LICENSE.pdf, sections
+    # 1.1, 1.2 and 1.4. A separate reviewed design is required before activation.
     COLLECTION_STATUS["statsbomb_open_data"] = {
-        "state": state, "matches": used_matches, "normalized_candidates": len(candidates),
-        "normalized_imported": 0, "normalized_deferred": len(candidates),
-        "archive_acknowledged": archive_ok, "archive_failed": archive_fail,
-        "archive_evidence": "match metadata, provider URL, event count and first 20 events only",
+        "state": "skipped_rights_unverified",
+        "matches": 0,
+        "normalized_candidates": 0,
+        "normalized_imported": 0,
+        "normalized_deferred": 0,
+        "archive_acknowledged": 0,
+        "archive_failed": 0,
+        "reason": "external_raw_archive_permission_unverified",
     }
-    log(f"StatsBomb V2 normalized import deferred: {len(candidates)} candidates, 0 imported; "
-        "raw column absent and mandatory id has no allocation rule", "WARN")
-
-    # player_avg_stats is a Supabase VIEW in this repo, not a writable table.
-    # The view recalculates averages from player_match_stats automatically.
-    # Do not insert here, otherwise Supabase returns PGRST204 if the view schema
-    # does not contain legacy columns such as "avg".
-    log("player_avg_stats StatsBomb: view-only; no new normalized data, no new averages imported")
+    log("StatsBomb Open Data: collection disabled; raw archive rights unverified", "WARN")
 
 
 # ─────────────────────────────────────────────────────────────
