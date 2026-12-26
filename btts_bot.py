@@ -7812,16 +7812,8 @@ def _send_daily_auswertung_to_all_groups(stats=None):
     Sendet marktspezifische Stats in jede Gruppe im Screenshot-Format:
     Winrate, ROI (Units), Gesamt-Tipps, Monat, Top-3-Ligen.
     """
-    from datetime import datetime as _dt3, timezone as _tz3
-    now = _dt3.now(_tz3.utc)
-
-    # Saisonpause / WM-Hinweis
-    if now.month == 6 and now.day < 11:
-        pause_text = f"🏆 <i>WM 2026 startet in {11-now.day} Tagen! Ab 11. Juni täglich Tipps.</i>"
-    elif now.month in [6, 7]:
-        pause_text = "<i>🌍 WM 2026 läuft — täglich Tipps!</i>"
-    else:
-        pause_text = "<i>Heute spielfreier Tag — morgen wieder Tipps!</i>"
+    # This report contains settled historical performance, not a fixture or
+    # current-delivery audit. Never infer a free day or promise tomorrow's tips.
 
     market_groups = [
         ("btts",    TELEGRAM_GROUPS.get("btts"),    "⚽ BTTS"),
@@ -7893,7 +7885,6 @@ def _send_daily_auswertung_to_all_groups(stats=None):
             msg += f"<i>Mindestens 3 ausgewertete Tipps nötig.</i>{nl}"
 
         msg += f"━━━━━━━━━━━━━━━━━━{nl}"
-        msg += pause_text
 
         # Keep the existing one attempt per group. A missing receipt can mean
         # a rejected or ambiguous response, not permission for another report.
