@@ -68,7 +68,7 @@ def _age_hours(ts: Optional[str]) -> Optional[float]:
 # checks the configured schedules so winter/summer comment changes are irrelevant.
 TIPS_WORKFLOW_ID = 274027329
 TIPS_DAILY_UTC = ((8, 17), (9, 47), (19, 0), (10, 23), (12, 13),
-                  (14, 43), (17, 23), (15, 37), (17, 7), (18, 37))
+                  (14, 44), (17, 23), (15, 37), (17, 7), (18, 37))
 TIPS_WEEKEND_UTC = ((13, 0), (16, 0), (12, 53), (16, 37))
 TIPS_GRACE_MINUTES = 60
 TIPS_ACTIVE_MAX_MINUTES = 90
