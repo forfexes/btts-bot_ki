@@ -1243,3 +1243,47 @@ def test_history_stale_refresh_never_waives_strict_data_monotonicity():
         with pytest.raises(h.HistoryQuotaPaused,match="quota_changed_reset_or_stale"):
             imp.api("/fixtures/players",{"fixture":2})
     assert imp.calls==session.get.call_count==4
+
+
+@pytest.mark.parametrize("cap,expected_details",[(7,0),(8,2)])
+def test_history_stale_at_pair_start_reserves_refresh_slot(cap,expected_details):
+    import netrattler_apif_history as h
+    from datetime import timedelta
+    imp,clock=_quota_importer(cap=cap)
+    # Start with a valid real guard observation; mock only normal fixture
+    # discovery, then exercise actual guarded transport for both detail calls.
+    imp.quota_guard.observe(_quota_status(),0,status=True)
+    imp.quota_guard.observe(_refresh_data(69999),0.2)
+    clock[0]=0.2
+    now=datetime.now(timezone.utc)
+    upcoming=_extension_fixture(9970,now,10,20,"NS")
+    prior=_extension_fixture(9971,now-timedelta(days=2),10,20)
+    imp.initial_mb=100
+    def api(path,params,**kwargs):
+        if path=="/fixtures":
+            imp.calls+=1
+            if params.get("team")==20:
+                clock[0]+=61
+            return [prior] if "team" in params else (
+                [upcoming] if params["date"]==upcoming["fixture"]["date"][:10] else [])
+        return Importer.api(imp,path,params,**kwargs)
+    imp.api=api
+    imp.rest=Mock(return_value=[])
+    imp.save=Mock(side_effect=AssertionError("empty fixture must not write"))
+    session=Mock()
+    player=_empty_envelope("/fixtures/players",fid=9971);player.headers=_quota_headers(left=69998)
+    corner=_empty_envelope("/fixtures/statistics",fid=9971);corner.headers=_quota_headers(left=69997)
+    session.get.side_effect=[_refresh_reply(69999),player,corner]
+    with patch.object(h.requests,"Session",return_value=session),patch.dict(os.environ,{
+            "APIF_HISTORY_PLAYER_EXTENSION":"0","APIF_HISTORY_WINDOW_PILOT":"0",
+            "APIF_CAPTURE_COMPACT_PROOF":"0"}):
+        imp.capacity=Mock(return_value=100)
+        report=imp.run()
+    assert report["player_calls"]+report["corner_calls"]==expected_details
+    assert (session.get.call_count,imp.calls)==((0,5) if cap==7 else (3,8))
+    if cap==8:
+        assert [c.args[0] for c in session.get.call_args_list]==[
+            h.BASE+"/status",h.BASE+"/fixtures/players",h.BASE+"/fixtures/statistics"]
+    else:
+        imp.rest.assert_not_called()
+    imp.save.assert_not_called()
