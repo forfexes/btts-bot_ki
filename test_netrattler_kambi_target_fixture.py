@@ -60,7 +60,60 @@ def target_block(fixtures):
     return env["_fx"]
 
 
+
+def install_actual_guard_wrapper():
+    """Execute the production guard's source-wrapper install, not its later bot hooks."""
+    tree = ast.parse(Path("netrattler_builder_guard.py").read_text(encoding="utf-8"))
+    prefix = []
+    for node in tree.body:
+        if isinstance(node, ast.Import) and any(a.name in ("netrattler_builder_engine", "netrattler_ml_player") for a in node.names):
+            continue
+        if isinstance(node, ast.ImportFrom) and node.module == "netrattler_pinnacle_native_odds":
+            continue
+        prefix.append(node)
+        if isinstance(node, ast.Assign) and any(
+                isinstance(target, ast.Attribute) and target.attr == "fetch_kambi_player_props"
+                for target in node.targets):
+            break
+    from types import SimpleNamespace
+    builder_tree = ast.parse(Path("netrattler_builder_engine.py").read_text(encoding="utf-8"))
+    categories = next(n for n in builder_tree.body if isinstance(n, ast.Assign)
+                      and any(isinstance(target, ast.Name) and target.id == "PLAYER_CATEGORIES" for target in n.targets))
+    env = {"builder": SimpleNamespace(PLAYER_CATEGORIES=ast.literal_eval(categories.value))}
+    exec(compile(ast.Module(body=prefix, type_ignores=[]), "actual_guard_install", "exec"), env)
+    return env
+
 class KambiRequestedFixture(TestCase):
+    def test_actual_guard_install_preserves_requested_target_through_rich_source(self):
+        import sys
+        import netrattler_runtime_patch as runtime
+        from unittest.mock import Mock
+        target=target_block({"League":[TARGET]})
+        sot_outcome={**OUTCOME,"type":"OT_OVER","label":"Over 1.5","line":1500}
+        sot_offer={**OFFER,"criterion":{"label":"Player Shots on Target"},"outcomes":[sot_outcome]}
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(runtime,"_PRE_INSTALLED",False))
+            stack.enter_context(patch.object(sources,"fetch_kambi_player_props",sources.fetch_kambi_player_props))
+            stack.enter_context(patch.object(sys.modules[__name__],"OFFER",sot_offer))
+            runtime.install_pre_guard()
+            guard=install_actual_guard_wrapper()
+            self.assertIs(sources.fetch_kambi_player_props,guard["fetch_kambi_player_props_safe"])
+            rows,calls,reports,detail=self.run_collector(target,[WRONG,EVENT])
+            self.assertEqual(detail,1)
+            self.assertEqual([path for path,_ in calls],["/fixtures","/players/squads","/players/squads"])
+            self.assertEqual(rows[0]["quote_id"],"kambi:ub:101:102:103:104")
+            self.assertEqual(rows[0]["category"],"sot")
+            self.assertEqual(reports[0]["resolved"],1)
+            self.assertEqual(self.run_collector(target,[WRONG]),([],[],[],0))
+            self.assertEqual(self.run_collector([{"home":HOME,"away":AWAY}],[EVENT]),([],[],[],0))
+            original=Mock(return_value=[])
+            guard["_orig_fetch_kambi_player_props"]=original
+            sources.fetch_kambi_player_props(HOME,AWAY,brand="ub")
+            original.assert_called_once_with(HOME,AWAY,brand="ub")
+            original.reset_mock()
+            sources.fetch_kambi_player_props(HOME,AWAY,brand="ub",expected_kickoff="bad")
+            original.assert_called_once_with(HOME,AWAY,brand="ub",expected_kickoff="bad")
+
     def test_actual_production_target_block_retains_native_fields_and_rejects_conflict(self):
         one = target_block({"League": [TARGET]})[0]["_kambi_target"]
         self.assertEqual(one, {"kickoff": "2026-12-20T15:30:00+00:00", "native": {

@@ -207,8 +207,10 @@ def _sanitize_row(row: Dict[str, Any]) -> Dict[str, Any] | None:
 _orig_fetch_kambi_player_props = prop_sources.fetch_kambi_player_props
 
 
-def fetch_kambi_player_props_safe(home: str, away: str, brand: str = "ub") -> List[Dict[str, Any]]:
-    rows = _orig_fetch_kambi_player_props(home, away, brand=brand) or []
+def fetch_kambi_player_props_safe(home: str, away: str, brand: str = "ub", *, expected_kickoff=None) -> List[Dict[str, Any]]:
+    # Keep legacy scalar callers unchanged; receipt callers must retain the exact target.
+    kwargs = {} if expected_kickoff is None else {"expected_kickoff": expected_kickoff}
+    rows = _orig_fetch_kambi_player_props(home, away, brand=brand, **kwargs) or []
     clean: List[Dict[str, Any]] = []
     for row in rows:
         safe = _sanitize_row(row)
