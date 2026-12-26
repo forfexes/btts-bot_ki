@@ -165,3 +165,79 @@ def attach_candidate_observation(tip, odds, fixture):
     result[OBSERVATION] = {**proof, "ordered_home": home, "ordered_away": away,
                            "kickoff_utc": kickoff.isoformat()}
     return result
+
+
+def validate_correlated_combo_receipt(tip, *, now=None, historical=False):
+    """Validate the dedicated card's independently verified correlated receipt.
+
+    The diagnostic observation above deliberately cannot satisfy this gate.
+    The caller must supply the existing independently proven sportsbook offer,
+    exact fixture, market/line/outcome and observation time; none is inferred.
+    """
+    if not isinstance(tip, dict) or tip.get("market") != "combo":
+        raise ValueError("wrong correlated market")
+    if _label(tip.get("tip")) != "btts + over 2.5":
+        raise ValueError("wrong correlated selection")
+    if tip.get("selection") not in (None, "") and _label(tip["selection"]) not in (
+            "yes", "btts + over 2.5"):
+        raise ValueError("conflicting correlated selection")
+    features = tip.get("features") if isinstance(tip.get("features"), dict) else {}
+    for scope in (tip, features):
+        if (any(scope.get(k) for k in ("_no_real_odds", "_synthetic", "synthetic",
+                "estimated_odds", "estimated", "odds_calculated", "model_odds",
+                "price_calculated", "combined_quote_calculated",
+                "builder_odds_estimated_from_legs"))
+                or scope.get("combined_odds_observed") is False
+                or scope.get("odds_observed") is False
+                or str(scope.get("price_type") or "").strip().lower() in {
+                    "synthetic", "estimated", "model", "model_odds",
+                    "derived_builder", "calculated_from_leg_odds"}):
+            raise ValueError("estimated or contradictory correlated receipt")
+    if tip.get("combined_odds_observed") is not True or tip.get("odds_observed") is not True:
+        raise ValueError("verified correlated quote receipt missing")
+    qid = tip.get("combined_quote_id")
+    if (not isinstance(qid, str) or not qid.strip() or qid.strip() != qid
+            or tip.get("quote_id") != qid or len(qid) > 200):
+        raise ValueError("native correlated quote ID missing")
+    if features.get("combined_quote_id") is not None and features["combined_quote_id"] != qid:
+        raise ValueError("conflicting correlated quote ID")
+    fixture, home, away = (_id(tip.get(k)) for k in ("fixture_id", "home_id", "away_id"))
+    if (None in (fixture, home, away) or home == away
+            or _id(tip.get("quote_fixture_id")) != fixture
+            or not isinstance(tip.get("fixture_provider"), str)
+            or not tip["fixture_provider"].strip()):
+        raise ValueError("correlated native fixture identity missing")
+    if (tip.get("quote_market") != "btts_over_2_5"
+            or tip.get("quote_selection") != "yes"
+            or type(tip.get("quote_period")) is not int or tip["quote_period"] != 0
+            or isinstance(tip.get("quote_line"), bool) or tip.get("quote_line") != 2.5):
+        raise ValueError("wrong correlated quoted market or line")
+    bookmaker = tip.get("bookmaker")
+    if (not isinstance(bookmaker, str) or not bookmaker.strip() or len(bookmaker) > 100
+            or bookmaker.strip().lower() in {"model", "espn", "fotmob", "apifootball",
+                "api-football", "statsbomb", "forebet", "synthetic", "estimated"}):
+        raise ValueError("verified named bookmaker missing")
+    value = _finite_price(tip.get("combined_odds"))
+    if value is None or any(_finite_price(tip[k]) != value
+            for k in ("odds", "oddsYes", "total_odds") if k in tip and tip[k] is not None):
+        raise ValueError("conflicting single correlated price")
+    raw = tip.get("quote_observed_at")
+    observed = _utc(raw)
+    if observed is None or not isinstance(raw, str) or not raw.endswith(("+00:00", "Z")):
+        raise ValueError("verified UTC quote observation missing")
+    stamps = [_utc(tip[k]) for k in ("commence_time", "kickoff_utc", "_kickoff", "kickoff", "starts", "time_utc")
+              if k in tip and tip[k] not in (None, "")]
+    if not stamps or None in stamps or len(set(stamps)) != 1:
+        raise ValueError("correlated kickoff identity missing or conflicting")
+    kickoff = stamps[0]
+    now = datetime.now(timezone.utc) if now is None else now
+    if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("invalid current time")
+    if observed > now or observed >= kickoff:
+        raise ValueError("correlated quote observed after kickoff/current time")
+    if historical:
+        if kickoff > now:
+            raise ValueError("historical result cannot precede kickoff")
+    elif kickoff <= now or (now - observed).total_seconds() > 12 * 3600:
+        raise ValueError("correlated quote no longer pre-match/current")
+    return value, bookmaker.strip()
