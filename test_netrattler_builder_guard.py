@@ -203,9 +203,77 @@ def test_real_odds_only_and_edge_sanity():
             os.environ["NETRATTLER_PROP_BUILDER_MAX_MODEL_MARKET_RATIO"] = old_ratio
 
 
+
+def test_binary_first_occurrence_keeps_sgo_native_price_and_receipt():
+    import netrattler_sgo_props as sgo
+    pid = "TEST_PLAYER_MLS"
+    def parsed(hcap, bt="ou", side="over"):
+        event = {
+            "eventID": "synthetic",
+            "teams": {"home": {"teamID":"H","names":{"long":"Home FC"}},
+                      "away": {"teamID":"A","names":{"long":"Away FC"}}},
+            "status":{"startsAt":"2099-12-21T20:00:00Z"},
+            "players":{pid:{"name":"Test Player","teamID":"H"}},
+            "odds":{"native-assist-"+str(hcap):{"statID":"assists","playerID":pid,
+                     "periodID":"game","betTypeID":bt,"sideID":side,
+                     "byBookmaker":{"approved":{"odds":"+140" if hcap=="0.5" else "+1400",
+                                               "overUnder":hcap,"available":True}}}},
+        }
+        (row,) = sgo.parse_event(event,"MLS",observed_at="2099-12-20T10:00:00Z")
+        return row
+    one = parsed("0.5")
+    assert one["line"] == 1.0 and one["odds"] == 2.4
+    clean = guard._sanitize_row(one)
+    assert clean == dict(one,line=0.5,market="To Give an Assist")
+    two = parsed("1.5")
+    assert two["line"] == 2.0 and two["odds"] == 15.0 and two["quote_id"]
+    assert guard._sanitize_row(two) is None
+    yes = parsed(None,"yn","yes")
+    assert guard._sanitize_row(yes) == dict(yes,line=0.5,market="To Give an Assist")
+
+
+def test_binary_wrong_thresholds_and_negative_outcomes_reject():
+    for line in (2.0,1.5,0,-1,True,False,float("inf"),float("nan"),"nan","unknown",[],{}):
+        assert guard._sanitize_row(_row(category="assist",market="To Give an Assist",line=line)) is None
+    for text in ("2+ assists","Over 1.5 assists","Over 1,5 assists","2 or more assists",
+                 "at least 2 assists","2 assists","two assists","Exactly 1 assist",
+                 "No assist","Not to give an assist","Under0.5 assists","Under 0.5 assists"):
+        for line in (None,"",0.5,1.0):
+            assert guard._sanitize_row(_row(category="assist",market=text,line=line)) is None
+    for field in ("side","selection","outcome"):
+        for label in ("No","Not to give an assist","Under 0.5","Under0.5","2+","Over 1.5"):
+            assert guard._sanitize_row(_row(category="assist",market="To Give an Assist",
+                           line=0.5,**{field:label})) is None
+    for line in (None,"","   "):
+        assert guard._sanitize_row(_row(category="assist",market="Unspecified player assists",line=line)) is None
+
+
+def test_binary_first_threshold_and_player_names_survive():
+    for category,market in guard._CLEAN_BINARY_MARKET.items():
+        for line in (0.5,1.0,"0.5","1","0,5",None,""):
+            clean=guard._sanitize_row(_row(category=category,market=market,line=line))
+            if category in {"first_scorer","last_scorer"}:
+                assert clean is None  # existing specialty gate remains unchanged
+            else:
+                assert clean is not None and clean["line"]==0.5
+    for market in ("Over 0.5 assists","Over 1","1+ assists","at least 1 assist"):
+        clean=guard._sanitize_row(_row(category="assist",market=market,line=0.5))
+        assert clean is not None and clean["line"]==0.5
+    clean=guard._sanitize_row(_row(player="No Under",selection="No Under",
+                     category="assist",market="No Under To Give an Assist",line=0.5))
+    assert clean is not None and clean["player"]=="No Under"
+    assert guard._sanitize_row(_row(player="No Under",category="assist",
+                     market="No Under To Give an Assist - No",line=0.5)) is None
+    # Numeric player-prop categories not forced to first occurrence.
+    assert guard._sanitize_row(_row(category="shots",market="Shots over 2.5",line=2.5))["line"]==2.5
+
+
 def main():
     test_binary_semantics()
     test_bad_semantics_rejected()
+    test_binary_first_occurrence_keeps_sgo_native_price_and_receipt()
+    test_binary_wrong_thresholds_and_negative_outcomes_reject()
+    test_binary_first_threshold_and_player_names_survive()
     test_exact_models_only()
     test_pinnacle_american_conversion()
     test_installed_pinnacle_guard_and_single_cap()
