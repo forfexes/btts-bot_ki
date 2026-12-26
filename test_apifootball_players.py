@@ -193,6 +193,79 @@ class DailyIdentityTests(unittest.TestCase):
         self.assertIn("incomplete or invalid player blocks",str(output.call_args_list))
 
 
+
+    def test_rejection_categories_preserve_existing_eligibility(self):
+        fx = self.fixture()
+        cases = [
+            ([], "empty_response"), (self.blocks()[:1], "team_block_count"),
+            (None, "response_shape"), ([None, self.blocks()[1]], "team_block_shape"),
+        ]
+        p = self.blocks(); p[0]["team"]["id"] = 30
+        cases.append((p, "team_identity"))
+        p = self.blocks(); p[0]["players"] = None
+        cases.append((p, "player_block_shape"))
+        p = self.blocks(); p[0]["players"][0] = None
+        cases.append((p, "player_row_shape"))
+        p = self.blocks(); p[0]["players"][0]["player"]["name"] = ""
+        cases.append((p, "player_identity_or_statistics_shape"))
+        p = self.blocks(); del p[0]["players"][0]["statistics"][0]["games"]["minutes"]
+        cases.append((p, "participation_missing"))
+        p = self.blocks(); p[0]["players"][0]["statistics"][0]["games"]["minutes"] = -1
+        cases.append((p, "participation_invalid"))
+        p = self.blocks(); p[0]["players"][0]["statistics"][0]["shots"] = 1
+        cases.append((p, "metric_group_shape"))
+        p = self.blocks(); p[0]["players"].pop()
+        cases.append((p, "positive_minutes_below_eleven"))
+        p = self.blocks(); p[0]["players"][0]["statistics"][0].update(
+            games={"minutes": None}, shots={"total": 1})
+        cases.append((p, "participation_stat_conflict"))
+        for payload, expected in cases:
+            with self.subTest(reason=expected):
+                reason = []
+                self.assertEqual(a.verified_daily_player_rows(payload, fx, self.day, rejection=reason), [])
+                self.assertEqual(reason, [expected])
+        reason = []
+        self.assertEqual(len(a.verified_daily_player_rows(self.blocks(), fx, self.day, rejection=reason)), 22)
+        self.assertEqual(reason, [])
+
+    def test_envelope_rejection_is_not_reclassified_as_empty(self):
+        for params, results, expected in (
+            ({"fixture":"11"}, 2, "envelope_fixture_mismatch"),
+            ({"fixture":"5"}, 3, "envelope_result_count_mismatch"),
+        ):
+            with patch.object(a.requests, "get", return_value=Mock(ok=True, json=lambda: {
+                    "response": self.blocks(), "parameters": params, "results": results})) as get:
+                reason = []
+                payload = a.fetch_players({}, 5, rejection=reason)
+                self.assertEqual(a.verified_daily_player_rows(payload, self.fixture(), self.day,
+                                                             rejection=reason), [])
+                self.assertEqual(reason, [expected])
+                get.assert_called_once()
+
+    def test_zero_selected_import_is_explicitly_unverified_without_extra_calls(self):
+        fixtures = [self.fixture(1), self.fixture(2)]
+        def get(url, **kwargs):
+            if url.endswith("/fixtures"):
+                return Mock(ok=True, json=lambda: {"response": fixtures})
+            if url.endswith("/rest/v1/apif_player_match"):
+                return Mock(status_code=200, headers={}, json=lambda: [])
+            fid = kwargs["params"]["fixture"]
+            blocks = [] if fid == 1 else self.blocks()[:1]
+            return Mock(ok=True, json=lambda: {"response": blocks, "parameters": {"fixture": fid},
+                                              "results": len(blocks)})
+        with patch.multiple(a, KEYS=["fake"], SB="https://example.invalid", SK="fake", MAX_REQ=100), \
+             patch.dict(a.os.environ, {"APIF_REPAIR_RECENT_SHOTS": "0"}), \
+             patch.object(a, "db_paused", return_value=False), \
+             patch.object(a.requests, "get", side_effect=get) as transport, \
+             patch.object(a, "post_with_retry") as write, patch("builtins.print") as output:
+            self.assertEqual(a.run(), 0)
+        self.assertEqual(transport.call_count, 4)
+        write.assert_not_called()
+        messages = str(output.call_args_list)
+        self.assertIn("empty_response=1", messages)
+        self.assertIn("team_block_count=1", messages)
+        self.assertIn("zero valid rows; data availability not verified", messages)
+
 class ExistingMarkerInventoryTests(unittest.TestCase):
     def page(self, rows, status=200, content_range=None):
         headers = {} if content_range is None else {"Content-Range": content_range}
