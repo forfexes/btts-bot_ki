@@ -469,6 +469,7 @@ def test_correlated_actual_layout_delivery_and_original_result(monkeypatch):
     reply = Mock(ok=True)
     reply.json.return_value = {"ok": True, "result": {"message_id": 987}}
     with patch.object(requests.adapters.HTTPAdapter, "send", side_effect=AssertionError("no live traffic")), \
+         patch("netrattler_correlated_observation.trusted_correlated_receipt", return_value=True), \
          patch.object(cards, "_badge_bytes", side_effect=_crest_bytes), \
          patch.object(cards, "_prime_exact_crest_cache"), \
          patch.object(cards, "save_card") as save, \
@@ -504,7 +505,8 @@ def test_correlated_actual_layout_delivery_and_original_result(monkeypatch):
         old, old_day = _correlated_tip(historical=True)
         old["card_template_version"] = C.VERSION
         old["date"] = old_day
-        result = dict(match=old["match"], group="combo", fixture_id=123, date=old_day,
+        result = dict(match=old["match"], group="combo", fixture_id=123,
+                      fixture_provider=old["fixture_provider"], date=old_day,
                       odds=2.56, status="win", ft="2-1")
         settled = cards.render_card([("combo", old)], old_day, {"marks":{"0":"win"},"ft":"2-1"})
         assert C.verified_payload(settled)
@@ -512,6 +514,9 @@ def test_correlated_actual_layout_delivery_and_original_result(monkeypatch):
         assert not C.result_matches(old, dict(result, ft="1-1"))
         assert not C.result_matches(old, dict(result, group="btts"))
         assert not C.result_matches(old, dict(result, fixture_id=333))
+        assert not C.result_matches(old, dict(result, fixture_id=None))
+        assert not C.result_matches(old, dict(result, fixture_provider=None))
+        assert not C.result_matches(old, dict(result, fixture_provider="WRONG_NAMESPACE"))
         assert C.result_matches(old, result)
         # Actual result entrypoint edits only the new version and original ID.
         existing = [{"card_id":1,"chat_id":"-123","message_id":987,"match":old["match"],
@@ -548,17 +553,28 @@ def test_correlated_diagnostic_formula_old_layout_and_wrong_day_never_send(monke
         {"quote_id":None, OBSERVATION: {"status":"observed_source_evidence_only_not_public_quote_receipt"}},
     ):
         with patch.object(requests.adapters.HTTPAdapter,"send",side_effect=AssertionError("no network")), \
+             patch("netrattler_correlated_observation.trusted_correlated_receipt",return_value=True), \
              patch.object(cards,"render_card") as render, \
              patch.object(cards,"_send_photo") as send, \
              patch.object(cards,"save_card") as save:
             assert send_correlated_combo(cards,"QA","-123",dict(tip,**changes),day) is None
             render.assert_not_called(); send.assert_not_called(); save.assert_not_called()
     fake = Mock()
-    assert send_correlated_combo(fake,"QA","-123",tip,"2000-01-01") is None
-    fake.render_card.assert_not_called()
-    fake.render_card.return_value = _master_png(tight=True,bright=True,blank=True)
+    # Receipt shape alone is not authorization, even when every scalar exists.
     assert send_correlated_combo(fake,"QA","-123",tip,day) is None
-    fake._send_photo.assert_not_called()
+    fake.render_card.assert_not_called()
+    with patch.object(cards,"_badge_bytes",side_effect=AssertionError("no assets before authority")):
+        try:
+            cards.render_card([("combo",dict(tip,card_template_version=C.VERSION))],day)
+            raise AssertionError("untrusted direct render succeeded")
+        except ValueError as exc:
+            assert "authorized correlated quote" in str(exc)
+    with patch("netrattler_correlated_observation.trusted_correlated_receipt",return_value=True):
+        assert send_correlated_combo(fake,"QA","-123",tip,"2000-01-01") is None
+        fake.render_card.assert_not_called()
+        fake.render_card.return_value = _master_png(tight=True,bright=True,blank=True)
+        assert send_correlated_combo(fake,"QA","-123",tip,day) is None
+        fake._send_photo.assert_not_called()
     assert not C.is_version("combo",dict(tip,card_template_version="legacy"))
 
 

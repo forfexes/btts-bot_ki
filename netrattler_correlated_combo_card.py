@@ -17,10 +17,15 @@ VERSION = "compact-btts-over25-20261226-bright"
 
 
 def receipt(tip, *, now=None, historical=False):
-    from netrattler_correlated_observation import validate_correlated_combo_receipt
+    from netrattler_correlated_observation import (
+        validate_correlated_combo_receipt, trusted_correlated_receipt,
+    )
     if not isinstance(tip, dict) or tip.get("legs") or tip.get("leg_details"):
         raise ValueError("Correlated single market cannot contain ticket legs")
-    return validate_correlated_combo_receipt(tip, now=now, historical=historical)
+    checked = validate_correlated_combo_receipt(tip, now=now, historical=historical)
+    if trusted_correlated_receipt(tip) is not True:
+        raise ValueError("No authorized correlated quote adapter receipt")
+    return checked
 
 
 def is_version(market, tip):
@@ -102,7 +107,13 @@ def result_matches(tip, result):
         _, rh, ra = verified_match_clubs(result)
         if not (same_club(h, rh) and same_club(a, ra)):
             return False
-        if result.get("fixture_id") is not None and str(result["fixture_id"]) != str(tip["fixture_id"]):
+        # Same clubs/day is not a native result join. Do not repaint until
+        # the trusted settlement path delivers the exact provider namespace
+        # and fixture ID (never synthesize or infer either from names).
+        result_id = result.get("fixture_id")
+        if (type(result_id) not in (int, str)
+                or str(result_id) != str(tip["fixture_id"])
+                or result.get("fixture_provider") != tip["fixture_provider"]):
             return False
         _score_state({"marks": {"0": result.get("status")}, "ft": result.get("ft")})
         return True
