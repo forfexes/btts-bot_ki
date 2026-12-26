@@ -8,11 +8,14 @@ import re
 import sqlite3
 import unicodedata
 
-from netrattler_free_archive import normalize, SOURCE, PATH_PATTERN
+from netrattler_free_archive import SOURCE, PATH_PATTERN, valid_score
 
 REVISION="e6744429ee395bc86f247348c6184bb08d4eb361"
 MANIFEST_SHA="bf453b5446bb2a44d9b1848c8b3ee215feff090641d50643676017c158fad37c"
 SQLITE_SHA="8497b72cbab80d1330417fd52daded5772096d97fc2ae512099ca11c24e04551"
+# Published release artifacts bind these bytes and declared source revision;
+# this does not independently verify the builder checkout or original license file.
+RELEASE_DAY=date(2026,12,1)
 MAX_DB=64*1024*1024
 MAX_ROWS=500000
 COLS={
@@ -65,6 +68,27 @@ def _identity(row):
     return tuple(row[:4])
 
 
+def _normalize_archived(original,league):
+    """Deterministic recheck of stored raw score, not a fixture final-status receipt."""
+    if not isinstance(original,dict):
+        return None
+    score=original.get("score")
+    ft=score.get("ft") if isinstance(score,dict) else score
+    ht=score.get("ht") if isinstance(score,dict) else None
+    if not valid_score(ft):
+        return None
+    home,away=original.get("team1"),original.get("team2")
+    if not all(isinstance(v,str) and v.strip() for v in (home,away)) or home.strip()==away.strip():
+        return None
+    try:
+        day=date.fromisoformat(original["date"])
+    except (KeyError,TypeError,ValueError):
+        return None
+    if day>RELEASE_DAY:
+        return None
+    return (league,day.isoformat(),home.strip(),away.strip(),*ft,*(ht if valid_score(ht) else (None,None)))
+
+
 def verified_rows(database,manifest,*,manifest_sha=MANIFEST_SHA,sqlite_sha=SQLITE_SHA):
     """Tests may supply synthetic checksums; normal callers use pinned release hashes."""
     if _digest(manifest,16384)!=manifest_sha or _digest(database,MAX_DB)!=sqlite_sha:
@@ -114,7 +138,7 @@ def verified_rows(database,manifest,*,manifest_sha=MANIFEST_SHA,sqlite_sha=SQLIT
                     or hashlib.sha256(payload.encode()).hexdigest()!=sha):
                 raise ValueError("unverified evidence")
             original=json.loads(payload,object_pairs_hook=_unique_json)
-            norm=normalize(original,league,Path(source_path).parent.name)
+            norm=_normalize_archived(original,league)
             current=matches[key]
             if not norm or tuple(norm[:6])!=tuple(current[:6]):
                 raise ValueError("score or identity conflict")
@@ -139,13 +163,16 @@ def _collision_key(row):
     return row[1],tuple(sorted((team(row[2]),team(row[3]))))
 
 
-def plan(archive,baseline,*,holdout_start,baseline_namespace):
+def plan(archive,baseline,*,calibration_start,evaluation_start,baseline_namespace):
     """Baseline must be a complete, independently mapped local projection using
     native Openfootball league namespace; unknown mappings must not be guessed.
     Only actual exact nonduplicate rows are nominated. Never trains a model."""
     if baseline_namespace!=SOURCE:
         raise ValueError("baseline native league mapping required")
-    cutoff=date.fromisoformat(holdout_start).isoformat()
+    calibration=date.fromisoformat(calibration_start).isoformat()
+    evaluation=date.fromisoformat(evaluation_start).isoformat()
+    if calibration>=evaluation:
+        raise ValueError("disjoint chronological boundaries required")
     if len(archive)>MAX_ROWS or len(baseline)>MAX_ROWS or not baseline:
         raise ValueError("baseline and bounded archive required")
     seen={}; buckets=defaultdict(set);conflict=set()
@@ -171,9 +198,12 @@ def plan(archive,baseline,*,holdout_start,baseline_namespace):
         key=_identity(row)
         if key not in old and key not in conflict:
             eligible[key]=tuple(row)
-    # Date cutoff keeps every same-day game on the same side of the split.
+    # Complete-day, disjoint splits only. A downstream feature builder must use\n    # observations with date < feature date; no same-day kickoff evidence exists.\n    # No final/regulation/walkover/supersession proof or settlement authorization.
     ordered=sorted(eligible.values(),key=lambda r:(r[1],r[0],r[2],r[3]))
-    return {"train":tuple(r for r in ordered if r[1]<cutoff),
-            "holdout":tuple(r for r in ordered if r[1]>=cutoff),
+    fit=tuple(r for r in ordered if r[1]<calibration)
+    cal=tuple(r for r in ordered if calibration<=r[1]<evaluation)
+    untouched=tuple(r for r in ordered if r[1]>=evaluation)
+    return {"fit":fit,"calibration":cal,"evaluation":untouched,
+            "all_partitions_nonempty":bool(fit and cal and untouched),
             "baseline_duplicates":len({_identity(r) for r in archive}&old),
             "quarantined_archive":len({_identity(r) for r in archive}&conflict)}

@@ -37,8 +37,9 @@ def test_builder_actual_schema_and_measured_zero(tmp_path):
     # Actual pinned release checksums cannot be replaced by arbitrary fixture data.
     with pytest.raises(ValueError):verified_rows(db,m)
     baseline=[('en.1','2024-12-01','Other','Team',1,1,None,None)]
-    out=plan(rows,baseline,holdout_start="2025-02-01",baseline_namespace=SOURCE)
-    assert len(out["train"])==len(out["holdout"])==1
+    out=plan(rows,baseline,calibration_start="2025-02-01",evaluation_start="2025-03-01",baseline_namespace=SOURCE)
+    assert len(out["fit"])==len(out["evaluation"])==1
+    assert out["calibration"]==() and not out["all_partitions_nonempty"]
 
 
 def test_manifest_and_evidence_tamper(tmp_path):
@@ -66,16 +67,40 @@ def test_exact_baseline_dedup_conflict_and_normalized_collision():
     e=('en.1','2025-04-01','Other','Club',2,1,None,None)
     baseline=[a,('en.2','2025-02-01','A','B',1,0,None,None),
               ('en.1','2025-04-01','Other','Club',1,1,None,None)]
-    out=plan([a,b,c,d,e],baseline,holdout_start="2025-03-01",baseline_namespace=SOURCE)
+    out=plan([a,b,c,d,e],baseline,calibration_start="2025-02-01",evaluation_start="2025-03-01",baseline_namespace=SOURCE)
     assert out["baseline_duplicates"]==2
     assert out["quarantined_archive"]==2
-    assert out["train"]==()
-    assert set(out["holdout"])=={c,d}
-    with pytest.raises(ValueError):plan([c],baseline,holdout_start="2025-03-01",baseline_namespace="display")
+    assert out["fit"]==out["calibration"]==()
+    assert set(out["evaluation"])=={c,d}
+    with pytest.raises(ValueError):plan([c],baseline,calibration_start="2025-02-01",evaluation_start="2025-03-01",baseline_namespace="display")
 
 
 def test_baseline_required_and_invalid_halftime_rejected():
     row=('en.1','2025-01-01','Alpha','Beta',1,0,2,0)
-    with pytest.raises(ValueError):plan([row],[],holdout_start="2025-02-01",baseline_namespace=SOURCE)
+    with pytest.raises(ValueError):plan([row],[],calibration_start="2025-02-01",evaluation_start="2025-03-01",baseline_namespace=SOURCE)
     baseline=[('en.1','2024-01-01','X','Y',1,0,None,None)]
-    with pytest.raises(ValueError):plan([row],baseline,holdout_start="2025-02-01",baseline_namespace=SOURCE)
+    with pytest.raises(ValueError):plan([row],baseline,calibration_start="2025-02-01",evaluation_start="2025-03-01",baseline_namespace=SOURCE)
+
+
+def test_complete_day_fit_calibration_untouched_evaluation():
+    baseline=[('en.1','2024-01-01','X','Y',1,0,None,None)]
+    archive=[('en.1','2025-01-01','A','B',1,0,None,None),
+             ('en.1','2025-02-01','C','D',2,0,None,None),
+             ('en.1','2025-03-01','E','F',2,2,None,None),
+             ('en.2','2025-03-01','G','H',0,0,None,None)]
+    p=plan(archive,baseline,calibration_start="2025-02-01",evaluation_start="2025-03-01",baseline_namespace=SOURCE)
+    assert p["all_partitions_nonempty"]
+    assert [len(p[k]) for k in ("fit","calibration","evaluation")]==[1,1,2]
+    assert max(r[1] for r in p["fit"])<min(r[1] for r in p["calibration"])
+    assert max(r[1] for r in p["calibration"])<min(r[1] for r in p["evaluation"])
+    with pytest.raises(ValueError):plan(archive,baseline,calibration_start="2025-03-01",
+                                        evaluation_start="2025-03-01",baseline_namespace=SOURCE)
+
+
+def test_archive_verification_uses_pinned_release_day_not_runtime_clock(tmp_path,monkeypatch):
+    import netrattler_cc0_archive_plan as planner
+    db,m=local_fixture(tmp_path)
+    assert verify(db,m)
+    from datetime import date
+    monkeypatch.setattr(planner,"RELEASE_DAY",date(2024,12,31))
+    with pytest.raises(ValueError):verify(db,m)
