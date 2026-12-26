@@ -107,6 +107,25 @@ def parse_books(item):
     return books
 
 
+def _positive_id(value):
+    return type(value) is int and value > 0
+
+
+def _cs_identity(kickoff, league_id, home, away):
+    """Exactly the identity written by snapshot(), with timezone-normalized kickoff."""
+    if (not isinstance(kickoff, str) or not _positive_id(league_id)
+            or not isinstance(home, str) or not home.strip()
+            or not isinstance(away, str) or not away.strip() or home == away):
+        return None
+    try:
+        dt = datetime.fromisoformat(kickoff.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return None
+    return dt.astimezone(timezone.utc), league_id, home, away
+
+
 class Collector:
     def __init__(self):
         self.sb = os.environ["SUPABASE_URL"].rstrip("/")
@@ -207,25 +226,65 @@ class Collector:
         return added
 
     def results(self):
-        cutoff = (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat()
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=3)
         r = requests.get(self.sb + "/rest/v1/netrattler_cs_odds", headers=self.h, timeout=60,
-                         params={"select": "fixture_id", "ft_home": "is.null", "kickoff": f"lt.{cutoff}", "limit": 2000})
+                         params={"select": "fixture_id,kickoff,league_id,home,away",
+                                 "ft_home": "is.null", "ft_away": "is.null",
+                                 "kickoff": f"lt.{cutoff.isoformat()}", "limit": 2000})
         r.raise_for_status()
-        ids = sorted({x["fixture_id"] for x in r.json()})
+        expected = {}
+        for row in r.json():
+            if not isinstance(row, dict) or not _positive_id(row.get("fixture_id")):
+                continue
+            fid = row["fixture_id"]
+            identity = _cs_identity(row.get("kickoff"), row.get("league_id"),
+                                    row.get("home"), row.get("away"))
+            # Duplicate snapshots with the same identity are expected. Conflicting or
+            # incomplete identities poison this fixture for the current batch.
+            if identity is None or identity[0] >= cutoff or (fid in expected and expected[fid] != identity):
+                expected[fid] = None
+            else:
+                expected[fid] = identity
+        ids = sorted(fid for fid, identity in expected.items() if identity is not None)
         done = 0
         for i in range(0, len(ids), 20):
-            js = self.api("/fixtures", {"ids": "-".join(map(str, ids[i:i + 20]))})
-            for f in js.get("response", []):
-                if f["fixture"]["status"]["short"] not in ("FT", "AET", "PEN"):
+            batch = ids[i:i + 20]
+            js = self.api("/fixtures", {"ids": "-".join(map(str, batch))})
+            if not isinstance(js, dict) or js.get("errors") or not isinstance(js.get("response"), list):
+                continue
+            matches = {fid: [] for fid in batch}
+            for f in js["response"]:
+                if not isinstance(f, dict) or not isinstance(f.get("fixture"), dict):
                     continue
-                g = f.get("score", {}).get("fulltime") or {}
-                if g.get("home") is None or g.get("away") is None:
+                fid = f["fixture"].get("id")
+                if _positive_id(fid) and fid in matches:
+                    matches[fid].append(f)
+            for fid in batch:
+                if len(matches[fid]) != 1:
                     continue
+                f = matches[fid][0]
+                try:
+                    if f["fixture"]["status"]["short"] not in ("FT", "AET", "PEN"):
+                        continue
+                    identity = _cs_identity(f["fixture"]["date"], f["league"]["id"],
+                                            f["teams"]["home"]["name"], f["teams"]["away"]["name"])
+                    g = f["score"]["fulltime"]
+                    home_score, away_score = g["home"], g["away"]
+                except (KeyError, TypeError):
+                    continue
+                if identity != expected[fid] or any(type(g) is not int or g < 0 for g in (home_score, away_score)):
+                    continue
+                kickoff, league_id, home, away = identity
+                # Exact identity filters also protect unselected snapshots and
+                # concurrent settlements. Never overwrite a complete or partial score.
                 w = requests.patch(self.sb + "/rest/v1/netrattler_cs_odds", headers={**self.h, "Content-Type": "application/json",
-                                   "Prefer": "return=minimal"}, params={"fixture_id": f"eq.{f['fixture']['id']}"},
-                                   json={"ft_home": g["home"], "ft_away": g["away"]}, timeout=60)
+                                   "Prefer": "return=minimal"}, params={
+                                       "fixture_id": f"eq.{fid}", "kickoff": f"eq.{kickoff.isoformat()}",
+                                       "league_id": f"eq.{league_id}", "home": f"eq.{home}", "away": f"eq.{away}",
+                                       "ft_home": "is.null", "ft_away": "is.null"},
+                                   json={"ft_home": home_score, "ft_away": away_score}, timeout=60)
                 w.raise_for_status()
-                done += 1
+                done += 1  # acknowledged fixture PATCH, not a database row count
         return done
 
 
@@ -239,4 +298,4 @@ if __name__ == "__main__":
         m = c.results()
     except RuntimeError:
         m = "budget"
-    print(f"CS-Snapshot: {n} Spiele mit Quoten | Endstaende nachgetragen: {m} | API-Calls {c.calls}")
+    print(f"CS-Snapshot: {n} Spiele mit Quoten | Endstaende nachgetragen: {m} (PATCH-Bestaetigungen, keine Zeilenzahl) | API-Calls {c.calls}")
