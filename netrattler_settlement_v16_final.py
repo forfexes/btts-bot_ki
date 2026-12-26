@@ -2994,6 +2994,12 @@ def settle_tip(tip: Dict[str, Any], results: Sequence[Dict[str, Any]], player_st
     result_source = str((result or {}).get("result_source") or unpack(raw_result).get("_result_table") or unpack(raw_result).get("source") or "")
     raw_evidence = {"result_source": result_source, "strict_match": True,
                     "result_fixture_id": str(unpack(raw_result).get("fixture_id") or unpack(raw_result).get("event_id") or "")}
+    if group=="scorer":
+        from netrattler_scorer_result_receipt import capture, RECEIPT
+        native_scorer=capture(data,result,status)
+        if native_scorer:
+            raw_evidence[RECEIPT]=native_scorer
+    from netrattler_scorer_result_receipt import without_transient
     proof = learning_leg_from_result(data, result, status, learning_single_kind)
     if proof:
         raw_evidence["learning_result_leg"] = proof
@@ -3018,7 +3024,7 @@ def settle_tip(tip: Dict[str, Any], results: Sequence[Dict[str, Any]], player_st
         "match_date": row_date(tip),
         "tip_payload": tip,
         "legs_payload": leg_payload,
-        "match_result": result if isinstance(result, dict) else {},
+        "match_result": without_transient(result) if isinstance(result, dict) else {},
         "result_home": result_home,
         "result_away": result_away,
         "ht_home": ht_home,

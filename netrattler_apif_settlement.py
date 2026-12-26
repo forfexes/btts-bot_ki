@@ -99,7 +99,12 @@ def collect(tips,match_parts,row_date,same,log=print):
                 row['_native_learning_result']=native_learning_result
             if need_players and calls<ceiling:
                 try:
-                    for p in player_rows(api('/fixtures/players',{'fixture':fid}),fx):
+                    payload=api('/fixtures/players',{'fixture':fid})
+                    from netrattler_scorer_result_receipt import measurements, TRANSIENT
+                    observed=measurements(payload,fx)
+                    if observed:
+                        row[TRANSIENT]=observed
+                    for p in player_rows(payload,fx):
                         p.update(source='apifootball_settlement',event_id=str(fid),home_team=home,away_team=away,
                                  sot=p.get('shots_on'),shots_on_target=p.get('shots_on'),
                                  fouls_won=p.get('fouls_drawn'),yellow_cards=p.get('yellow'),red_cards=p.get('red'))
