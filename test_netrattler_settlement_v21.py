@@ -688,7 +688,11 @@ class SettlementV21Tests(unittest.TestCase):
         ht = {"resultTypeID": 1, "pointsTeam1": 0, "pointsTeam2": 0}
         ft = {"resultTypeID": 2, "pointsTeam1": 1, "pointsTeam2": 2}
         for results in ([ht], [{**ht, "resultName": "Endergebnis"}], [ft, dict(ft)],
-                        [{**ft, "resultTypeID": "2"}], [None, ft], {}, []):
+                        [{**ft, "resultTypeID": "2"}], [None, ft], {}, [],
+                        [ft, {**ft, "resultTypeID": 3}], [ft, {"pointsTeam1": 3, "pointsTeam2": 2}],
+                        [{**ft, "resultName": "Halbzeit"}],
+                        [{**ft, "resultName": "Endergebnis nach Verlängerung"}],
+                        [{**ft, "resultName": "nach Elfmeterschießen"}]):
             with self.subTest(results=results):
                 self.assertEqual(self._oldb_rows([self._oldb_fixture(matchResults=results)]), [])
 
