@@ -67,6 +67,8 @@ jobs:
       - run: pip install pillow pytest requests cairosvg numpy beautifulsoup4 python-dotenv pyyaml
       - name: Verify scheduled preflight and mandatory runtime test gates
         run: python -m pytest -q test_netrattler_tips_workflow_contract.py
+      - name: Core operational failure regression offline before merge
+        run: python -m pytest -q test_netrattler_operational_failures.py test_netrattler_post_run_check.py
       - name: FPLCI source-native team identity and import capacity offline
         run: python -m pytest -q test_fplci_import.py test_netrattler_fplci_import_capacity.py
       - name: ESPN and World Cup source fixture identity offline
