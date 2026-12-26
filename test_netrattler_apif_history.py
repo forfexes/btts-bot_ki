@@ -929,3 +929,203 @@ def test_actual_history_targets_distinct_team_leagues_without_duplicate_season_r
     assert len(targets)==len(set(targets))==report["teams"]==5
     report,capped=cycle(3)
     assert capped==expected[:3] and report["teams"]==3
+
+
+def test_window_pilot_actual_importer_only_observed_missing_and_positive_yield(tmp_path):
+    import netrattler_apif_history as h
+    from datetime import timedelta
+    now=datetime.now(timezone.utc)
+    upcoming=_extension_fixture(9800,now+timedelta(hours=2),10,20,"NS")
+    good=_extension_fixture(9801,now-timedelta(days=2),10,20)
+    missing=_extension_fixture(9802,now-timedelta(days=4),10,20)
+    older=_extension_fixture(9803,now-timedelta(days=7),10,20)
+    known=_extension_fixture(9804,now-timedelta(days=6),10,20)
+    irrelevant=_extension_fixture(9805,now-timedelta(days=8),30,40)
+    def envelope(path,params,rows):
+        return {"get":path[1:],"parameters":{k:str(v) for k,v in params.items()},
+                "errors":[],"results":len(rows),"paging":{"current":1,"total":1},"response":rows}
+    def corner(fx):
+        return [{"team":{"id":fx["teams"][side]["id"]},"statistics":[{"type":"Corner Kicks","value":2}]}
+                for side in ("home","away")]
+
+    def cycle(enabled, *, yield_ok=True, coverage_ok=True, marker_unknown=False, cache_enabled=True):
+        imp=Importer.__new__(Importer);imp.calls=0;imp.max_calls=200;imp.initial_mb=100
+        imp.empty_cache=h.EmptyHistoryCache(str(tmp_path/"pilot-cache") if cache_enabled else "",
+                                            "offline-synthetic")
+        imp.capacity=Mock(return_value=100)
+        calls=[]
+        def api(path,params,*,return_envelope=False):
+            calls.append((path,dict(params),return_envelope));imp.calls+=1
+            imp._last_api_outcome="provider_response"
+            if path=="/fixtures" and not return_envelope:
+                return [good,missing] if "team" in params else (
+                    [upcoming] if params["date"]==upcoming["fixture"]["date"][:10] else [])
+            if path=="/leagues":
+                assert return_envelope
+                rows=[{"league":{"id":39},"seasons":[{"year":2026,"coverage":{"fixtures":{
+                    "statistics_players":False,"statistics_fixtures":coverage_ok}}}]}]
+                return envelope(path,params,rows),200
+            if path=="/fixtures" and return_envelope:
+                assert params["league"]==39 and params["season"]==2026
+                assert (date.fromisoformat(params["to"])-date.fromisoformat(params["from"])).days==6
+                return envelope(path,params,[older,known,irrelevant]),200
+            assert path=="/fixtures/statistics"
+            fid=params["fixture"]
+            if return_envelope:
+                assert fid==9803
+                return envelope(path,params,corner(older)),200
+            return corner(good) if fid==9801 and yield_ok else []
+        imp.api=api
+        def rest(table,params):
+            if table=="fplci_player_match":
+                return [{"player_id":10}]  # unknown/partial marker must be skipped
+            fid=int(params["fixture_id"].split(".")[1])
+            return [{"fixture_id":fid}] if fid==9804 else (
+                {} if fid==9802 and marker_unknown else [])
+        imp.rest=Mock(side_effect=rest)
+        imp.save=Mock(side_effect=lambda table,rows,conflict:len(rows))
+        with patch.dict(os.environ,{"APIF_HISTORY_WINDOW_PILOT":"1" if enabled else "0",
+                                   "APIF_HISTORY_PLAYER_EXTENSION":"0","APIF_CAPTURE_COMPACT_PROOF":"0"}):
+            report=imp.run()
+        return report,calls,imp
+    report,calls,imp=cycle(True)
+    assert report["window_pilot_discovery_calls"]==2
+    assert report["window_pilot_planned_details"]==2  # one exact known marker subsequently skipped
+    assert report["window_pilot_corner_calls"]==1 and report["window_pilot_player_calls"]==0
+    assert report["inserted_corners"]==2
+    assert [(p,params.get("fixture")) for p,params,raw in calls if raw and p=="/fixtures/statistics"]==[
+        ("/fixtures/statistics",9803)]
+    assert len([c for c in calls if c[2]])==3
+    for changes in ({"enabled":False},{"enabled":True,"yield_ok":False},
+                    {"enabled":True,"marker_unknown":True},{"enabled":True,"cache_enabled":False}):
+        report,calls,_=cycle(**changes)
+        assert not any(c[2] for c in calls)
+    report,calls,_=cycle(True,coverage_ok=False)
+    assert [(p,raw) for p,_,raw in calls if raw]==[("/leagues",True)]
+    assert report["window_pilot_planned_details"]==0
+
+
+def test_window_detail_envelope_cannot_accept_wrong_fixture():
+    import netrattler_apif_history as h
+    imp=Importer.__new__(Importer)
+    imp._last_api_outcome="explicit_empty"
+    imp.api=Mock(return_value=({"get":"fixtures/players","parameters":{"fixture":"999"},
+                        "errors":[],"results":0,"paging":{"current":1,"total":1},"response":[]},200))
+    assert imp.window_detail_payload("/fixtures/players",{"fixture":{"id":10},"teams":{"home":{"id":1},"away":{"id":2}}})==[]
+    assert imp._last_api_outcome=="provider_response"
+    imp.api.assert_called_once_with("/fixtures/players",{"fixture":10},return_envelope=True)
+
+
+def test_window_pilot_player_import_and_existing_row_cap(tmp_path):
+    import netrattler_apif_history as h
+    from datetime import timedelta
+    now=datetime.now(timezone.utc)
+    upcoming=_extension_fixture(9900,now+timedelta(hours=2),10,20,"NS")
+    good=_extension_fixture(9901,now-timedelta(days=2),10,20)
+    missing=_extension_fixture(9902,now-timedelta(days=4),10,20)
+    older=_extension_fixture(9903,now-timedelta(days=7),10,20)
+    def env(path,params,rows):
+        return {"get":path[1:],"parameters":{k:str(v) for k,v in params.items()},
+                "errors":[],"results":len(rows),"paging":{"current":1,"total":1},"response":rows}
+    squad=[{"team":{"id":tid},"players":[{"player":{"id":tid*100+i,"name":f"Player {chr(65+i)}{chr(65+tid//10)}"},
+            "statistics":[{"games":{"minutes":90},"shots":{"total":0}}]} for i in range(11)]}
+            for tid in (10,20)]
+    def cycle(cap, unknown=False):
+        imp=Importer.__new__(Importer);imp.calls=0;imp.max_calls=200;imp.initial_mb=100
+        imp.empty_cache=h.EmptyHistoryCache(str(tmp_path/"player-cache"),"offline-synthetic")
+        imp.capacity=Mock(return_value=100);calls=[]
+        def api(path,params,*,return_envelope=False):
+            calls.append((path,dict(params),return_envelope));imp.calls+=1
+            imp._last_api_outcome="provider_response"
+            if path=="/fixtures" and not return_envelope:
+                return [good,missing] if "team" in params else (
+                    [upcoming] if params["date"]==upcoming["fixture"]["date"][:10] else [])
+            if path=="/leagues":
+                return env(path,params,[{"league":{"id":39},"seasons":[{"year":2026,"coverage":{"fixtures":{
+                    "statistics_players":True,"statistics_fixtures":False}}}]}]),200
+            if path=="/fixtures" and return_envelope:
+                return env(path,params,[older]),200
+            assert path=="/fixtures/players"
+            if return_envelope:
+                assert params["fixture"]==9903
+                rows=squad
+                if unknown:
+                    from copy import deepcopy
+                    rows=deepcopy(squad)
+                    for block in rows:
+                        for player in block["players"]:
+                            player["statistics"][0]["shots"]={"total":None}
+                return env(path,params,rows),200
+            return squad if params["fixture"]==9901 else []
+        imp.api=api
+        imp.rest=Mock(side_effect=lambda table,params:[{"fixture_id":1}] if table=="netrattler_api_corner_history" else [])
+        imp.save=Mock(side_effect=lambda table,rows,conflict:len(rows))
+        with patch.dict(os.environ,{"APIF_HISTORY_WINDOW_PILOT":"1","APIF_HISTORY_PLAYER_EXTENSION":"0",
+                                   "APIF_CAPTURE_COMPACT_PROOF":"0","APIF_HISTORY_MAX_PLAYER_ROWS":str(cap)}):
+            report=imp.run()
+        return report,calls,imp
+    report,calls,imp=cycle(44)
+    assert report["window_pilot_player_calls"]==1 and report["inserted_players"]==44
+    assert report["window_pilot_corner_calls"]==0 and report["window_pilot_discovery_calls"]==2
+    saved=[call.args[1] for call in imp.save.call_args_list if call.args[0]=="fplci_player_match"]
+    assert {row["match_id"] for row in saved[1]}=={"apif:9903"}
+    assert all(row["shots"]==0 for row in saved[1])
+    report,calls,_=cycle(22)
+    assert report["inserted_players"]==22 and not any(raw for _,_,raw in calls)
+    report,calls,_=cycle(44,unknown=True)
+    assert report["inserted_players"]==22
+    assert report["rejected_squad_reason_counts"]["window_pilot_no_bilateral_measurement"]==1
+
+
+def test_window_pilot_workflow_only_existing_main_schedule_and_cache():
+    from pathlib import Path
+    source=(Path(__file__).with_name(".github")/"workflows"/"netrattler_apif_history.yml").read_text()
+    expected="APIF_HISTORY_WINDOW_PILOT: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && steps.empty-cache-quota.outputs.allowed == 'true' && steps.empty-cache-restore.outcome == 'success' && '1' || '0' }}"
+    assert expected in source
+
+
+def test_window_envelopes_use_actual_quota_guard_without_extra_requests():
+    import netrattler_apif_history as h
+    imp,_=_quota_importer()
+    body={"get":"leagues","parameters":{"season":"2026"},"errors":[],"results":0,
+          "paging":{"current":1,"total":1},"response":[]}
+    reply=Mock(status_code=200,ok=True,headers=_quota_headers(left=69999),json=lambda:body)
+    session=Mock();session.get.side_effect=[_quota_status(),reply]
+    with patch.object(h.requests,"Session",return_value=session):
+        assert imp.api("/leagues",{"season":2026},return_envelope=True)==(body,200)
+        with pytest.raises(ValueError,match="Unsupported"):
+            imp.api("/leagues",{"season":2026})
+    assert imp.calls==session.get.call_count==2
+    assert [call.args[0] for call in session.get.call_args_list]==[h.BASE+"/status",h.BASE+"/leagues"]
+
+
+def test_window_pilot_combined_discovery_detail_budget(tmp_path):
+    import netrattler_apif_history as h
+    from datetime import timedelta
+    now=datetime.now(timezone.utc)
+    upcoming=_extension_fixture(9950,now+timedelta(hours=1),10,20,"NS")
+    missing=_extension_fixture(9951,now-timedelta(days=4),10,20)
+    older=[_extension_fixture(9960+i,now-timedelta(days=7),10,20) for i in range(50)]
+    def envelope(path,params,rows):
+        return {"get":path[1:],"parameters":{k:str(v) for k,v in params.items()},
+                "errors":[],"results":len(rows),"paging":{"current":1,"total":1},"response":rows},200
+    def cycle(remaining):
+        imp=Importer.__new__(Importer);imp.calls=100;imp.max_calls=100+remaining
+        calls=[]
+        def api(path,params,*,return_envelope):
+            assert return_envelope
+            calls.append(path);imp.calls+=1
+            if path=="/leagues": return envelope(path,params,[{"league":{"id":39},"seasons":[
+                {"year":2026,"coverage":{"fixtures":{"statistics_players":True,"statistics_fixtures":True}}}]}])
+            return envelope(path,params,older)
+        imp.api=api
+        cache=h.EmptyHistoryCache(str(tmp_path/"bounded-cache"),"offline-synthetic")
+        endpoints=("/fixtures/players","/fixtures/statistics")
+        details,_,discovery=h.planned_window_pilot(imp,{(10,39,2026):[missing]},[upcoming],
+            {e:{9951} for e in endpoints},{(39,2026,e):1 for e in endpoints},{9951},cache,now)
+        assert discovery==len(calls)
+        assert discovery+len(details)<=min(remaining,48)
+        return details,discovery
+    assert len(cycle(100)[0])==40
+    assert len(cycle(3)[0])==1
+    assert cycle(2)==((),0)
