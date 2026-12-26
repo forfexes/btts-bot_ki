@@ -338,36 +338,88 @@ def kambi_player_from_criterion(crit: str) -> str:
     return flip_comma_name(head)
 
 
+# Only exact constructor-marked synthetic kickoffs. Strong object references
+# avoid Python id reuse; the stored value prevents a later changed time inheriting
+# the placeholder verdict. No fixture row fields, storage, or provider calls.
+_KAMBI_PLACEHOLDER_ROWS = {}
+_KAMBI_PLACEHOLDER_MAX = 4096
+
+
+def remember_kambi_placeholder(fixture, *, malformed=False):
+    if isinstance(fixture, dict) and fixture.get("time_utc") not in (None, ""):
+        _KAMBI_PLACEHOLDER_ROWS[id(fixture)] = (fixture, fixture["time_utc"], bool(malformed))
+        while len(_KAMBI_PLACEHOLDER_ROWS) > _KAMBI_PLACEHOLDER_MAX:
+            _KAMBI_PLACEHOLDER_ROWS.pop(next(iter(_KAMBI_PLACEHOLDER_ROWS)))
+
+
 def kambi_target_context(fixture):
-    """A source fixture's already-observed aware kickoff, plus native APIF IDs when present."""
+    """An exact source kickoff or explicit non-sendable unknown; None means conflict."""
     from netrattler_kambi_builder_receipt import _stamp, _id
     fields = ("kickoff", "time_utc", "starts", "commence_time")
-    stamps = [_stamp(fixture[field]) for field in fields if fixture.get(field) not in (None, "")]
-    if not stamps or None in stamps or len(set(stamps)) != 1:
+    source = str(fixture.get("source") or "").lower()
+    marked = _KAMBI_PLACEHOLDER_ROWS.get(id(fixture))
+    explicit_placeholder = bool(marked and marked[0] is fixture and marked[1] == fixture.get("time_utc"))
+    if explicit_placeholder and marked[2]:
         return None
-    target = {"kickoff": stamps[0].isoformat()}
-    if str(fixture.get("source") or "").lower() in {"api-football", "apifootball", "api_football"}:
+    # These two constructors publish date-only placeholders with this exact
+    # provenance shape. A PW row with real native club IDs is not a placeholder.
+    date_only_shape = (
+        source == "sofascore_pw" and fixture.get("time_local") == "TBD"
+        and not any(fixture.get(key) for key in ("home_id", "away_id", "match_id", "fixture_id"))
+        or source == "martj42" and fixture.get("time_local") == "TBD"
+        and str(fixture.get("match_id") or "").startswith("m42_"))
+    stamps = []
+    for field in fields:
+        value = fixture.get(field)
+        if value is None or isinstance(value, str) and value.strip().upper() in ("", "TBD", "?", "N/A", "-"):
+            continue
+        if field == "time_utc" and (explicit_placeholder or date_only_shape):
+            if _stamp(value) is None:
+                return None
+            continue
+        stamp = _stamp(value)
+        if stamp is None:
+            return None
+        stamps.append(stamp)
+    if len(set(stamps)) > 1:
+        return None
+    target = {"kickoff": stamps[0].isoformat()} if stamps else {"unknown": True}
+    if source in {"api-football", "apifootball", "api_football"}:
         fixture_ids = [_id(fixture[field]) for field in ("match_id", "fixture_id")
                        if fixture.get(field) not in (None, "")]
         supplied = [fixture_ids[0] if fixture_ids else "", _id(fixture.get("home_id")), _id(fixture.get("away_id"))]
-        if not all(supplied) or supplied[1] == supplied[2] or any(value != supplied[0] for value in fixture_ids):
-            return None
-        target["native"] = dict(zip(("fixture_id", "home_id", "away_id"), supplied))
-        for field in ("league_id", "season"):
-            if fixture.get(field) not in (None, ""):
-                value = _id(fixture[field])
-                if not value:
-                    return None
-                target["native"][field] = value
+        native_claimed = any(fixture.get(field) not in (None, "")
+                             for field in ("match_id", "fixture_id", "home_id", "away_id"))
+        if stamps or native_claimed:
+            if not all(supplied) or supplied[1] == supplied[2] or any(value != supplied[0] for value in fixture_ids):
+                return None
+            target["native"] = dict(zip(("fixture_id", "home_id", "away_id"), supplied))
+            for field in ("league_id", "season"):
+                if fixture.get(field) not in (None, ""):
+                    value = _id(fixture[field])
+                    if not value:
+                        return None
+                    target["native"][field] = value
     return target
 
 
 def merge_kambi_target_context(first, second):
-    """One requested ordered-team fixture; never choose between conflicting kickoffs or IDs."""
-    if not first or not second or first.get("kickoff") != second.get("kickoff"):
+    """Unknown never supplies a kickoff or native identity; conflicts stay closed."""
+    if not first or not second:
         return None
     a, b = first.get("native", {}), second.get("native", {})
     if any(a[key] != b[key] for key in a.keys() & b.keys()):
+        return None
+    if first.get("unknown") or second.get("unknown"):
+        if first.get("unknown") and second.get("unknown"):
+            return {"unknown": True, **({"native": {**a, **b}} if a or b else {})}
+        unknown, exact = (first, second) if first.get("unknown") else (second, first)
+        unknown_ids, exact_ids = unknown.get("native", {}), exact.get("native", {})
+        # Never copy unknown-time native IDs onto a names-only exact row.
+        if any(exact_ids.get(key) != value for key, value in unknown_ids.items()):
+            return None
+        return exact
+    if first.get("kickoff") != second.get("kickoff"):
         return None
     return {**first, **({"native": {**a, **b}} if a or b else {})}
 
