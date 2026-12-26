@@ -1,0 +1,19 @@
+name: Football Charts Offline Audit
+on:
+  pull_request:
+    paths:
+      - 'tests/test_football_charts_results_offline_audit.py'
+      - '.github/workflows/football_charts_offline_audit.yml'
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Run isolated synthetic regression suite
+        run: python tests/test_football_charts_results_offline_audit.py --selftest
