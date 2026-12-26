@@ -732,12 +732,19 @@ class HistoryQuotaGuard:
                     self.stop("inconsistent_status_quota")
                 # Concurrent usage can change between body and headers. Prefer lower remaining.
                 status_left = daily-current
+                if self.snapshot is None and header_left != status_left:
+                    kind = ("initial_header_above_body" if header_left > status_left
+                            else "initial_header_below_body")
+                    print(f"APIF quota anomaly: response=status kind={kind}")
                 left = min(left, status_left)
             except (ValueError, KeyError, TypeError, AttributeError):
                 self.stop("invalid_status_envelope")
         if self.snapshot is not None:
             old_daily, old_left, old_minute, _, _ = self.snapshot
             if daily != old_daily or minute != old_minute:
+                kind = ("daily_and_minute_limit_changed" if daily != old_daily and minute != old_minute
+                        else "daily_limit_changed" if daily != old_daily else "minute_limit_changed")
+                print(f"APIF quota anomaly: response={'status' if status else 'data'} kind={kind}")
                 self.stop("quota_changed_reset_or_stale")
             if status:
                 # The documented status endpoint does not consume daily quota.
@@ -747,9 +754,12 @@ class HistoryQuotaGuard:
                     self.stop("inconsistent_refresh_quota")
                 if (header_left > old_left or status_left > old_left
                         or left > old_left):
+                    print("APIF quota anomaly: response=status kind=remaining_increased")
                     self.stop("quota_changed_reset_or_stale")
             elif left >= old_left:
                 # A data request is charged. Equality is stale or unobserved.
+                kind = "remaining_equal" if left == old_left else "remaining_increased"
+                print(f"APIF quota anomaly: response=data kind={kind}")
                 self.stop("quota_changed_reset_or_stale")
         self.snapshot = (daily, left, minute, minute_left, started)
         self.last_was_status = status
