@@ -121,6 +121,65 @@ def _is_unsupported_specialty(category: str, market: str) -> bool:
     return False
 
 
+
+# Binary categories settle the first occurrence only. Do not bind the quote
+# identity of a higher threshold or an explicitly negative outcome to it.
+_BINARY_NEGATIVE = re.compile(r"\b(?:no|not|never|without|none|neither|exactly)\b|\b(?:at most|less than|up to)\b|\bunder(?=\W|\d|$)", re.I)
+_BINARY_OVER_NUMBER = re.compile(r"\bover\s*([+-]?\d+(?:[.,]\d+)?)(?![\w.,])", re.I)
+_BINARY_N_PLUS = re.compile(r"(?<![\w.,])([+-]?\d+(?:[.,]\d+)?)\s*\+", re.I)
+_BINARY_MINIMUM = re.compile(r"\bat\s+least\s+([+-]?\d+(?:[.,]\d+)?)|(?<![\w.,])([+-]?\d+(?:[.,]\d+)?)\s+or\s+more\b", re.I)
+_BINARY_WORD_THRESHOLDS = re.compile(r"\b(?:two|three|four|five|six|seven|eight|nine|ten)\s*(?:\+|or\s+more|goals?\b|assists?\b|cards?\b)|\b(?:brace|hat[ -]?trick)\b", re.I)
+_BINARY_BLANK_LABELS = {
+    "score": {"to score", "to score a goal", "anytime goalscorer", "anytime goal scorer", "any time goalscorer", "any time goal scorer"},
+    "assist": {"to give an assist", "to make an assist", "to record an assist"},
+    "yellow_cards": {"to get a card", "to be booked", "to receive a yellow card", "to get a yellow card"},
+    "first_scorer": {"first goalscorer", "first goal scorer"},
+    "last_scorer": {"last goalscorer", "last goal scorer"},
+    "score_assist": {"to score or assist", "to score or give an assist"},
+}
+
+
+def _binary_text(value: Any, player: str) -> str:
+    text = str(value or "").strip()
+    # A participant's full name may itself contain "No", "Not" or "Under".
+    # Strip only the independently identified exact phrase, never infer names.
+    if player:
+        text = re.sub(r"(?<!\w)" + re.escape(player) + r"(?!\w)", " ", text, flags=re.I)
+    return " ".join(text.casefold().split())
+
+
+def _binary_first_occurrence(out: Dict[str, Any], category: str, player: str, market: str) -> bool:
+    label = _binary_text(market, player)
+    texts = (label, _binary_text(out.get("side"), "")) + tuple(
+        _binary_text(out.get(k), player) for k in ("selection", "outcome"))
+    explicit_first = False
+    for text in texts:
+        if _BINARY_NEGATIVE.search(text) or _BINARY_WORD_THRESHOLDS.search(text):
+            return False
+        remaining = text
+        for pattern, expected in ((_BINARY_OVER_NUMBER, 0.5),
+                                  (_BINARY_N_PLUS, 1.0), (_BINARY_MINIMUM, 1.0)):
+            for m in pattern.finditer(text):
+                if _as_float(next(g for g in m.groups() if g is not None), math.nan) != expected:
+                    return False
+                explicit_first = True
+            remaining = pattern.sub(" ", remaining)
+        # Do not infer that an unrelated or unsupported number describes 1+.
+        if re.search(r"\d", remaining):
+            return False
+    positive = label.removeprefix("player ").removesuffix(" yes").strip()
+    known_first = explicit_first or positive in _BINARY_BLANK_LABELS.get(category, set())
+    line = out.get("line")
+    if line is None or (isinstance(line, str) and not line.strip()):
+        return known_first
+    if isinstance(line, bool) or not isinstance(line, (int, float, str)):
+        return False
+    # Over 1 has push semantics; only an independently proven positive 1+
+    # contract may use the internal integer-N+ representation (line=1).
+    numeric = _as_float(line, math.nan)
+    return numeric == 0.5 or (numeric == 1.0 and known_first)
+
+
 def _sanitize_row(row: Dict[str, Any]) -> Dict[str, Any] | None:
     out = dict(row or {})
     category = str(out.get("category") or "").strip().lower()
@@ -148,6 +207,8 @@ def _sanitize_row(row: Dict[str, Any]) -> Dict[str, Any] | None:
         return None
 
     if category in _BINARY_CATEGORIES:
+        if not _binary_first_occurrence(out, category, player, market):
+            return None
         out["line"] = 0.5
         out["market"] = _CLEAN_BINARY_MARKET.get(category, market)
 
