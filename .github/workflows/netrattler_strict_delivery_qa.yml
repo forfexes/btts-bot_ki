@@ -73,7 +73,7 @@ jobs:
       - name: FPLCI source-native team identity and import capacity offline
         run: python -m pytest -q test_fplci_import.py test_netrattler_fplci_import_capacity.py
       - name: ESPN and World Cup source fixture identity offline
-        run: python -m pytest -q test_netrattler_espn_daily_results.py test_settlement_lenient_match.py test_netrattler_corner_tip_backfill.py
+        run: python -m pytest -q test_netrattler_espn_daily_results.py test_settlement_lenient_match.py test_netrattler_corner_tip_backfill.py test_netrattler_apif_side_backfill.py
       - name: Reviewed basic original-card evidence and media receipt offline
         run: python -m pytest -q test_netrattler_reviewed_basic_original_offline.py
       - name: Correct Score exact result and overwrite guard offline
