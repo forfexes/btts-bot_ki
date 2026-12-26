@@ -195,7 +195,7 @@ def test_actual_ml_enrichment_keeps_existing_cap_and_source_receipt(monkeypatch)
     monkeypatch.setitem(sys.modules, "netrattler_ml_player", SimpleNamespace(
         load_player_models=model_load, predict_player_prop=predict,
         empirical_player_prop_probability=empirical, model_for=lambda *a: "test_model",
-        player_model_load_status=lambda: {}))
+        _LINE_MODELS={"shots": {1.5: "test_model"}}, player_model_load_status=lambda: {}))
     monkeypatch.setitem(sys.modules, "netrattler_role_context", SimpleNamespace(
         load_team_elo=Mock(), team_elo=lambda *a: 1500, favorite=lambda *a: None))
     import netrattler_builder_engine as engine
@@ -221,6 +221,10 @@ def test_actual_ml_enrichment_keeps_existing_cap_and_source_receipt(monkeypatch)
     get_avg.assert_called_once_with(exact["player"])
     predict.assert_called_once()
     empirical.assert_called_once()
+    assert predict.call_args.args[1:3] == ("shots", 1.5)
+    assert empirical.call_args.args[1:3] == ("shots", 2.0)
+    assert result["native_model_lines"] == result["native_exact_candidates"] == 1
+    assert model_load.call_args.kwargs["model_names"] == ["test_model"]
 
 
 def test_same_native_quote_price_variants_still_use_engine_dedupe(monkeypatch):
@@ -239,3 +243,169 @@ def test_same_native_quote_price_variants_still_use_engine_dedupe(monkeypatch):
     assert expected[0].odds in (1.8,1.9)
     assert expected[0].quote_id == base["quote_id"]
     assert expected[0].quote_observed_at == base["quote_observed_at"]
+
+
+def test_native_halfpoint_lookup_requires_exact_count_contract():
+    from netrattler_builder_engine import select_player_enrichment_candidates
+    good = _enrichment_receipt()
+    lookup = {}
+    assert select_player_enrichment_candidates([good], 1, str.lower, model_lines=lookup) == [good]
+    assert lookup == {id(good):1.5}
+    assert all((count >= good["line"]) == (count > lookup[id(good)]) for count in range(30))
+    for changes in (
+        {"market":"Example Player Shots Over 2"},
+        {"market":"Example Player Shots on Target Over 1.5"},
+        {"market":"Example Player Shots from Outside the Box Over 1.5"},
+        {"market":"Example Player Tackles Won Over 1.5","category":"tackles_committed"},
+        {"market":"Example Player Fouls Drawn Over 1.5","category":"fouls"},
+        {"market":"Example Player Fouls Over 1.5","category":"fouls"},
+        {"market":"Example Player Anytime Goalscorer Over 0.5","category":"score","line":1},
+        {"market":"Example Player Yellow Card Over 0.5","category":"yellow_cards","line":1},
+        {"source":"pinnacle"}, {"line":3}, {"quote_observed":False},
+        {"quote_id":"unverified"}, {"market":"Example Player Shots Over 1.25","line":2},
+    ):
+        row = dict(good, **changes)
+        select_player_enrichment_candidates([row], 1, str.lower, model_lines=lookup)
+        assert lookup == {}, changes
+    sgo = _enrichment_receipt(source="sgo_example", bookmaker="sgo_example",
+        fixture_provider="sportsgameodds", quote_id="ev:outcome:example",
+        fixture_id="ev", home_id="h", away_id="a", player_id="p",
+        player_team_id="h", market="shots Over 1.5")
+    select_player_enrichment_candidates([sgo], 1, str.lower, model_lines=lookup)
+    assert lookup == {id(sgo): 1.5}
+    binary = dict(sgo, market="shots 1+", line=1)
+    select_player_enrichment_candidates([binary], 1, str.lower, model_lines=lookup)
+    assert lookup == {}
+
+
+def test_native_provider_halfpoint_round_trip_preserves_original_selection():
+    """Real native parser -> mocked official resolver -> actual pool conversion."""
+    import ast
+    import re
+    from pathlib import Path
+    from datetime import datetime, timezone, timedelta
+    from netrattler_kambi_builder_receipt import native_quote, attach_kambi_receipts
+    from netrattler_builder_engine import select_player_enrichment_candidates
+    from netrattler_candidate_dispatch import receipt_fields
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    seen = (now-timedelta(minutes=2)).isoformat()
+    start = (now+timedelta(hours=2)).isoformat()
+    event = {"id":101,"homeName":"Arsenal","awayName":"Chelsea","start":start,"state":"NOT_STARTED"}
+    outcome = {"id":103,"betOfferId":102,"eventParticipantId":104,"participant":"Fixture Tester",
+        "status":"OPEN","changedDate":seen,"label":"Over 1.5","type":"OT_OVER","line":1500,"odds":1800}
+    offer = {"id":102,"eventId":101,"criterion":{"label":"Player shots"},"outcomes":[outcome]}
+    args = dict(detail={"events":[event]},brand="ub",observed_at=seen,
+                category="shots",market="Player shots",player="Fixture Tester",line=1.5,odds=1.8)
+    native = native_quote(event,offer,outcome,**args)
+    assert native["_kambi_observation"]["line"] == 1.5
+    assert native_quote(event,offer,dict(outcome,line=2000,label="Over 2"),**dict(args,line=2)) == {}
+    row = dict(native,source="kambi_ub",match="Arsenal vs Chelsea",player="Fixture Tester",
+              line=1.5,odds=1.8,market="Player shots",category="shots")
+    fixture = {"fixture":{"id":801,"date":start,"status":{"short":"NS"}},
+               "teams":{"home":{"id":802,"name":"Arsenal"},"away":{"id":803,"name":"Chelsea"}}}
+    calls=[]
+    def get(path,params):
+        calls.append(path)
+        if path=="/fixtures": return [fixture]
+        tid=params["team"]
+        return [{"team":{"id":int(tid)},"players":[{"id":901,"name":"Fixture Tester"}]
+                 if tid=="802" else [{"id":902,"name":"Other Player"}]}]
+    assert attach_kambi_receipts([row],get=get,same_club=lambda a,b:a.casefold()==b.casefold(),
+                                  now=now)["resolved"]==1
+    assert len(calls)==3
+    tree=ast.parse(Path("btts_bot.py").read_text(encoding="utf-8"))
+    names={"_ntr_market_line","_ntr_collect_prop","_ntr_ingest_provider_prop","run_pinnacle_props_bot"}
+    defs={n.name:n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in names}
+    converter=next(n for n in ast.walk(defs.pop("run_pinnacle_props_bot"))
+                   if isinstance(n,ast.FunctionDef) and n.name=="_convert_extra_prop")
+    pool=[]
+    ns={"re":re,"receipt_fields":receipt_fields,"_NTR_BUILDER_PROP_POOL":pool,
+        "_ntr_pool_norm":str.lower}
+    exec(compile(ast.Module(body=[*defs.values(),converter],type_ignores=[]),"<actual pool>","exec"),ns)
+    converted=ns["_convert_extra_prop"](row)
+    converted["_cat"]="shots"
+    ns["_ntr_ingest_provider_prop"](converted)
+    assert len(pool)==1 and pool[0]["line"]==2
+    before=dict(pool[0])
+    lookup={}
+    select_player_enrichment_candidates(pool,1,str.lower,now=now,model_lines=lookup)
+    assert lookup=={id(pool[0]):1.5}
+    assert pool[0]==before and pool[0]["quote_id"]==row["quote_id"]
+    assert pool[0]["odds"]==row["odds"] and len(calls)==3
+
+
+def _run_model_plan(monkeypatch, rows, *, model_for, line_models, loaded, cap):
+    import ast
+    import sys
+    from pathlib import Path
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    import netrattler_builder_engine as engine
+    tree=ast.parse(Path("btts_bot.py").read_text(encoding="utf-8"))
+    fn=next(n for n in tree.body if isinstance(n,ast.FunctionDef)
+            and n.name=="_ntr_enrich_prop_pool_with_player_ml")
+    load=Mock(return_value=loaded)
+    predict=Mock(return_value=None)
+    empirical=Mock(return_value=.60)
+    monkeypatch.setitem(sys.modules,"netrattler_ml_player",SimpleNamespace(
+        load_player_models=load,predict_player_prop=predict,
+        empirical_player_prop_probability=empirical,model_for=model_for,
+        _LINE_MODELS=line_models,player_model_load_status=lambda:{}))
+    monkeypatch.setitem(sys.modules,"netrattler_role_context",SimpleNamespace(
+        load_team_elo=Mock(),team_elo=lambda *a:1500,favorite=lambda *a:None))
+    monkeypatch.setattr(engine,"LEG_HISTORY",{})
+    history=Mock()
+    ns=dict(SUPABASE_URL="TEST",SUPABASE_KEY="TEST",
+        env=lambda k, default=None: str(cap) if k=="NETRATTLER_FAST_PLAYER_ML_CAP" else default,
+        normalize_team_name=str.lower,_supabase_game_log_stats=history,
+        get_supabase_player_avg_stats=lambda p:{"shots":{"avg":2,"games":15}},_GL_DEBUG={})
+    exec(compile(ast.Module(body=[fn],type_ignores=[]),"<actual planner>","exec"),ns)
+    report=ns[fn.name](rows)
+    return report,load,predict,empirical,history
+
+
+def test_history_only_plan_does_not_fetch_all_models_or_truncate(monkeypatch):
+    from unittest.mock import Mock
+    rows=[_legacy_enrichment("Player "+str(i)) for i in range(30)]
+    model_for=Mock(return_value=None)
+    report,load,predict,empirical,history=_run_model_plan(monkeypatch,rows,
+        model_for=model_for,line_models={},loaded=17,cap=30)
+    assert report["required_models"]==0 and report["models_loaded"]==0
+    assert report["eligible"]==report["enriched"]==report["empirical"]==30
+    load.assert_not_called()
+    predict.assert_not_called()
+    assert empirical.call_count==30
+    history.assert_called_once()
+    assert len(history.call_args.args[0])==30
+
+
+def test_untrained_native_halfpoint_never_borrows_nearest_model(monkeypatch):
+    from unittest.mock import Mock
+    row=_enrichment_receipt(market="Example Player Shots Over 3.5",line=4)
+    nearest=Mock(return_value="nearest_not_exact")
+    report,load,predict,empirical,_=_run_model_plan(monkeypatch,[row],
+        model_for=nearest,line_models={"shots":{2.5:"nearest_not_exact"}},loaded=1,cap=1)
+    assert report["native_model_lines"]==1 and report["native_exact_candidates"]==0
+    assert report["enriched"]==1 and report["required_models"]==0
+    nearest.assert_not_called()
+    load.assert_not_called()
+    predict.assert_not_called()
+    empirical.assert_called_once()
+    assert empirical.call_args.args[1:3]==("shots",4.0)
+
+
+def test_genuine_model_load_failure_keeps_existing_small_fallback(monkeypatch):
+    from unittest.mock import Mock
+    exact=_enrichment_receipt()
+    rows=[exact]+[_legacy_enrichment("Player "+str(i)) for i in range(39)]
+    model_for=Mock(side_effect=lambda cat,line:"exact" if line==1.5 else None)
+    report,load,predict,empirical,history=_run_model_plan(monkeypatch,rows,
+        model_for=model_for,line_models={"shots":{1.5:"exact"}},loaded=0,cap=40)
+    load.assert_called_once()
+    assert load.call_args.kwargs["model_names"]==["exact"]
+    assert report["required_models"]==report["native_exact_candidates"]==1
+    assert report["eligible"]==report["enriched"]==24
+    assert report["receipt_selected"]==1
+    assert empirical.call_count==24
+    history.assert_called_once()
+    assert len(history.call_args.args[0])==24

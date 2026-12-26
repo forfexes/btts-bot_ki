@@ -350,7 +350,7 @@ def builder_pool_quote_counts(rows: Iterable[Dict[str, Any]]) -> Dict[str, int]:
     return counts
 
 
-def select_player_enrichment_candidates(rows, cap, normalize_name, *, now=None, stats=None):
+def select_player_enrichment_candidates(rows, cap, normalize_name, *, now=None, stats=None, model_lines=None):
     """Allocate an existing ML budget without starving resolved provider rows.
 
     Receipt-shaped rows alone never qualify for a card. Prioritize only the
@@ -505,6 +505,41 @@ def select_player_enrichment_candidates(rows, cap, normalize_name, *, now=None, 
         return (not priority, -games, abs(float(row["odds"]) - 2.0))
     ranked.sort(key=rank)
     selected = ranked[:max(0, cap)]
+    # Only explicit native half-point Overs of non-binary count markets
+    # have the same event as the Builder's integer N+ threshold. Keep this
+    # private model lookup plan separate; never rewrite a quoted line/receipt.
+    if model_lines is not None:
+        model_lines.clear()
+        for row, priority in selected:
+            if not priority or row.get("category") not in {
+                "shots", "sot", "fouls", "fouls_won", "tackles_committed",
+            }:
+                continue
+            market = str(row.get("market") or "")
+            over = re.search(r"\bOver\s+(\d+\.5)\s*$", market, re.I)
+            if not over or float(over.group(1)) + .5 != float(row["line"]):
+                continue
+            label = " ".join(market[:over.start()].casefold().split())
+            if row.get("fixture_provider") == "apifootball":
+                player = " ".join(str(row.get("player") or "").casefold().split())
+                if player and label.startswith(player + " "):
+                    label = label[len(player)+1:]
+                label = re.sub(r"^player(?:'s)?\s+", "", label)
+                label = re.sub(r"^(?:total|number of)\s+", "", label)
+                # Do not borrow a trained target for specialty or different
+                # counting contracts (e.g. tackles won != total tackles).
+                contracts = {
+                    "shots": {"shot", "shots"},
+                    "sot": {"shot on target", "shots on target"},
+                    "fouls": {"foul committed", "fouls committed"},
+                    "fouls_won": {"foul won", "fouls won", "fouls drawn"},
+                    "tackles_committed": {"tackle", "tackles", "tackles made", "tackles committed"},
+                }
+                if label not in contracts[row["category"]]:
+                    continue
+            # For an SGO receipt, resolved() already requires the exact
+            # native statID, explicit over and matching source outcome.
+            model_lines[id(row)] = float(over.group(1))
     if stats is not None:
         stats["receipt_candidates"] = sum(priority for _, priority in ranked)
         stats["receipt_selected"] = sum(priority for _, priority in selected)
