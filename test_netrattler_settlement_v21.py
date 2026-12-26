@@ -655,13 +655,80 @@ class SettlementV21Tests(unittest.TestCase):
         self.assertEqual(rows[0]["_result_table"], "ESPN")
         self.assertEqual(rows[0]["home_score"], 3)
 
-    def test_openligadb_parser(self):
-        payload = [{"matchIsFinished": True, "team1": {"teamName": "A"}, "team2": {"teamName": "B"},
-                    "matchResults": [{"resultTypeID": 2, "pointsTeam1": 1, "pointsTeam2": 2}]}]
-        with patch.object(mod.requests, "get", return_value=FakeResponse(payload)):
-            rows = mod._openligadb_results("2026-07-01")
-        self.assertEqual(rows[0]["away_score"], 2)
+    @staticmethod
+    def _oldb_fixture(**changes):
+        return {
+            "matchID": 81234, "matchDateTime": "2026-07-01T15:00:00",
+            "matchIsFinished": True,
+            "team1": {"teamId": 1, "teamName": "A"},
+            "team2": {"teamId": 2, "teamName": "B"},
+            "matchResults": [{"resultTypeID": 2, "pointsTeam1": 1, "pointsTeam2": 2}],
+            **changes,
+        }
 
+    def _oldb_rows(self, payload):
+        with patch.object(mod, "RESULT_USE_OPENLIGADB", True), \
+             patch.object(mod.requests, "get", return_value=FakeResponse(payload)) as get:
+            rows = mod._openligadb_results("2026-07-01")
+        get.assert_called_once()
+        return rows
+
+    def test_openligadb_parser(self):
+        fixture = self._oldb_fixture(matchResults=[
+            {"resultTypeID": 2, "pointsTeam1": 1, "pointsTeam2": 2},
+            {"resultTypeID": 1, "pointsTeam1": 0, "pointsTeam2": 0},
+        ])
+        rows = self._oldb_rows([fixture])
+        self.assertEqual((rows[0]["home_score"], rows[0]["away_score"]), (1, 2))
+        self.assertEqual(rows[0]["_result_table"], "OpenLigaDB")
+        self.assertEqual(rows[0]["raw"]["matchID"], 81234)
+        self.assertEqual(rows[0]["match_date"], "2026-07-01")
+
+    def test_openligadb_requires_unique_regulation_result(self):
+        ht = {"resultTypeID": 1, "pointsTeam1": 0, "pointsTeam2": 0}
+        ft = {"resultTypeID": 2, "pointsTeam1": 1, "pointsTeam2": 2}
+        for results in ([ht], [{**ht, "resultName": "Endergebnis"}], [ft, dict(ft)],
+                        [{**ft, "resultTypeID": "2"}], [None, ft], {}, []):
+            with self.subTest(results=results):
+                self.assertEqual(self._oldb_rows([self._oldb_fixture(matchResults=results)]), [])
+
+    def test_openligadb_authoritative_result_kind(self):
+        after90 = {"resultTypeID": 3, "resultTypeKind": "After90Minutes",
+                   "pointsTeam1": 0, "pointsTeam2": 0}
+        penalties = {"resultTypeID": 2, "resultTypeKind": "AfterPenalties",
+                     "pointsTeam1": 4, "pointsTeam2": 3}
+        rows = self._oldb_rows([self._oldb_fixture(matchResults=[penalties, after90])])
+        self.assertEqual((rows[0]["home_score"], rows[0]["away_score"]), (0, 0))
+        extra_time = {**penalties, "resultTypeKind": "AfterExtraTime"}
+        for results in ([penalties], [extra_time], [{**penalties, "resultTypeKind": "Unknown"}],
+                        [penalties, after90, dict(after90)],
+                        [penalties, {"resultTypeID": 2, "pointsTeam1": 3, "pointsTeam2": 1}]):
+            with self.subTest(results=results):
+                self.assertEqual(self._oldb_rows([self._oldb_fixture(matchResults=results)]), [])
+
+    def test_openligadb_requires_exact_finished_fixture(self):
+        for changes in (
+            {"matchIsFinished": False}, {"matchIsFinished": "true"}, {"matchIsFinished": 1},
+            {"matchID": None}, {"matchID": True}, {"matchID": "81234"},
+            {"matchDateTime": "2026-07-02T15:00:00"}, {"matchDateTime": "2026-07-01"},
+            {"team1": {"teamName": "A"}}, {"team2": {"teamId": 1, "teamName": "B"}},
+            {"team2": {"teamId": 2, "teamName": " "}},
+        ):
+            with self.subTest(changes=changes):
+                self.assertEqual(self._oldb_rows([self._oldb_fixture(**changes)]), [])
+
+    def test_openligadb_rejects_invalid_scores_and_duplicate_fixtures(self):
+        for value in (None, True, False, -1, 1.5, "1"):
+            with self.subTest(value=value):
+                fixture = self._oldb_fixture(matchResults=[
+                    {"resultTypeID": 2, "pointsTeam1": value, "pointsTeam2": 0},
+                ])
+                self.assertEqual(self._oldb_rows([fixture]), [])
+        duplicate = self._oldb_fixture(matchIsFinished=False)
+        independent = self._oldb_fixture(matchID=81235)
+        for payload in ([self._oldb_fixture(), duplicate, independent],
+                        [duplicate, self._oldb_fixture(), independent]):
+            self.assertEqual([r["raw"]["matchID"] for r in self._oldb_rows(payload)], [81235])
 
     def test_repeat_upsert_preserves_original_edit_receipt(self):
         old = {
