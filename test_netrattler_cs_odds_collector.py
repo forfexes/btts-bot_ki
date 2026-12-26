@@ -44,3 +44,98 @@ def test_x1_match_requires_unique_name_and_time():
              {"I": 2, "O1": "Crystal Palace", "O2": "Sunderland", "S": ko + 86400}]
     pairs = x1_match(rows, games, lambda n: n.lower())
     assert [g["I"] for _, g in pairs] == [1]
+
+
+def _cs_result_row(fid=1, **overrides):
+    return {**dict(fixture_id=fid, kickoff="2020-01-01T15:00:00+00:00",
+                   league_id=10, home="Home FC", away="Away FC"), **overrides}
+
+
+def _cs_provider_result(fid=1, **overrides):
+    return {**dict(fixture={"id": fid, "date": "2020-01-01T16:00:00+01:00",
+                            "status": {"short": "FT"}},
+                   league={"id": 10}, teams={"home": {"name": "Home FC"},
+                                             "away": {"name": "Away FC"}},
+                   score={"fulltime": {"home": 0, "away": 2}}), **overrides}
+
+
+def _run_results(monkeypatch, rows, response):
+    import netrattler_cs_odds_collector as m
+    gets, apis, patches = [], [], []
+
+    class R:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return rows
+
+    monkeypatch.setattr(m.requests, "get", lambda *a, **kw: gets.append(kw) or R())
+    monkeypatch.setattr(m.requests, "patch", lambda *a, **kw: patches.append(kw) or R())
+    c = m.Collector.__new__(m.Collector)
+    c.sb, c.h = "test", {}
+    c.api = lambda *a: apis.append(a) or (response(a) if callable(response) else response)
+    return c.results(), gets, apis, patches
+
+
+def test_results_same_fixture_snapshots_patch_only_exact_identity_and_both_null(monkeypatch):
+    # Repeated snapshots and differing equivalent timezone renderings are normal.
+    rows = [_cs_result_row(), _cs_result_row(kickoff="2020-01-01T15:00:00Z")]
+    result, gets, apis, patches = _run_results(monkeypatch, rows, {"response": [_cs_provider_result()]})
+    assert result == 1
+    assert len(gets) == len(apis) == len(patches) == 1
+    assert gets[0]["params"]["select"] == "fixture_id,kickoff,league_id,home,away"
+    assert gets[0]["params"]["ft_home"] == gets[0]["params"]["ft_away"] == "is.null"
+    assert gets[0]["params"]["limit"] == 2000
+    assert apis == [("/fixtures", {"ids": "1"})]
+    assert patches[0]["params"] == {"fixture_id": "eq.1", "kickoff": "eq.2020-01-01T15:00:00+00:00",
+                                    "league_id": "eq.10", "home": "eq.Home FC", "away": "eq.Away FC",
+                                    "ft_home": "is.null", "ft_away": "is.null"}
+    assert patches[0]["json"] == {"ft_home": 0, "ft_away": 2}
+    assert patches[0]["headers"]["Prefer"] == "return=minimal"
+
+
+def test_results_conflicting_local_identities_are_not_requested(monkeypatch):
+    rows = [_cs_result_row(), _cs_result_row(away="Other"), _cs_result_row(),
+            _cs_result_row(2, kickoff="2020-01-01T15:00:00"), _cs_result_row(2),
+            _cs_result_row(True), _cs_result_row("3"), _cs_result_row(4, league_id=0)]
+    result, gets, apis, patches = _run_results(monkeypatch, rows, {"response": []})
+    assert result == 0 and len(gets) == 1 and apis == patches == []
+
+
+def test_results_never_updates_unrequested_or_duplicate_provider_ids(monkeypatch):
+    result, _, apis, patches = _run_results(monkeypatch, [_cs_result_row()],
+        {"response": [_cs_provider_result(), _cs_provider_result(),
+                      _cs_provider_result(3), _cs_provider_result(True), _cs_provider_result("1")]})
+    assert result == 0 and len(apis) == 1 and patches == []
+
+
+def test_results_rejects_incomplete_non_terminal_and_mismatched_results(monkeypatch):
+    bad = [
+        _cs_provider_result(fixture={"id": 1, "date": "2020-01-02T15:00:00Z", "status": {"short": "FT"}}),
+        _cs_provider_result(fixture={"id": 1, "date": "2020-01-01T15:00:00Z", "status": {"short": "NS"}}),
+        _cs_provider_result(league={"id": 11}),
+        _cs_provider_result(teams={"home": {"name": "Away FC"}, "away": {"name": "Home FC"}}),
+        _cs_provider_result(teams=None),
+        _cs_provider_result(score={"fulltime": {"home": None, "away": 2}}),
+        _cs_provider_result(score={"fulltime": {"home": "0", "away": 2}}),
+        _cs_provider_result(score={"fulltime": {"home": False, "away": 2}}),
+        _cs_provider_result(score={"fulltime": {"home": -1, "away": 2}}),
+        _cs_provider_result(score={"penalty": {"home": 4, "away": 2}}),
+        _cs_provider_result(1.0),
+    ]
+    for f in bad:
+        result, _, apis, patches = _run_results(monkeypatch, [_cs_result_row()], {"response": [f]})
+        assert result == 0 and len(apis) == 1 and patches == []
+
+
+def test_results_bounded_existing_batches_and_error_envelope(monkeypatch):
+    rows = [_cs_result_row(fid) for fid in range(1, 22)]
+    def response(args):
+        ids = [int(x) for x in args[1]["ids"].split("-")]
+        if len(ids) == 20:
+            return {"errors": {"limit": "exceeded"}, "response": [_cs_provider_result(1)]}
+        return {"errors": [], "response": [_cs_provider_result(21)]}
+    result, gets, apis, patches = _run_results(monkeypatch, rows, response)
+    assert result == 1 and len(gets) == 1 and len(apis) == 2 and len(patches) == 1
+    assert patches[0]["params"]["fixture_id"] == "eq.21"
