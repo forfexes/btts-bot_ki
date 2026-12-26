@@ -12,6 +12,7 @@ import json
 import re
 import sys
 import unittest
+from urllib.parse import urlsplit
 
 
 SCORE = re.compile(r"[0-9]+:[0-9]+", re.ASCII)
@@ -38,7 +39,26 @@ def text_field(value):
     return isinstance(value, str) and bool(value.strip()) and value == value.strip()
 
 
-def inspect_export(payload):
+def declared_reference_provenance(payload, finished_results_reference):
+    """Caller attests that input came from documented finished-results endpoint.
+
+    Metadata shape is checked; this is not cryptographic provenance. A source
+    URL is a league page link, not proof of endpoint delivery. Never settle.
+    """
+    if not finished_results_reference or payload.get("attribution") != "Data by football-charts.com":
+        return False
+    source = payload.get("source_url")
+    if not isinstance(source, str):
+        return False
+    try:
+        url = urlsplit(source)
+        return (url.scheme == "https" and url.netloc == "www.football-charts.com"
+                and bool(re.fullmatch(r"/leagues/[a-z0-9-]+/[a-z0-9-]+/?", url.path)))
+    except ValueError:
+        return False
+
+
+def inspect_export(payload, *, finished_results_reference=False):
     if not isinstance(payload, dict) or not isinstance(payload.get("matches"), list):
         raise ValueError("Expected object with matches list")
     rows = payload["matches"]
@@ -46,13 +66,14 @@ def inspect_export(payload):
         raise ValueError("Missing source league or season")
     if type(payload.get("count")) is not int or payload["count"] != len(rows):
         raise ValueError("Count mismatch")
+    reference_provenance = declared_reference_provenance(payload, finished_results_reference)
     ids = Counter()
     fixtures = Counter()
     staged = []
     for row in rows:
         flags = set()
         if not isinstance(row, dict):
-            staged.append((None, None, {"invalid_row"}))
+            staged.append((None, None, False, {"invalid_row"}))
             continue
         native_id = row.get("id")
         if type(native_id) is not int or native_id <= 0:
@@ -82,10 +103,11 @@ def inspect_export(payload):
         # not row-level proof. An explicit documented match_status is required.
         if row.get("match_status") != FINAL_STATUS:
             flags.add("unverified_final_status")
-        staged.append((native_id, fixture, flags))
+        reference_status = "match_status" not in row or row.get("match_status") == FINAL_STATUS
+        staged.append((native_id, fixture, reference_status, flags))
     counts = Counter()
-    shape_ok = verified_final = 0
-    for native_id, fixture, flags in staged:
+    shape_ok = verified_final = reference_eligible = 0
+    for native_id, fixture, reference_status, flags in staged:
         if native_id is not None and ids[native_id] > 1:
             flags.add("duplicate_native_id")
         if fixture is not None and fixtures[fixture] > 1:
@@ -97,10 +119,14 @@ def inspect_export(payload):
         counts.update(flags)
         if not flags.difference({"unverified_final_status"}):
             shape_ok += 1
+            if reference_provenance and reference_status:
+                reference_eligible += 1
         if not flags:
             verified_final += 1
     return {"attribution": "Data by football-charts.com", "records": len(rows),
             "structurally_valid": shape_ok, "explicit_final_and_valid": verified_final,
+            "declared_reference_provenance": reference_provenance,
+            "historical_reference_eligible": reference_eligible,
             "quarantined": len(rows) - verified_final, "flag_counts": dict(sorted(counts.items())),
             "passed": bool(rows) and verified_final == len(rows),
             "production_authorized": False, "cross_provider_identity_verified": False}
@@ -166,6 +192,37 @@ class OfflineTests(unittest.TestCase):
         for value in (None, "2026-01-01T12:00:00", "2026-02-31T12:00:00Z", "2026-01-01"):
             self.assertFalse(self.audit(self.row(kickoff_utc=value))["passed"])
 
+    def test_reference_scope_not_settlement(self):
+        row = self.row()
+        del row["match_status"]
+        payload = dict(league="synthetic", season="2026", count=1, matches=[row],
+                       attribution="Data by football-charts.com",
+                       source_url="https://www.football-charts.com/leagues/synthetic/league")
+        result = inspect_export(payload, finished_results_reference=True)
+        self.assertEqual(result["historical_reference_eligible"], 1)
+        self.assertEqual(result["explicit_final_and_valid"], 0)
+        self.assertFalse(result["passed"])
+        self.assertEqual(inspect_export(payload)["historical_reference_eligible"], 0)
+        for status in ("scheduled", "aet", None):
+            row["match_status"] = status
+            self.assertEqual(inspect_export(payload, finished_results_reference=True)
+                             ["historical_reference_eligible"], 0)
+        del row["match_status"]
+        row["score"] = "1:1 (4:3)"
+        self.assertEqual(inspect_export(payload, finished_results_reference=True)
+                         ["historical_reference_eligible"], 0)
+
+    def test_reference_rejects_unverified_metadata(self):
+        payload = dict(league="synthetic", season="2026", count=1, matches=[self.row()],
+                       attribution="Data by football-charts.com",
+                       source_url="https://www.football-charts.com.evil.invalid/leagues/fake/league")
+        self.assertEqual(inspect_export(payload, finished_results_reference=True)
+                         ["historical_reference_eligible"], 0)
+        payload["source_url"] = "https://www.football-charts.com/leagues/synthetic/league"
+        del payload["attribution"]
+        self.assertEqual(inspect_export(payload, finished_results_reference=True)
+                         ["historical_reference_eligible"], 0)
+
     def test_count_and_empty(self):
         with self.assertRaises(ValueError):
             inspect_export(dict(league="x", season="2026", count=1, matches=[]))
@@ -176,15 +233,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("path", nargs="?", help="Local export JSON; - for stdin")
     parser.add_argument("--selftest", action="store_true")
+    parser.add_argument("--finished-results-reference", action="store_true",
+                        help="Attest input is an official finished-results export for reference only")
     args = parser.parse_args()
     if args.selftest:
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(OfflineTests)
         return 0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1
     if args.path == "-":
-        result = inspect_export(json.load(sys.stdin))
+        result = inspect_export(json.load(sys.stdin), finished_results_reference=args.finished_results_reference)
     elif args.path:
         with open(args.path, encoding="utf-8") as file:
-            result = inspect_export(json.load(file))
+            result = inspect_export(json.load(file), finished_results_reference=args.finished_results_reference)
     else:
         parser.error("provide a local JSON path, -, or --selftest")
     print(json.dumps(result, indent=2))
