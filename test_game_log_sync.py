@@ -27,17 +27,15 @@ class T(unittest.TestCase):
     def test_espn_without_minutes_kept(self):
         self.assertIsNotNone(g.to_log_row(espn(player_name="B")))
 
-    def test_same_match_merges_to_one_row(self):
+    def test_legacy_cross_provider_name_alias_is_unbound(self):
         out = g.build_canonical([fpl(), espn()])
-        self.assertEqual(len(out), 1)
-        self.assertEqual(out[0]["player_name"], "Erling Haaland")
-        self.assertEqual(out[0]["tackles"], 1); self.assertEqual(out[0]["minutes"], 90)
+        self.assertEqual(out, [])  # names and club similarity cannot prove a native crosswalk
 
     def test_fpl_only_dates_use_espn_name_via_player_id(self):
         old = fpl(match_id=2, match_date="2025-08-20")  # kein ESPN-Spiel an dem Tag
         out = g.build_canonical([fpl(), espn(), old])
         self.assertEqual({r["player_key"] for r in out}, {"erling haaland"})
-        self.assertEqual(len(out), 2)
+        self.assertEqual(len(out), 1)  # only independent historical observation
 
     def test_different_players_same_surname_not_merged(self):
         a = fpl(player_id=1, player_name="Silva", team="Chelsea")
@@ -49,21 +47,21 @@ class T(unittest.TestCase):
     def test_fpl_id_reuse_across_seasons_not_merged(self):
         other = fpl(player_id=355, player_name="Mykolenko", team="Everton", match_date="2025-09-01", match_id=50)
         out = g.build_canonical([fpl(match_date="2026-09-01"), espn(match_date="2026-09-01"), other])
-        self.assertEqual({r["player_key"] for r in out}, {"erling haaland", "mykolenko"})
+        self.assertEqual({r["player_key"] for r in out}, {"mykolenko"})
 
     def test_previous_season_short_name_mapped_by_name_and_team(self):
         prev = fpl(player_id=999, match_date="2025-09-01", match_id=77)
         cur = fpl(player_id=411, match_date="2026-09-01", match_id=78)
         out = g.build_canonical([prev, cur, espn(match_date="2026-09-01")])
         self.assertEqual({r["player_key"] for r in out}, {"erling haaland"})
-        self.assertEqual(len(out), 2)
+        self.assertEqual(len(out), 1)  # only independent historical observation
 
 
     def test_initial_short_name(self):
         a = fpl(player_name="B.Fernandes", team="Man Utd", match_date="2026-09-01")
         b = espn(player_name="Bruno Fernandes", team="Manchester United", match_date="2026-09-01")
         out = g.build_canonical([a, b])
-        self.assertEqual(len(out), 1); self.assertEqual(out[0]["player_key"], "bruno fernandes")
+        self.assertEqual(out, [])  # no native FPLCI→ESPN fixture/athlete bridge
 
 
     def test_trim_keeps_last_n_and_active_only(self):
@@ -574,8 +572,8 @@ class SurnameIndexParityTests(unittest.TestCase):
         self.assertEqual(saved, raw)
         by_key = {o["event_id"]: o for o in g.build_canonical(raw)}
         self.assertIn(day+":silva", by_key)  # duplicate ESPN records cannot manufacture uniqueness
-        self.assertIn(day+":pele", by_key)
-        self.assertIn(day+":bruno fernandes", by_key)
+        self.assertNotIn(day+":pele", by_key)  # conflicting provider identities are unbound
+        self.assertNotIn(day+":bruno fernandes", by_key)
         # Tokenless names retain their old canonical behavior; main fails closed
         # on their empty identity. Use the same valid subset for persisted parity.
         raw = [r for r in raw if g.norm_name(r.get("player_name"))]
@@ -621,3 +619,95 @@ class SurnameIndexParityTests(unittest.TestCase):
             original_evaluated = predicate.call_count
         self.assertEqual(actual, expected)
         self.assertEqual((evaluated, original_evaluated), (260, 67600))
+
+class CanonicalIdentityQuarantineTests(unittest.TestCase):
+    def setUp(self):
+        from datetime import datetime, timezone
+        self.day = datetime.now(timezone.utc).date().isoformat()
+
+    def row(self, **extra):
+        raw = dict(source="apif", match_id="apif:123", player_id=42,
+                   player_name="Shared Name", team="Home", league="League",
+                   opponent="Away", is_home=True, match_date=self.day,
+                   minutes=90, shots=None, shots_on=0)
+        raw.update(extra)
+        return raw
+
+    def test_same_native_partial_values_zero_and_provider_provenance_preserved(self):
+        for source, fixture in (("apif", "apif:123"), ("espn", "espn-123"),
+                                ("fplci", f"{g.season_of(self.day) % 100:02d}-{(g.season_of(self.day)+1) % 100:02d}-prem-home-vs-away")):
+            a = self.row(source=source, match_id=fixture, player_id=42, shots=None,
+                         xg=0.0, tackles=None)
+            b = self.row(source=source, match_id=fixture, player_id="42", shots=0,
+                         xg=None, tackles=2, opponent=None, is_home=None)
+            with self.subTest(source=source):
+                for rows in ([a, b], [b, a]):
+                    [out] = g.build_canonical(rows)
+                    self.assertEqual(out["source"], source)
+                    self.assertEqual((out["shots"], out["sot"], out["xg"], out["tackles"]), (0, 0, 0.0, 2))
+                    self.assertEqual((out["home_team"], out["away_team"]), ("Home", "Away"))
+
+    def test_conflicting_native_id_and_context_quarantine_for_all_orders(self):
+        import itertools
+        from contextlib import redirect_stdout
+        from io import StringIO
+        first = self.row()
+        for change, reason in (
+            ({"match_id":"apif:456"}, "native_fixture_conflict"),
+            ({"player_id":43}, "native_player_conflict"),
+            ({"team":"Other Club"}, "context_conflict"),
+            ({"league":"Other League"}, "context_conflict"),
+            ({"opponent":"Other Opponent"}, "context_conflict"),
+            ({"is_home":False}, "context_conflict"),
+        ):
+            second = dict(first, **change)
+            third = dict(first, shots=5)
+            with self.subTest(change=change):
+                for order in itertools.permutations((first, second, third)):
+                    log = StringIO()
+                    with redirect_stdout(log):
+                        self.assertEqual(g.build_canonical(list(order)), [])
+                    self.assertIn("1 synthetic keys withheld", log.getvalue())
+                    self.assertIn(reason+"=1", log.getvalue())
+
+    def test_missing_or_malformed_native_identity_does_not_invent_a_merge(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        first = self.row()
+        for change in ({"match_id":"unknown"}, {"player_id":None},
+                       {"player_id":True}, {"player_id":"0"},
+                       {"source":"unverified"}):
+            second = dict(first, **change)
+            with self.subTest(change=change), redirect_stdout(StringIO()) as log:
+                # Independently projected observation remains unchanged;
+                # the missing ID is not manufactured or compared as an alias.
+                self.assertEqual(g.build_canonical([second]), [g.to_log_row(second)])
+                self.assertEqual(g.build_canonical([second, first]), [])
+                self.assertIn("native_identity_missing=1", log.getvalue())
+
+    def test_equal_numeric_athlete_ids_across_provider_namespaces_never_prove_identity(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        a = self.row(source="apif", match_id="apif:123", player_id=42)
+        b = self.row(source="espn", match_id="espn-123", player_id=42)
+        with redirect_stdout(StringIO()) as log:
+            self.assertEqual(g.build_canonical([a, b]), [])
+            self.assertIn("cross_provider_unbound=1", log.getvalue())
+        self.assertEqual(g.build_canonical([a]), [g.to_log_row(a)])
+        self.assertEqual(g.build_canonical([b]), [g.to_log_row(b)])
+
+    def test_actual_main_only_unambiguous_keys_are_submitted(self):
+        from unittest.mock import Mock, patch
+        a = self.row()
+        b = self.row(player_id=43, team="Other Club")
+        c = self.row(player_name="Independent Player", match_id="apif:999", player_id=99, shots=0)
+        with patch.multiple(g, SB="https://example.invalid", SK="mock", fetch_all=Mock(return_value=[a,b,c])), \
+             patch.dict(g.os.environ, {"GAME_LOG_REPAIR_PASSES":"0", "GAME_LOG_REFRESH_DAYS":"7"}), \
+             patch.object(g.requests, "get") as get, patch.object(g.requests,"post",return_value=Mock(ok=True)) as post, \
+             patch.object(g.requests,"delete") as delete:
+            self.assertEqual(g.main(),0)
+            get.assert_not_called()
+            delete.assert_not_called()
+            self.assertEqual(len(post.call_args.kwargs["json"]),1)
+            self.assertEqual(post.call_args.kwargs["json"][0]["player_key"],"independent player")
+            self.assertEqual(post.call_args.kwargs["json"][0]["shots"],0)
