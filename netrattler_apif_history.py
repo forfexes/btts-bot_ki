@@ -1088,11 +1088,24 @@ class Importer:
                     fx=by_identity[detail.identity]
                     yield detail.identity[0],fx,False,detail.endpoint
         for fid, fx, extended, pilot_endpoint in work_items():
+            guard=getattr(self,"quota_guard",None)
+            refresh_due=isinstance(guard,HistoryQuotaGuard) and guard.refresh_needed()
             if pilot_endpoint:
-                if self.calls>=self.max_calls or self.calls-pilot_start>=WINDOW_PILOT_MAX_ATTEMPTS:
+                # A pilot item has one data endpoint, plus one possible status.
+                needed=2 if refresh_due else 1
+                if (self.calls+needed>self.max_calls
+                        or self.calls-pilot_start+needed>WINDOW_PILOT_MAX_ATTEMPTS):
                     break
-            elif self.calls + 2 > self.max_calls or (extended and extension_attempts+2>PLAYER_EXTENSION_MAX_ATTEMPTS):
-                break
+            else:
+                # Preserve the old two-slot paired-work precheck. If both
+                # endpoints could be requested and a refresh is already due,
+                # reserve its slot too. Later DB work can age a new snapshot:
+                # cross-endpoint writes are not an atomic transaction.
+                paired=(not extended and fid in player_history
+                        and not player_budget_full and saved_players<max_rows)
+                needed=3 if refresh_due and paired else 2
+                if self.calls+needed>self.max_calls or (extended and extension_attempts+2>PLAYER_EXTENSION_MAX_ATTEMPTS):
+                    break
             if ((not pilot_endpoint and (fid in player_history or extended)) or pilot_endpoint=="/fixtures/players") and not player_budget_full and saved_players < max_rows:
                 fields='player_id' + (',' + ','.join(APIF_PROOF_FIELDS+('apif_observation_sha256',)) if capture_proof else '')
                 try:
