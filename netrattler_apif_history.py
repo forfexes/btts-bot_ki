@@ -781,6 +781,40 @@ class HistoryQuotaGuard:
             self.stop("quota_snapshot_stale")
         return age > self.MAX_SNAPSHOT_AGE
 
+    @staticmethod
+    def _minute_headroom(minute, age):
+        return max(30, math.ceil(minute/60.0*(age+2.0)))
+
+    def wait_for_refresh_window(self):
+        """Defer an elapsed-headroom-only stop to the existing status boundary.
+
+        Wait once; age alone never authorizes a request. A fresh validated
+        status, every existing cap and both reserve checks are still required.
+        """
+        if self.stopped or self.snapshot is None or self.last_was_status:
+            return
+        daily,left,minute,minute_left,started=self.snapshot
+        age=self.clock()-started
+        if not 0 <= age <= self.MAX_SNAPSHOT_AGE:
+            return
+        if self.refresh_attempts >= self.MAX_STATUS_REFRESHES or minute_left<=31:
+            return
+        paced_age=max(age,60.0/min(self.MAX_PER_MIN,minute))
+        if paced_age > self.MAX_SNAPSHOT_AGE:
+            return
+        if minute_left > self._minute_headroom(minute,paced_age)+1:
+            return
+        # Check the same daily protection at the later observation boundary.
+        boundary=self.MAX_SNAPSHOT_AGE+0.5
+        delay=boundary-age
+        if not 0 < delay <= 8.0:
+            return
+        concurrent_daily=minute*(math.ceil((boundary+self.TIMEOUT)/60.0)+1)
+        reserve=max(self.RESERVE,daily-self.MAX_BACKGROUND)
+        if left<=reserve+concurrent_daily+1:
+            return
+        self.sleep(delay)
+
     def before_refresh(self):
         """One observed-status-only probe, never guess a minute/day reset.
 
@@ -828,7 +862,7 @@ class HistoryQuotaGuard:
             self.stop("daily_reserve")
         # Provider proxy smooths traffic per second. Leave at least 30 calls,
         # two seconds of possible burst, and elapsed consumption for other jobs.
-        minute_headroom = max(30, math.ceil(minute/60.0*(age+2.0)))
+        minute_headroom = self._minute_headroom(minute, age)
         if minute_left <= minute_headroom + 1:
             self.stop("minute_reserve")
 
@@ -881,6 +915,8 @@ class Importer:
         if self.calls >= cap:
             guard.stop("local_request_cap")
         if path != "/status":
+            if self.calls+1<cap:
+                guard.wait_for_refresh_window()
             if guard.refresh_needed() is True:
                 # Reserve slots for both one probe and the useful request;
                 # a refresh never extends the existing local attempt cap.
