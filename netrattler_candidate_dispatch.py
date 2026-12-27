@@ -392,8 +392,22 @@ def settlement_evidence(state,settled):
     grades(original,evidence)
     return evidence
 
-def try_edit_settlement(cards,token,chat,message_id,settled,log=print,*,scorer_results=None):
-    """True/False for a known candidate; None only for a confirmed absent receipt."""
+class _EvidenceDeferred:
+    """Explicitly known no-transport outcome, never truthy."""
+    def __bool__(self):
+        return False
+
+
+EVIDENCE_DEFERRED = _EvidenceDeferred()
+
+
+def try_edit_settlement(cards,token,chat,message_id,settled,log=print,*,scorer_results=None,
+                        distinguish_evidence_deferral=False):
+    """True/False for a known candidate; None only for a confirmed absent receipt.
+
+    Opt in to a typed deferral only when the exact result evidence check
+    fails, before any edit or receipt write has been attempted.
+    """
     from netrattler_candidate_production import edit
     try:
         row=candidate_state(cards,chat,message_id)
@@ -403,13 +417,17 @@ def try_edit_settlement(cards,token,chat,message_id,settled,log=print,*,scorer_r
         try:
             evidence=settlement_evidence(state,settled)
         except ValueError:
-            if scorer_results is None:
-                raise
-            from netrattler_scorer_result_receipt import recover_closed_for_edit
-            candidate=recover_closed_for_edit(settled,scorer_results,state)
-            if candidate is None:
-                raise
-            evidence=settlement_evidence(state,candidate)
+            try:
+                if scorer_results is None:
+                    raise
+                from netrattler_scorer_result_receipt import recover_closed_for_edit
+                candidate=recover_closed_for_edit(settled,scorer_results,state)
+                if candidate is None:
+                    raise
+                evidence=settlement_evidence(state,candidate)
+            except ValueError as exc:
+                log("CANDIDATE_EDIT_DEFERRED: "+str(exc)[:150])
+                return EVIDENCE_DEFERRED if distinguish_evidence_deferral else False
             log("CANDIDATE_SCORER_RECOVERY_PROOF_VERIFIED: current-run exact native result")
         if (row.get("result") or {}).get("candidate_grades")==evidence:
             return True
