@@ -73,11 +73,35 @@ def fetch_apif_corner_quotes(home, away, day):
     return {ln: (o, s) for ln, (o, s, _) in best.items()}
 
 
-def observed_corner_receipts(home,away,day,*,now=None):
+def _native_competition_agrees(fx,league,league_id=None,league_identity=None,league_country=None):
+    """Exact competition proof from the fixture's own API-Football league; never fuzzy.
+
+    Mapped seed: same native id plus the existing expected (country, name)
+    identity, or expected country for legacy IDs. Unmapped seed: the label
+    must equal the native "Country - Name" exactly. Anything else fails closed.
+    """
+    native=fx.get("league") if isinstance(fx.get("league"),dict) else {}
+    nid,name,country=native.get("id"),native.get("name"),native.get("country")
+    if (type(nid) is not int or nid<=0 or not isinstance(name,str) or not name.strip()
+            or not isinstance(country,str) or not country.strip()):
+        return False
+    if league_id not in (None,""):
+        if str(nid)!=str(league_id):
+            return False
+        if league_identity is not None:
+            return (country,name)==tuple(league_identity)
+        return bool(league_country) and country==league_country
+    return str(league or "").strip()==f"{country} - {name}"
+
+
+def observed_corner_receipts(home,away,day,*,now=None,league=None,league_id=None,
+                             league_identity=None,league_country=None):
     """Use exact fixture IDs, source update timestamps and offered half-lines.
 
     Return only current, unambiguous pre-match observations. Keep the
-    legacy tuple API separate for historical/model use.
+    legacy tuple API separate for historical/model use. When a seed league
+    is supplied, the fixture must prove the same competition. A proven
+    contradiction never falls back to feed-only receipts.
     """
     from datetime import datetime,timezone,timedelta
     from zoneinfo import ZoneInfo
@@ -92,20 +116,36 @@ def observed_corner_receipts(home,away,day,*,now=None):
         except (TypeError,ValueError):
             return None
     matches=[]
+    contradicted=False
+    invalid_ids=set()
     for fx in _fixtures(str(day)):
         f=fx.get("fixture") or {}
         teams=fx.get("teams") or {}
         ht,at=teams.get("home") or {},teams.get("away") or {}
         ko=stamp(f.get("date"))
-        if (not ko or ko<=clock or ko.astimezone(ZoneInfo("Europe/Zurich")).date().isoformat()!=str(day)
-            or not f.get("id") or not ht.get("id") or not at.get("id") or ht["id"]==at["id"]
-            or not same_club(home,ht.get("name")) or not same_club(away,at.get("name"))
-            or (f.get("status") or {}).get("short") not in ("NS","TBD")):
+        ordered=same_club(home,ht.get("name")) and same_club(away,at.get("name"))
+        swapped=same_club(home,at.get("name")) and same_club(away,ht.get("name"))
+        valid=(ordered and ko is not None and ko>clock
+               and ko.astimezone(ZoneInfo("Europe/Zurich")).date().isoformat()==str(day)
+               and bool(f.get("id")) and bool(ht.get("id")) and bool(at.get("id")) and ht["id"]!=at["id"]
+               and (f.get("status") or {}).get("short") in ("NS","TBD"))
+        if valid and league is not None:
+            valid=_native_competition_agrees(fx,league,league_id,league_identity,league_country)
+        if not valid:
+            if league is not None:
+                if f.get("id"):
+                    invalid_ids.add(str(f["id"]))
+                if ordered or swapped:
+                    contradicted=True
             continue
         matches.append((f["id"],ht["id"],at["id"],ko))
     if len(set(matches))!=1:
+        if contradicted:
+            return {}
         # Free path: the 22bet/1xBet feed itself identifies the fixture (id, kickoff, observation time).
         return feed_corner_receipts(home,away,day,clock) if not matches else {}
+    if str(matches[0][0]) in invalid_ids:
+        return {}
     fid,hid,aid,ko=matches[0]
     if fid not in _ODDS_CACHE:
         _ODDS_CACHE[fid]=_get("/odds",{"fixture":fid})

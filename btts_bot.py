@@ -20945,7 +20945,10 @@ def analyze_corners_tip_simple(fixture, league, target_date=None):
     _corner_receipts = {}
     if env("NETRATTLER_ORIGINAL_ONLY", "0") == "1":
         from netrattler_apif_corner_quotes import observed_corner_receipts
-        _corner_receipts=observed_corner_receipts(fixture["home"],fixture["away"],target_date or date.today().isoformat())
+        _corner_receipts=observed_corner_receipts(
+            fixture["home"],fixture["away"],target_date or date.today().isoformat(),league=league,
+            league_id=API_FOOTBALL_LEAGUES.get(league),league_identity=API_FOOTBALL_LEAGUE_IDENTITIES.get(league),
+            league_country=API_FOOTBALL_LEAGUE_COUNTRIES.get(league))
         _corner_quotes={ln:(r["bookmaker_odds"],r["bookmaker"]) for ln,r in _corner_receipts.items()}
     else:
         _corner_quotes = _ntr_observed_corner_quotes(fixture, target_date)
@@ -21032,7 +21035,10 @@ def analyze_corners_tip(fixture, league, target_date=None):
     _corner_receipts = {}
     if env("NETRATTLER_ORIGINAL_ONLY", "0") == "1":
         from netrattler_apif_corner_quotes import observed_corner_receipts
-        _corner_receipts=observed_corner_receipts(fixture["home"],fixture["away"],target_date or date.today().isoformat())
+        _corner_receipts=observed_corner_receipts(
+            fixture["home"],fixture["away"],target_date or date.today().isoformat(),league=league,
+            league_id=API_FOOTBALL_LEAGUES.get(league),league_identity=API_FOOTBALL_LEAGUE_IDENTITIES.get(league),
+            league_country=API_FOOTBALL_LEAGUE_COUNTRIES.get(league))
         _corner_quotes={ln:(r["bookmaker_odds"],r["bookmaker"]) for ln,r in _corner_receipts.items()}
     else:
         _corner_quotes = _ntr_observed_corner_quotes(fixture, target_date)
