@@ -1534,3 +1534,113 @@ def test_scheduled_smaller_team_cap_keeps_complete_conflict_inventory_before_wri
     report,targets,players,corners,calls=cycle(200,87)
     assert report is None and len(targets)==85 and not players and not corners
     assert not any("fixture" in p for _,p in calls)
+
+
+@pytest.mark.parametrize("age, expects_refresh",[
+    (52.9, False), (53., True), (59.9, True), (60., True), (60.01, True),
+])
+def test_history_elapsed_minute_headroom_waits_for_normal_status_boundary(age,expects_refresh):
+    """Replay #402 quota counters, not an assumed actual inter-request age."""
+    import netrattler_apif_history as h
+    imp,now=_quota_importer(cap=200)
+    replies=[_refresh_reply(75000,449)]
+    replies.extend(_refresh_data(75000-i-(i==35),449-i) for i in range(1,36))
+    if expects_refresh:
+        # No minute reset needed: same observed minute remaining is enough.
+        replies.append(_refresh_reply(74964,414))
+    replies.append(_refresh_data(74963,413))
+    session=Mock();session.get.side_effect=replies
+    with patch.object(h.requests,"Session",return_value=session):
+        for n in range(35):
+            imp.api("/fixtures/players",{"fixture":n+1})
+        assert imp.calls==36 and imp.quota_guard.snapshot[1:4]==(74964,450,414)
+        old_started=imp.quota_guard.snapshot[-1]
+        now[0]=old_started+age
+        imp.api("/fixtures/players",{"fixture":36})
+    assert imp.calls==session.get.call_count==37+int(expects_refresh)
+    assert imp.quota_guard.refresh_attempts==int(expects_refresh)
+    if expects_refresh:
+        assert session.get.call_args_list[-2].args[0]==h.BASE+"/status"
+        assert now[0]>old_started+imp.quota_guard.MAX_SNAPSHOT_AGE
+    assert session.get.call_args.args[0]==h.BASE+"/fixtures/players"
+    assert imp.quota_guard.snapshot[1:4]==(74963,450,413)
+
+
+@pytest.mark.parametrize("left,minute_left,age,cap,pilot_cap,refreshes,reason",[
+    (74964,414,53.,3,None,0,"minute_reserve"),
+    (74964,414,53.,20,3,0,"minute_reserve"),
+    (74964,31,53.,20,None,0,"minute_reserve"),
+    (74964,414,53.,20,None,8,"minute_reserve"),
+    (11351,414,53.,20,None,0,"daily_reserve"),
+    (10950,32,3.,20,None,0,"minute_reserve"),
+    (74964,32,3.,20,None,0,"minute_reserve"),
+    (74964,414,-1.,20,None,0,"quota_snapshot_stale"),
+])
+def test_history_elapsed_headroom_never_waits_when_other_guards_block(
+        left,minute_left,age,cap,pilot_cap,refreshes,reason):
+    import netrattler_apif_history as h
+    imp,now=_quota_importer(cap=cap)
+    session=Mock();session.get.side_effect=[_refresh_reply(75000,449),_refresh_data(left,minute_left)]
+    with patch.object(h.requests,"Session",return_value=session):
+        imp.api("/fixtures/players",{"fixture":1})
+        if pilot_cap is not None:
+            imp._window_pilot_call_ceiling=pilot_cap
+        imp.quota_guard.refresh_attempts=refreshes
+        now[0]=imp.quota_guard.snapshot[-1]+age
+        before=now[0]
+        for _ in range(2):
+            with pytest.raises(h.HistoryQuotaPaused,match=reason):
+                imp.api("/fixtures/players",{"fixture":2})
+    assert now[0]==before
+    assert imp.calls==session.get.call_count==2
+    assert imp.quota_guard.refresh_attempts==refreshes
+
+
+def test_history_elapsed_headroom_never_waits_after_status_only():
+    import netrattler_apif_history as h
+    imp,now=_quota_importer()
+    imp.quota_guard.observe(_refresh_reply(75000,414),0,status=True)
+    now[0]=53.
+    with patch.object(h.requests,"Session") as factory:
+        for _ in range(2):
+            with pytest.raises(h.HistoryQuotaPaused,match="minute_reserve"):
+                imp.api("/fixtures/players",{"fixture":1})
+        factory.assert_not_called()
+    assert now[0]==53. and imp.calls==0 and imp.quota_guard.refresh_attempts==0
+
+
+@pytest.mark.parametrize("reply,reason",[
+    (Mock(status_code=403,ok=False),"provider_http_403"),
+    (_refresh_reply(74965,449),"quota_changed_reset_or_stale"),
+    (_quota_status(headers=_quota_headers(left=74964),current=37),"inconsistent_refresh_quota"),
+    (_refresh_reply(74964,31),"minute_reserve"),
+    (_quota_status(headers={}),"missing_or_invalid_quota_headers"),
+])
+def test_history_elapsed_headroom_requires_fresh_valid_status_before_any_data(reply,reason):
+    import netrattler_apif_history as h
+    imp,now=_quota_importer()
+    session=Mock();session.get.side_effect=[_refresh_reply(75000,449),_refresh_data(74964,414),reply]
+    with patch.object(h.requests,"Session",return_value=session):
+        imp.api("/fixtures/players",{"fixture":1})
+        now[0]=imp.quota_guard.snapshot[-1]+53.
+        for _ in range(2):
+            with pytest.raises(h.HistoryQuotaPaused,match=reason):
+                imp.api("/fixtures/players",{"fixture":2})
+    assert imp.calls==session.get.call_count==3
+    assert imp.quota_guard.refresh_attempts==1
+    assert session.get.call_args.args[0]==h.BASE+"/status"
+
+
+@pytest.mark.parametrize("jump,reason",[(0.,"minute_reserve"),(300.,"quota_snapshot_stale")])
+def test_history_elapsed_headroom_wait_does_not_authorize_if_clock_misses_boundary(jump,reason):
+    import netrattler_apif_history as h
+    imp,now=_quota_importer()
+    session=Mock();session.get.side_effect=[_refresh_reply(75000,449),_refresh_data(74964,414)]
+    with patch.object(h.requests,"Session",return_value=session):
+        imp.api("/fixtures/players",{"fixture":1})
+        now[0]=imp.quota_guard.snapshot[-1]+53.
+        imp.quota_guard.sleep=lambda _:now.__setitem__(0,now[0]+jump)
+        for _ in range(2):
+            with pytest.raises(h.HistoryQuotaPaused,match=reason):
+                imp.api("/fixtures/players",{"fixture":2})
+    assert imp.calls==session.get.call_count==2 and imp.quota_guard.refresh_attempts==0
