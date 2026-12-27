@@ -2563,12 +2563,13 @@ def player_stats_values(row: Dict[str, Any]) -> Dict[str, Optional[float]]:
     return {key: _observed_player_value(row, key) for key in _OBSERVED_STAT_COLUMNS}
 
 
-def find_player_stat(leg: Dict[str, Any], stats: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+def find_player_stat(leg: Dict[str, Any], stats: Sequence[Dict[str, Any]], *, consistent_participation: bool = False) -> Optional[Dict[str, Any]]:
     data = unpack(leg)
     wanted_player = str(anyv(data, ["player", "player_name", "selection"], ""))
     wanted_home, wanted_away, wanted_match = match_parts(leg)
     wanted_day = row_date(leg)
     best, best_score = None, 0.0
+    tied_participation = set()
     for row in stats:
         if row_date(row) != wanted_day:
             continue
@@ -2598,7 +2599,16 @@ def find_player_stat(leg: Dict[str, Any], stats: Sequence[Dict[str, Any]]) -> Op
         score = p_score * 0.78 + m_score * 0.22
         if score > best_score:
             best_score, best = score, row
+            tied_participation.clear()
+        if consistent_participation and score == best_score:
+            minutes = _observed_count(anyv(unpack(row), ["minutes", "minutes_played"], None))
+            tied_participation.add(minutes is not None and minutes > 0)
     if best and best_score >= 0.74:
+        # A tie in legacy identity score must not decide whether a standalone
+        # scorer has a measured appearance. Both permutations defer to the
+        # existing exact native receipt path, never to guessed participation.
+        if consistent_participation and len(tied_participation) > 1:
+            return None
         return best
     # Adjacent-day fallback requires an exact player name and BOTH teams.
     # A team-only log is insufficient; ambiguous fixture identities stay pending.
@@ -2998,10 +3008,11 @@ def settle_player_market(leg: Dict[str, Any], stats: Sequence[Dict[str, Any]], r
 
     if category == "ambiguous_booking":
         return "pending", "Player-Kartenmarkt nicht eindeutig definiert"
-    row = find_player_stat(leg, stats)
+    match_options = {"consistent_participation": True} if standalone_scorer and category == "score" else {}
+    row = find_player_stat(leg, stats, **match_options)
     if row is not None and category not in {"score_assist"} and not _has_observed_player_stat(row, category):
         # Mehrere Quellen fuer dieselbe Person/dasselbe Spiel: Zeile mit beobachtetem Wert bevorzugen.
-        alt = find_player_stat(leg, [r for r in stats if _has_observed_player_stat(r, category)])
+        alt = find_player_stat(leg, [r for r in stats if _has_observed_player_stat(r, category)], **match_options)
         if alt is not None:
             row = alt
     if not row:

@@ -182,6 +182,67 @@ class ExactPendingScorerTests(unittest.TestCase):
             settlement.collect_scorer_observations([native,wrong], settlement._scorer_conflict_keys([self.tip]),obs)
             self.assertFalse(settlement.scorer_measurements_conflict(self.tip,obs))
 
+    def test_scorer_participation_tie_defers_both_orders(self):
+        legacy_missing = self.old
+        native_positive = self.new
+        legacy_positive = {**self.old, "minutes": 90}
+        native_impossible = {**self.new, "minutes": 0}
+        for left, right, exact_grade in ((legacy_missing, native_positive, "win"),
+                                         ({**legacy_missing, "goals":1}, {**native_positive, "minutes":74}, "win"),
+                                         (legacy_positive, native_impossible, "pending")):
+            for rows in ([left,right], [right,left]):
+                obs = []
+                settlement.collect_scorer_observations(rows, settlement._scorer_conflict_keys([self.tip]), obs)
+                for kw in ({}, {"scorer_conflicts":obs}, {"scorer_observations":obs}):
+                    with self.subTest(exact_grade=exact_grade, first=rows[0]["minutes"], kwargs=list(kw)):
+                        got = settlement.settle_tip(self.tip, [self.canonical], rows, **kw)
+                        self.assertEqual(got["status"],"pending")
+                        self.assertNotIn(receipts.RECEIPT,got["raw"])
+                # Only the independent native receipt AND complete retained observations
+                # may recover a pending grade. Contradictory native 0-minute + goal stays pending.
+                results = [self.canonical,self.candidate(1)]
+                got = settlement.settle_tip(self.tip,results,rows,scorer_observations=obs)
+                self.assertEqual(got["status"],exact_grade)
+                self.assertEqual(receipts.RECEIPT in got["raw"],exact_grade=="win")
+                got = settlement.settle_tip(self.tip,results,rows,scorer_conflicts=obs)
+                self.assertEqual(got["status"],"pending")
+                self.assertNotIn(receipts.RECEIPT,got["raw"])
+                # Existing native receipt with broken tip identity cannot recover.
+                for key in ("player_id","fixture_id","player_team_id"):
+                    wrong = {**self.tip,key:999}
+                    missing = {k:v for k,v in self.tip.items() if k != key}
+                    for tip in (wrong, missing):
+                        out=settlement.settle_tip(tip,results,rows,scorer_observations=obs)
+                        self.assertEqual(out["status"],"pending")
+                        self.assertNotIn(receipts.RECEIPT,out["raw"])
+
+    def test_scorer_participation_tie_preserves_controls(self):
+        native = self.new
+        legacy = {**self.old,"minutes":90,"goals":1}
+        for other in (legacy,
+                      {**self.old,"player_name":"Unrelated Player"},
+                      {**self.old,"match_date":"2026-12-25"},
+                      {**self.old,"away_team":"Other Club"}):
+            for rows in ([native,other],[other,native]):
+                self.assertEqual(settlement.settle_tip(self.tip,[self.canonical],rows)["status"],"win")
+        # Two tied positively measured zero-goal rows retain LOSS.
+        native_zero={**native,"goals":0}
+        legacy_zero={**legacy,"goals":0}
+        for rows in ([native_zero,legacy_zero],[legacy_zero,native_zero]):
+            self.assertEqual(settlement.settle_tip(self.tip,[self.canonical],rows)["status"],"loss")
+        # Default matching semantics and non-scorer grades do not change.
+        self.assertIs(settlement.find_player_stat(self.tip,[self.old,native]),self.old)
+        self.assertIs(settlement.find_player_stat(self.tip,[native,self.old]),native)
+        self.assertEqual(settlement.settle_player_market(self.tip,[native,self.old],self.canonical)[0],"win")
+        # Adjacent-day exact name/both clubs/native event fallback unchanged.
+        adjacent = {**native, "match_date":"2026-12-25"}
+        for flag in (False, True):
+            self.assertIs(settlement.find_player_stat(self.tip,[adjacent]),adjacent)
+            self.assertEqual(settlement.settle_player_market(self.tip,[adjacent],self.canonical,standalone_scorer=flag)[0],"win")
+            different_event = {**adjacent,"event_id":"456"}
+            self.assertIsNone(settlement.find_player_stat(self.tip,[adjacent,different_event]))
+            self.assertEqual(settlement.settle_player_market(self.tip,[adjacent,different_event],self.canonical,standalone_scorer=True)[0],"pending")
+
     def test_observation_retrieval_completeness(self):
         from types import SimpleNamespace
         def response(rows, content_range, status=200):
