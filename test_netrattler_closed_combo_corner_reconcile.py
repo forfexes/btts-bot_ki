@@ -21,27 +21,31 @@ import netrattler_candidate_dispatch as dispatch
 
 DAY = "2026-12-23"
 CORNER = {"match": "Olympiakos Piraeus vs AEK Athens FC", "market": "corners", "tip": "Over 9.5 Ecken",
-          "selection": "Over 9.5 Ecken", "line": 9.5, "fixture_id": "1593376", "fixture_provider": "api-football",
-          "home_id": "553", "away_id": "575", "kickoff": "2026-12-23T19:30:00+00:00",
-          "quote_id": "1593376:8:45:over:9.5"}
+          "selection": "Over 9.5 Ecken", "side": "over", "line": 9.5, "fixture_id": "1593376",
+          "fixture_provider": "api-football", "home_id": "553", "away_id": "575",
+          "kickoff": "2026-12-23T18:00:00+00:00", "quote_id": "1593376:11:45:over:9.5", "odds": 2.07}
 LEGS = [
-    {"match": "Uthai Thani vs Buriram United", "market": "corners", "tip": "Over 9.5 Ecken", "line": 9.5,
-     "fixture_id": "1598121", "fixture_provider": "api-football", "quote_id": "1598121:8:45:over:9.5"},
-    {"match": "Persib Bandung vs Bhayangkara", "market": "over_goals", "tip": "Over 2.5 Tore", "line": 2.5,
-     "fixture_id": "1622897", "fixture_provider": "api-football", "quote_id": "1622897:8:5:over:2.5"},
+    {"match": "Uthai Thani vs Buriram United", "market": "corners", "tip": "Over 9.5 Ecken",
+     "selection": "Over 9.5 Ecken", "side": "over", "line": 9.5, "fixture_id": "1598121",
+     "fixture_provider": "api-football", "home_id": "10088", "away_id": "2780",
+     "kickoff": "2026-12-23T12:00:00+00:00", "quote_id": "1598121:8:45:over:9.5", "odds": 1.95},
+    {"match": "Persib Bandung vs Bhayangkara", "market": "over25", "tip": "YES", "selection": "YES", "side": "yes",
+     "line": 2.5, "fixture_id": "1622897", "fixture_provider": "api-football", "home_id": "2445",
+     "away_id": "2443", "kickoff": "2026-12-23T12:00:00+00:00", "quote_id": "1622897:4:5:over 2.5", "odds": 1.6},
     CORNER,
 ]
 RAW = {"telegram_edit_ok": False, "telegram_edit_attempts": 4,
        "telegram_edit_error": "candidate original image update deferred", "strict_match": True}
+REASON = "1/3 Legs gewonnen · 1 verloren · 1 offen"
 
 
-def closed_combo(**over):
+def closed_combo(group="combo_multi", key="builder_legs", **over):
     row = {
         "settlement_id": "8ee4ee403421ced840b8c47a8ba069e338a4c812",
-        "tip_id": "combo_3leg_2026-12-23_77ade49cf9e4", "market_group": "combo", "status": "loss",
+        "tip_id": "combo_3leg_2026-12-23_77ade49cf9e4", "market_group": group, "status": "loss",
         "tip_date": DAY, "settled_at": "2026-12-23T19:42:00+00:00", "profit": None, "roi": None,
-        "reason": "1/3 Legs gewonnen · 1 verloren · 1 offen", "raw": copy.deepcopy(RAW),
-        "tip_payload": {"date": DAY, "market": "combo", "match": "Combo", "legs": copy.deepcopy(LEGS),
+        "reason": REASON, "raw": copy.deepcopy(RAW),
+        "tip_payload": {"date": DAY, "market": "combo", "match": "Combo", key: copy.deepcopy(LEGS),
                         "telegram_msg_id": 4010, "telegram_chat_id": "-1003941463079", "message_text": "Combo"},
         "legs_payload": [
             {"leg": copy.deepcopy(LEGS[0]), "status": "win", "reason": "Corners 10",
@@ -59,9 +63,13 @@ def closed_combo(**over):
 def with_corner_leg(**leg_over):
     row = closed_combo()
     leg = dict(CORNER, **leg_over)
+    leg = {k: v for k, v in leg.items() if v is not _DROP}
     row["legs_payload"][2]["leg"] = leg
-    row["tip_payload"]["legs"][2] = copy.deepcopy(leg)
+    row["tip_payload"]["builder_legs"][2] = copy.deepcopy(leg)
     return row
+
+
+_DROP = object()
 
 
 def mr(**over):
@@ -195,13 +203,13 @@ class Denials(unittest.TestCase):
 
     def test_stored_leg_differs_from_original_selection(self):
         row = closed_combo()
-        row["tip_payload"]["legs"][2] = dict(CORNER, quote_id="1593376:9:45:over:9.5")
+        row["tip_payload"]["builder_legs"][2] = dict(CORNER, quote_id="1593376:9:45:over:9.5")
         self.assert_skip(existing=[row])
 
     # parent / legacy proofs
     def test_parent_not_lost_combo_or_busy(self):
         for over in ({"status": "win"}, {"status": "pending"}, {"market_group": "builder"},
-                     {"market_group": "combo_multi"}):
+                     {"market_group": "corners"}, {"market_group": None}):
             self.assert_skip(existing=[closed_combo(**over)])
         self.assert_skip(busy={"combo_3leg_2026-12-23_77ade49cf9e4"})
 
@@ -222,6 +230,103 @@ class Denials(unittest.TestCase):
         row = closed_combo()
         row["legs_payload"][1] = dict(row["legs_payload"][1], status="pending", result_fixture_id="", result_source="")
         self.assertEqual(reconcile([row], [mr(), ch(home_corners=6, away_corners=6)]), [])
+
+
+class RealShapeAndReview(unittest.TestCase):
+    def assert_skip(self, existing=None, rows=None):
+        self.assertEqual(reconcile(existing, rows), [])
+
+    def test_real_4010_combo_multi_builder_legs_positive(self):
+        row = closed_combo()                       # combo_multi, builder_legs, no legs key
+        self.assertNotIn("legs", row["tip_payload"])
+        self.assertEqual([x["leg"] for x in row["legs_payload"]], row["tip_payload"]["builder_legs"])
+        (_, body), = reconcile([row])
+        self.assertEqual([x["status"] for x in body["legs_payload"]], ["win", "loss", "loss"])
+        self.assertEqual(body["reason"], "1/3 Legs gewonnen · 2 verloren · 0 offen")
+        state = {"family": "combo", "original": {"legs": [
+            {"fixture_id": "1598121", "quote_id": "1598121:8:45:over:9.5"},
+            {"fixture_id": "1622897", "quote_id": "1622897:4:5:over 2.5"},
+            {"fixture_id": "1593376", "quote_id": "1593376:11:45:over:9.5"}]}}
+        evidence = dispatch.settlement_evidence(state, dict(row, **body))
+        self.assertEqual([x["status"] for x in evidence["legs"]], ["won", "lost", "lost"])
+
+    def test_plain_combo_with_legs_key_still_supported(self):
+        self.assertEqual(len(reconcile([closed_combo(group="combo", key="legs")])), 1)
+
+    def test_contradictory_original_alternatives(self):
+        row = closed_combo()
+        row["tip_payload"]["legs"] = copy.deepcopy(LEGS[:2])
+        self.assert_skip(existing=[row])
+        row = closed_combo()
+        row["tip_payload"]["legs"] = copy.deepcopy(LEGS)   # identical alternative is not a contradiction
+        self.assertEqual(len(reconcile([row])), 1)
+        row = closed_combo()
+        del row["tip_payload"]["builder_legs"]
+        self.assert_skip(existing=[row])
+
+    def test_side_must_be_explicit_over(self):
+        for side in (_DROP, "", "under", "yes", "OVER2"):
+            self.assert_skip(existing=[with_corner_leg(side=side)])
+
+    def test_tip_and_selection_each_exact_over_line_ecken(self):
+        for over in ({"tip": "Over 9.5"}, {"selection": "Over 9.5 Corners"}, {"tip": _DROP},
+                     {"selection": "Over 10.5 Ecken"}, {"tip": "Over 9.5 Ecken Home"}, {"selection": "Under 9.5 Ecken"}):
+            self.assert_skip(existing=[with_corner_leg(**over)])
+        self.assertEqual(len(reconcile([with_corner_leg(tip=" over 9.5 ecken ", selection="OVER 9.5 ECKEN")])), 1)
+
+    def test_no_team_or_player_hints(self):
+        for over in ({"team": "Olympiakos Piraeus"}, {"player": "X"}, {"selection_team": "AEK Athens FC"}):
+            self.assert_skip(existing=[with_corner_leg(**over)])
+
+    def test_strict_raw_ordered_names_keep_women_designators(self):
+        women = dict(home_team="Olympiakos Piraeus W", away_team="AEK Athens FC W")
+        self.assert_skip(rows=[mr(**women), ch(**women)])
+        self.assert_skip(existing=[with_corner_leg(match="Olympiakos Piraeus W vs AEK Athens FC W")])
+        self.assert_skip(rows=[mr(home_team="Olympiacos"), ch()])
+        self.assert_skip(existing=[with_corner_leg(match="Olympiakos Piraeus - AEK Athens FC")])
+
+    def test_team_ids_required_and_distinct(self):
+        for over in ({"home_id": _DROP}, {"away_id": ""}, {"home_id": "575"}, {"away_id": "57x"}):
+            self.assert_skip(existing=[with_corner_leg(**over)])
+
+    def test_line_required(self):
+        self.assert_skip(existing=[with_corner_leg(line=_DROP)])
+
+    def test_stored_loss_must_already_be_proved(self):
+        row = closed_combo()
+        row["legs_payload"][1] = dict(row["legs_payload"][1], status="win")
+        row["reason"] = "2/3 Legs gewonnen · 0 verloren · 1 offen"
+        self.assert_skip(existing=[row])
+
+    def test_reason_must_match_stored_legs_exactly(self):
+        for reason in ("1/3 Legs gewonnen · 1 verloren", "1/3 Legs gewonnen · 1 verloren · 1 offen ", "", None):
+            self.assert_skip(existing=[closed_combo(reason=reason)])
+
+    def test_pending_leg_must_have_empty_result_identity(self):
+        for over in ({"result_source": "x"}, {"result_fixture_id": "1593376"}):
+            row = closed_combo()
+            row["legs_payload"][2] = dict(row["legs_payload"][2], **over)
+            self.assert_skip(existing=[row])
+
+    def test_strict_match_must_be_proved(self):
+        for raw in ({}, {"strict_match": "true"}, {"strict_match": 1}, None):
+            self.assert_skip(existing=[closed_combo(raw=raw)])
+
+    def test_allowlist_default_empty_and_attempt_gate_unchanged(self):
+        self.assertEqual(s.RECONCILED_EDIT_ALLOW, frozenset())
+        row, body = reconcile()[0]
+        done = dict(row, **body)
+        self.assertTrue(s._reconciled(done))
+        with patch.object(s, "RECONCILED_EDIT_ALLOW", frozenset({done["settlement_id"]})):
+            self.assertFalse(s._reconciled(done))
+            calls = []
+            with patch.object(s, "TODAY", date(2026, 12, 24)), \
+                    patch.object(s, "edit_original_tip", lambda r, **k: calls.append(r) or True), \
+                    patch.object(s, "_save_tip_edit_receipt", lambda *a: None), patch.object(s, "log", lambda *a, **k: None):
+                self.assertEqual(s.retry_unedited_originals([done], []), (0, 0))   # attempts=4 still blocks
+                fresh = dict(done, raw={"telegram_edit_ok": False, "telegram_edit_attempts": 0, "strict_match": True})
+                self.assertEqual(s.retry_unedited_originals([fresh], []), (1, 1))  # explicit + normal rules
+            self.assertEqual(len(calls), 1)
 
 
 class GuardedApply(unittest.TestCase):
@@ -274,6 +379,17 @@ class GuardedApply(unittest.TestCase):
         big = dict(row, legs_payload=row["legs_payload"] + [{"pad": "x" * s.CAS_FILTER_MAX}])
         done, calls = self.run_apply(self.Response(200, []), [(big, body)])
         self.assertEqual((done, calls), (0, []))
+
+    def test_cas_size_counts_url_encoding(self):
+        row, body = reconcile()[0]
+        raw_len = len(json.dumps(row["legs_payload"], ensure_ascii=False, separators=(",", ":")))
+        pad = (s.CAS_FILTER_MAX - raw_len) // 3   # "ö" grows to 6 encoded chars, so raw stays < limit
+        big = dict(row, legs_payload=row["legs_payload"] + [{"p": "ö" * pad}])
+        self.assertLess(len(json.dumps(big["legs_payload"], ensure_ascii=False, separators=(",", ":"))), s.CAS_FILTER_MAX)
+        done, calls = self.run_apply(self.Response(200, []), [(big, body)])
+        self.assertEqual((done, calls), (0, []))
+        self.assertLess(len(urlencode({"legs_payload": "eq." + json.dumps(row["legs_payload"], ensure_ascii=False,
+                                                                          separators=(",", ":"))})), s.CAS_FILTER_MAX)
 
 
 class NoEditOrRetry(unittest.TestCase):

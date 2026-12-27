@@ -32,6 +32,7 @@ from functools import lru_cache
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import requests
+from urllib.parse import quote as _url_quote
 
 try:
     from netrattler_identity_hub import teams_match as _identity_teams_match
@@ -3723,6 +3724,9 @@ def send_roi_report(history):
 
 
 RECONCILED_MARK = "closed_combo_corner_snapshot"
+_LEG_KEYS = ("legs", "builder_legs", "combo_legs", "selections", "legs_payload")
+# Explicit per-settlement authorization for a later image repair (default none); attempt gates stay.
+RECONCILED_EDIT_ALLOW = frozenset(x.strip() for x in os.getenv("SETTLEMENT_RECONCILED_EDIT_ALLOW", "").split(",") if x.strip())
 _FINISHED = {"finished", "ft"}
 _CORNER_QUOTE = re.compile(r"([1-9][0-9]{0,18}):([1-9][0-9]{0,9}):([1-9][0-9]{0,9}):over:(\d{1,2}\.5)")
 
@@ -3754,9 +3758,10 @@ def _native_corner_leg_identity(leg: Dict[str, Any]) -> Optional[Tuple[str, floa
             or not (6.5 <= float(line) <= 14.5 and float(line) % 1 == .5)
             or float(quote.group(4)) != float(line)):
         return None
-    text = norm(" ".join(str(leg.get(k) or "") for k in ("tip", "selection")))
-    if (f" {norm(f'over {float(line)}')} " not in f" {text} " or "under" in text
-            or str(leg.get("market") or "") != "corners"):
+    expected = f"over {float(line):g} ecken"
+    if (str(leg.get("market") or "") != "corners" or str(leg.get("side") or "").strip().casefold() != "over"
+            or any(str(leg.get(k) or "").strip().casefold() != expected for k in ("tip", "selection"))
+            or any(str(leg.get(k) or "").strip() for k in ("team", "player", "selection_team"))):
         return None
     if not all(str(leg.get(k) or "").isdigit() for k in ("home_id", "away_id")) or leg["home_id"] == leg["away_id"]:
         return None
@@ -3769,11 +3774,23 @@ def _native_corner_leg_identity(leg: Dict[str, Any]) -> Optional[Tuple[str, floa
     return fid, float(line), kickoff
 
 
+def _raw_pair(value: Any) -> Optional[Tuple[str, str]]:
+    parts = str(value or "").split(" vs ")
+    if len(parts) != 2 or not all(p.strip() for p in parts):
+        return None
+    return parts[0].strip().casefold(), parts[1].strip().casefold()
+
+
+def _row_pair(row: Dict[str, Any]) -> Tuple[str, str]:
+    return (str(row.get("home_team") or "").strip().casefold(), str(row.get("away_team") or "").strip().casefold())
+
+
 def _native_corner_leg_result(leg: Dict[str, Any], rows: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """One exact API-Football fixture: match_results FT row + corner-history row, same id/day/order/FT."""
     identity = _native_corner_leg_identity(leg)
+    pair = _raw_pair(leg.get("match"))
     home, away, _ = match_parts(leg)
-    if identity is None or not (home and away):
+    if identity is None or pair is None or not (home and away):
         return None
     fid, _, kickoff = identity
     day = kickoff.astimezone(timezone.utc).date().isoformat()
@@ -3792,8 +3809,7 @@ def _native_corner_leg_result(leg: Dict[str, Any], rows: Sequence[Dict[str, Any]
     if None in ft or ft != goals or None in corners:
         return None
     for row in (mr[0], ch[0]):
-        h, a, _, _ = score_row(row)
-        if row_date(row) != day or not (_strict_team_match(home, h) and _strict_team_match(away, a)):
+        if row_date(row) != day or _row_pair(unpack(row)) != pair:
             return None
     # Any other loaded row of this ordered fixture/day: no other native id, no other FT.
     for row in rows:
@@ -3811,6 +3827,8 @@ def _native_corner_leg_result(leg: Dict[str, Any], rows: Sequence[Dict[str, Any]
 
 
 def _reconciled(row: Dict[str, Any]) -> bool:
+    if str(row.get("settlement_id") or "") in RECONCILED_EDIT_ALLOW:
+        return False
     return any(isinstance(x, dict) and x.get("reconciled") == RECONCILED_MARK for x in row.get("legs_payload") or [])
 
 
@@ -3825,11 +3843,18 @@ def reconcile_closed_combo_corner_legs(existing: Sequence[Dict[str, Any]],
     busy = {str(t) for t in busy_tip_ids}
     out = []
     for row in existing:
-        if (row.get("market_group") != "combo" or normalized_status(row.get("status")) != "loss"
+        if (row.get("market_group") not in {"combo", "combo_multi"} or normalized_status(row.get("status")) != "loss"
                 or str(row.get("tip_id") or "") in busy):
             continue
+        raw = row.get("raw") if isinstance(row.get("raw"), dict) else {}
+        if raw.get("strict_match") is not True:
+            continue
         legs = row.get("legs_payload")
-        originals = (row.get("tip_payload") or {}).get("legs")
+        payload = row.get("tip_payload") if isinstance(row.get("tip_payload"), dict) else {}
+        alternatives = [_legs_of_raw({key: payload[key]}) for key in _LEG_KEYS if key in payload]
+        if not alternatives or any(alt != alternatives[0] for alt in alternatives):
+            continue  # missing or contradictory original selections
+        originals = legs_of(payload)
         if (not isinstance(legs, list) or not isinstance(originals, list) or len(legs) != len(originals)
                 or not legs or not all(isinstance(x, dict) and isinstance(x.get("leg"), dict) for x in legs)):
             continue
@@ -3837,6 +3862,12 @@ def reconcile_closed_combo_corner_legs(existing: Sequence[Dict[str, Any]],
         if any(x["leg"] != o for x, o in zip(legs, originals)):
             continue
         if any(x.get("status") not in {"win", "loss", "pending"} for x in legs):
+            continue
+        before = Counter(x.get("status") for x in legs)
+        if not before["loss"] or str(row.get("reason") or "") != (
+                f"{before['win']}/{len(legs)} Legs gewonnen · {before['loss']} verloren · {before['pending']} offen"):
+            continue  # the stored LOSS must already be proved by another leg
+        if any(x.get("status") == "pending" and (x.get("result_source") or x.get("result_fixture_id")) for x in legs):
             continue
         if any(x.get("status") != "pending" and (
                 str(x.get("result_fixture_id") or "") != str(x["leg"].get("fixture_id") or "")
@@ -3879,7 +3910,7 @@ def apply_closed_combo_corner_legs(pairs: Sequence[Tuple[Dict[str, Any], Dict[st
     for row, patch in pairs:
         sid = str(row.get("settlement_id") or "")
         old_legs = json.dumps(row.get("legs_payload"), ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-        if not sid or len(old_legs) > CAS_FILTER_MAX:
+        if not sid or len(_url_quote(f"eq.{old_legs}", safe="")) > CAS_FILTER_MAX:
             continue  # no defensible compare-and-swap filter: leave the row untouched
         try:
             response = requests.patch(
