@@ -32,6 +32,7 @@ from functools import lru_cache
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import requests
+from urllib.parse import quote as _url_quote
 
 try:
     from netrattler_identity_hub import teams_match as _identity_teams_match
@@ -1179,6 +1180,8 @@ def retry_unedited_originals(existing: Sequence[Dict[str, Any]], newly_closed: S
             continue
         if row.get("market_group") == "builder" and not BUILDER_RESULT_IN_TIP:
             continue
+        if _reconciled(row):
+            continue  # snapshot-completed legs are data only, never an image repair candidate
         raw = row.get("raw") if isinstance(row.get("raw"), dict) else {}
         if raw.get("telegram_edit_ok"):
             continue
@@ -1728,6 +1731,9 @@ def _adjacent_db_results(dates: Sequence[str], wanted: Dict[str, List[Tuple[str,
     return rows_out
 
 
+PRE_DEDUP_RESULTS: List[Dict[str, Any]] = []
+
+
 def load_results(dates: Sequence[str], tips: Optional[Sequence[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
     output: List[Dict[str, Any]] = []
     min_db_rows = int(os.getenv("RESULT_PUBLIC_FALLBACK_IF_DB_ROWS_LT", "5"))
@@ -1775,6 +1781,8 @@ def load_results(dates: Sequence[str], tips: Optional[Sequence[Dict[str, Any]]] 
             output.extend(public)
             log(f"Public Results {day}: {len(public)}")
     output.extend(_adjacent_db_results(dates, wanted))
+    # Pure snapshot of this run's loaded rows before name/score dedup; no extra reads.
+    PRE_DEDUP_RESULTS[:] = [dict(row) for row in output]
     seen: Dict[Any, Dict[str, Any]] = {}
     clean = []
     for row in output:
@@ -3715,6 +3723,212 @@ def send_roi_report(history):
     return None
 
 
+RECONCILED_MARK = "closed_combo_corner_snapshot"
+_LEG_KEYS = ("legs", "builder_legs", "combo_legs", "selections", "legs_payload")
+# Explicit per-settlement authorization for a later image repair (default none); attempt gates stay.
+RECONCILED_EDIT_ALLOW = frozenset(x.strip() for x in os.getenv("SETTLEMENT_RECONCILED_EDIT_ALLOW", "").split(",") if x.strip())
+_FINISHED = {"finished", "ft"}
+_CORNER_QUOTE = re.compile(r"([1-9][0-9]{0,18}):([1-9][0-9]{0,9}):([1-9][0-9]{0,9}):over:(\d{1,2}\.5)")
+
+
+def _exact_int(value: Any) -> Optional[int]:
+    return value if type(value) is int and value >= 0 else None
+
+
+def _native_ids(row: Dict[str, Any]) -> set:
+    data = unpack(row)
+    table = data.get("_result_table")
+    if table == "netrattler_api_corner_history":
+        value = data.get("fixture_id")
+    elif table == "match_results" and str(data.get("source") or "").casefold() == "apifootball":
+        value = data.get("event_id")
+    else:
+        value = data.get("fixture_id") or data.get("event_id")
+    value = str(value or "").strip()
+    return {value} if value else set()
+
+
+def _native_corner_leg_identity(leg: Dict[str, Any]) -> Optional[Tuple[str, float, Any]]:
+    """Only the leg's own stored API-Football corner receipt; no parent/tip defaults."""
+    fid = str(leg.get("fixture_id") or "").strip()
+    quote = _CORNER_QUOTE.fullmatch(str(leg.get("quote_id") or "").strip())
+    line = leg.get("line")
+    if (leg.get("fixture_provider") != "api-football" or not quote or quote.group(1) != fid
+            or type(line) not in (int, float) or isinstance(line, bool)
+            or not (6.5 <= float(line) <= 14.5 and float(line) % 1 == .5)
+            or float(quote.group(4)) != float(line)):
+        return None
+    expected = f"over {float(line):g} ecken"
+    if (str(leg.get("market") or "") != "corners" or str(leg.get("side") or "").strip().casefold() != "over"
+            or any(str(leg.get(k) or "").strip().casefold() != expected for k in ("tip", "selection"))
+            or any(str(leg.get(k) or "").strip() for k in ("team", "player", "selection_team"))):
+        return None
+    if not all(str(leg.get(k) or "").isdigit() for k in ("home_id", "away_id")) or leg["home_id"] == leg["away_id"]:
+        return None
+    try:
+        kickoff = datetime.fromisoformat(str(leg.get("kickoff") or "").strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if kickoff.tzinfo is None or kickoff.utcoffset() is None:
+        return None
+    return fid, float(line), kickoff
+
+
+def _raw_pair(value: Any) -> Optional[Tuple[str, str]]:
+    parts = str(value or "").split(" vs ")
+    if len(parts) != 2 or not all(p.strip() for p in parts):
+        return None
+    return parts[0].strip().casefold(), parts[1].strip().casefold()
+
+
+def _row_pair(row: Dict[str, Any]) -> Tuple[str, str]:
+    return (str(row.get("home_team") or "").strip().casefold(), str(row.get("away_team") or "").strip().casefold())
+
+
+def _native_corner_leg_result(leg: Dict[str, Any], rows: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """One exact API-Football fixture: match_results FT row + corner-history row, same id/day/order/FT."""
+    identity = _native_corner_leg_identity(leg)
+    pair = _raw_pair(leg.get("match"))
+    home, away, _ = match_parts(leg)
+    if identity is None or pair is None or not (home and away):
+        return None
+    fid, _, kickoff = identity
+    day = kickoff.astimezone(timezone.utc).date().isoformat()
+    related = [row for row in rows if fid in _native_ids(row)]
+    mr = [r for r in related if unpack(r).get("_result_table") == "match_results"
+          and str(unpack(r).get("source") or "").casefold() == "apifootball"]
+    ch = [r for r in related if unpack(r).get("_result_table") == "netrattler_api_corner_history"]
+    if len(mr) != 1 or len(ch) != 1 or len(related) != 2:
+        return None
+    mrow, crow = unpack(mr[0]), unpack(ch[0])
+    if str(mrow.get("status") or "").strip().casefold() not in _FINISHED:
+        return None
+    ft = (_exact_int(mrow.get("home_score")), _exact_int(mrow.get("away_score")))
+    goals = (_exact_int(crow.get("home_goals")), _exact_int(crow.get("away_goals")))
+    corners = (_exact_int(crow.get("home_corners")), _exact_int(crow.get("away_corners")))
+    if None in ft or ft != goals or None in corners:
+        return None
+    for row in (mr[0], ch[0]):
+        if row_date(row) != day or _row_pair(unpack(row)) != pair:
+            return None
+    # Any other loaded row of this ordered fixture/day: no other native id, no other FT.
+    for row in rows:
+        if row is mr[0] or row is ch[0]:
+            continue
+        h, a, hs, aw = score_row(row)
+        if row_date(row) != day or not (_strict_team_match(home, h) and _strict_team_match(away, a)):
+            continue
+        if _native_ids(row) - {fid} or (hs is not None and aw is not None and (hs, aw) != ft):
+            return None
+    h, a, _, _ = score_row(ch[0])
+    return {"home": h, "away": a, "home_score": ft[0], "away_score": ft[1],
+            "home_corners": corners[0], "away_corners": corners[1],
+            "raw": ch[0], "result_source": "netrattler_api_corner_history"}
+
+
+def _reconciled(row: Dict[str, Any]) -> bool:
+    if str(row.get("settlement_id") or "") in RECONCILED_EDIT_ALLOW:
+        return False
+    return any(isinstance(x, dict) and x.get("reconciled") == RECONCILED_MARK for x in row.get("legs_payload") or [])
+
+
+def reconcile_closed_combo_corner_legs(existing: Sequence[Dict[str, Any]],
+                                       rows: Sequence[Dict[str, Any]],
+                                       busy_tip_ids: Any = ()) -> List[Tuple[Dict[str, Any], Dict[str, Any]]]:
+    """Pure: complete pending exact corner legs of already LOST combos from loaded native rows.
+
+    Never changes parent status, profit/ROI, Telegram receipts or other legs.
+    Returns (existing_row, patch) pairs; no reads, no writes.
+    """
+    busy = {str(t) for t in busy_tip_ids}
+    out = []
+    for row in existing:
+        if (row.get("market_group") not in {"combo", "combo_multi"} or normalized_status(row.get("status")) != "loss"
+                or str(row.get("tip_id") or "") in busy):
+            continue
+        raw = row.get("raw") if isinstance(row.get("raw"), dict) else {}
+        if raw.get("strict_match") is not True:
+            continue
+        legs = row.get("legs_payload")
+        payload = row.get("tip_payload") if isinstance(row.get("tip_payload"), dict) else {}
+        alternatives = [_legs_of_raw({key: payload[key]}) for key in _LEG_KEYS if key in payload]
+        if not alternatives or any(alt != alternatives[0] for alt in alternatives):
+            continue  # missing or contradictory original selections
+        originals = legs_of(payload)
+        if (not isinstance(legs, list) or not isinstance(originals, list) or len(legs) != len(originals)
+                or not legs or not all(isinstance(x, dict) and isinstance(x.get("leg"), dict) for x in legs)):
+            continue
+        # Stored legs must be the original selections; proved legs must carry their own exact id.
+        if any(x["leg"] != o for x, o in zip(legs, originals)):
+            continue
+        if any(x.get("status") not in {"win", "loss", "pending"} for x in legs):
+            continue
+        before = Counter(x.get("status") for x in legs)
+        if not before["loss"] or str(row.get("reason") or "") != (
+                f"{before['win']}/{len(legs)} Legs gewonnen · {before['loss']} verloren · {before['pending']} offen"):
+            continue  # the stored LOSS must already be proved by another leg
+        if any(x.get("status") == "pending" and (x.get("result_source") or x.get("result_fixture_id")) for x in legs):
+            continue
+        if any(x.get("status") != "pending" and (
+                str(x.get("result_fixture_id") or "") != str(x["leg"].get("fixture_id") or "")
+                or not str(x.get("result_fixture_id") or "") or not str(x.get("result_source") or "").strip())
+               for x in legs):
+            continue
+        new_legs = [dict(x) for x in legs]
+        changed = False
+        for item in new_legs:
+            if item.get("status") != "pending":
+                continue
+            leg = item["leg"]
+            result = _native_corner_leg_result(leg, rows)
+            if result is None:
+                continue
+            merged = {"date": row.get("tip_date"), **leg}
+            status, reason = settle_player_market(merged, [], result)
+            if status not in {"win", "loss"}:
+                continue
+            item.update(status=status, reason=reason, result_source=result["result_source"],
+                        result_fixture_id=str(leg["fixture_id"]), reconciled=RECONCILED_MARK)
+            changed = True
+        if not changed:
+            continue
+        counts = Counter(x.get("status") for x in new_legs)
+        recomputed = "loss" if counts["loss"] else "pending" if counts["pending"] else "win"
+        if recomputed != "loss":
+            continue
+        reason = f"{counts['win']}/{len(new_legs)} Legs gewonnen · {counts['loss']} verloren · {counts['pending']} offen"
+        out.append((row, {"legs_payload": new_legs, "reason": reason}))
+    return out
+
+
+CAS_FILTER_MAX = 6000
+
+
+def apply_closed_combo_corner_legs(pairs: Sequence[Tuple[Dict[str, Any], Dict[str, Any]]]) -> int:
+    """Compare-and-swap PATCH of legs_payload/reason only on the exact old stored row."""
+    done = 0
+    for row, patch in pairs:
+        sid = str(row.get("settlement_id") or "")
+        old_legs = json.dumps(row.get("legs_payload"), ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        if not sid or len(_url_quote(f"eq.{old_legs}", safe="")) > CAS_FILTER_MAX:
+            continue  # no defensible compare-and-swap filter: leave the row untouched
+        try:
+            response = requests.patch(
+                f"{SUPABASE_URL}/rest/v1/netrattler_settlements", headers=headers("return=representation"),
+                params={"settlement_id": f"eq.{sid}", "status": "eq.loss",
+                        "reason": f"eq.{row.get('reason') or ''}", "legs_payload": f"eq.{old_legs}",
+                        "select": "settlement_id,status,reason,legs_payload"},
+                data=json.dumps(patch, ensure_ascii=False, default=str), timeout=20)
+            body = response.json() if response.status_code == 200 else None
+        except Exception:
+            body = None
+        if (isinstance(body, list) and len(body) == 1 and body[0].get("settlement_id") == sid
+                and body[0].get("status") == "loss" and body[0].get("legs_payload") == patch["legs_payload"]
+                and body[0].get("reason") == patch["reason"]):
+            done += 1
+    return done
+
+
 def refreshable_closed_builders(existing):
     """A lost builder can still have unresolved legs; keep grading those legs."""
     cutoff = (TODAY - timedelta(days=7)).isoformat()
@@ -3954,6 +4168,9 @@ def main() -> None:
                                                     "samples": {k: CHANGED_SETTLEMENT_SAMPLES.get(k) for k, _ in top[:4]}}}))
         except Exception:
             pass
+    combo_legs = reconcile_closed_combo_corner_legs(existing, PRE_DEDUP_RESULTS, {str(x.get("tip_id")) for x in settled})
+    if combo_legs:
+        log(f"Closed combo corner legs completed: {apply_closed_combo_corner_legs(combo_legs)}/{len(combo_legs)}")
     stale_voids = [row for row in settled if row["status"] == "void" and _writes_to_source(row)][:300]
     for row in stale_voids:  # idempotent: keeps tips.status in sync with the settlement (no Telegram edit)
         update_source_tip(row)
@@ -3961,7 +4178,8 @@ def main() -> None:
         log(f"Stale-VOIDs in tips synchronisiert: {len(stale_voids)}")
     edited_count = 0
     old_rows = {str(row.get("tip_id")): row for row in existing}
-    edit_updates = [row for row in settled if _original_update_allowed(row) and (
+    edit_updates = [row for row in settled if _original_update_allowed(row)
+                    and not _reconciled(old_rows.get(str(row["tip_id"]), {})) and (
         previous.get(str(row["tip_id"])) != row["status"]
         or (_confirmed_all_void(row) and normalized_status((row.get("tip_payload") or {}).get("status")) == "pending")
         or row.get("legs_payload") != old_rows.get(str(row["tip_id"]), {}).get("legs_payload"))]
