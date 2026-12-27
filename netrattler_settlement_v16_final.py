@@ -1030,7 +1030,7 @@ def recover_legacy_builder_text(payload: Dict[str, Any]) -> str:
     return ""
 
 
-def edit_original_tip(settlement: Dict[str, Any], *, scorer_results=None) -> bool:
+def edit_original_tip(settlement: Dict[str, Any], *, scorer_results=None):
     """Edit original Telegram post; retry the canonical group if stored chat_id is stale.
 
     Telegram cannot retrieve an arbitrary old message by id. If neither candidate chat owns
@@ -1052,10 +1052,13 @@ def edit_original_tip(settlement: Dict[str, Any], *, scorer_results=None) -> boo
     canonical_chat = str(GROUPS.get(group) or GROUPS.get("default") or "")
     if group in {"builder","combo","combo_multi","scorer","corners","props","fouls_cards","late_goals","live_halftime","cross_mix"} and message_id and stored_chat:
         import netrattler_stats_match_cards as candidate_cards
-        from netrattler_candidate_dispatch import try_edit_settlement
+        from netrattler_candidate_dispatch import try_edit_settlement, EVIDENCE_DEFERRED
         candidate = try_edit_settlement(candidate_cards,TG_TOKEN,stored_chat,message_id,settlement,log=log,
+                                        distinguish_evidence_deferral=True,
                                         **({'scorer_results': scorer_results} if group == 'scorer' and scorer_results is not None else {}))
         if candidate is not None:
+            if candidate is EVIDENCE_DEFERRED:
+                return candidate
             if candidate:
                 _LAST_EDIT_SURFACE["last"]="image"
             else:
@@ -1098,7 +1101,19 @@ def _save_tip_edit_receipt(settlement: Dict[str, Any], edited: bool) -> None:
         return
     raw = settlement.get("raw") if isinstance(settlement.get("raw"), dict) else {}
     raw = dict(raw)
-    raw["telegram_edit_attempts"] = as_int(raw.get("telegram_edit_attempts"), 0) + 1
+    # Only the explicit candidate evidence-preflight outcome is known to
+    # have made no transport attempt. Never reinterpret old stored attempts.
+    evidence_deferred = False
+    if type(edited) is not bool:
+        from netrattler_candidate_dispatch import EVIDENCE_DEFERRED
+        evidence_deferred = edited is EVIDENCE_DEFERRED
+    if evidence_deferred:
+        raw["telegram_evidence_deferrals"] = min(100, as_int(raw.get("telegram_evidence_deferrals"), 0) + 1)
+        # Preserve any previous transport error, particularly terminal 400s
+        # and the existing disabled-token recovery indication.
+        raw.setdefault("telegram_edit_error", "candidate evidence deferred")
+    else:
+        raw["telegram_edit_attempts"] = as_int(raw.get("telegram_edit_attempts"), 0) + 1
     raw["telegram_edit_ok"] = bool(edited)
     if edited:
         surface = _LAST_EDIT_SURFACE.get("last") or "unknown"
@@ -1107,7 +1122,7 @@ def _save_tip_edit_receipt(settlement: Dict[str, Any], edited: bool) -> None:
         # now visibly says GEWONNEN/VERLOREN. Only verified editMessageMedia
         # of that same message id could support that claim.
         raw["telegram_image_result_verified"] = surface == "image"
-    if not edited and _LAST_EDIT_ERROR.get("last"):
+    if not edited and not evidence_deferred and _LAST_EDIT_ERROR.get("last"):
         raw["telegram_edit_error"] = _LAST_EDIT_ERROR["last"]
     if edited:
         raw.pop("telegram_edit_error", None)
@@ -1122,7 +1137,9 @@ def retry_unedited_originals(existing: Sequence[Dict[str, Any]], newly_closed: S
     """Replay only recent closed tips with a real original Telegram receipt.
 
     This heals settled posts missed during 429; no new Telegram message is created.
-    The finite per-run budget and persisted attempts prevent infinite edit loops.
+    The finite per-run budget, replay windows and persisted transport attempts
+    bound recovery. An evidence-only recheck still consumes this run's slot,
+    but cannot consume a Telegram transport attempt before evidence exists.
     """
     excluded = {str(row.get("settlement_id") or "") for row in newly_closed}
     days = max(1, int(os.getenv("SETTLEMENT_TG_REPLAY_DAYS", "3")))
@@ -3051,7 +3068,7 @@ def preserve_telegram_edit_receipts(rows: Sequence[Dict[str, Any]],
                 if item.get("settlement_id")}
     preserved = 0
     keys = ("telegram_edit_ok", "telegram_edit_attempts",
-            "telegram_edit_error", "telegram_edited_at",
+            "telegram_evidence_deferrals", "telegram_edit_error", "telegram_edited_at",
             "telegram_edit_surface", "telegram_image_result_verified")
     for row in rows:
         old = previous.get(str(row.get("settlement_id") or ""))

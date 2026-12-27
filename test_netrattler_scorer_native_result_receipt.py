@@ -3,6 +3,8 @@ from copy import deepcopy
 from datetime import datetime,timedelta,timezone
 from unittest.mock import Mock,patch
 import json
+import os
+import unittest
 import pytest
 import netrattler_apif_settlement as api
 import netrattler_settlement_v16_final as s
@@ -342,3 +344,127 @@ def test_closed_scorer_retry_routes_only_existing_eligible_budget(monkeypatch):
         assert [call.args[0]["settlement_id"] for call in edit.call_args_list]==["scorer","other"]
         assert edit.call_args_list[0].kwargs=={"scorer_results":results}
         assert edit.call_args_list[1].kwargs=={} and save.call_count==2
+
+
+def evidence_deferral_example():
+    row = {
+        "status": "loss", "market_group": "props",
+        "settlement_id": "offline-id", "tip_id": "offline-id",
+        "tip_date": s.TODAY.isoformat(), "settled_at": s.NOW.isoformat(),
+        "telegram_chat_id": "qa-chat", "telegram_msg_id": 123,
+        "tip_payload": {"telegram_chat_id": "qa-chat", "telegram_msg_id": 123,
+                        "message_text": "Original QA", "fixture_id": "f1", "quote_id": "q1"},
+        "raw": {"strict_match": True, "result_fixture_id": "f1"},
+    }
+    state = {"family": "props", "original": {"fixture_id": "f1", "quote_id": "q1"}}
+    ledger_row = {"entries": [[None, {"state": state}]], "card_id": "offline-card", "result": {}}
+    return row, ledger_row
+
+
+class CandidateEvidenceDeferral(unittest.TestCase):
+    def setUp(self):
+        self.row, self.ledger_row = evidence_deferral_example()
+        self.enterContext(patch.dict(os.environ, {"SETTLEMENT_TG_REPLAY_DAYS": "3",
+                            "SETTLEMENT_TG_BACKLOG_REPLAY_DAYS": "0", "SETTLEMENT_TG_REPLAY_MAX": "1"}))
+        self.lookup = self.enterContext(patch.object(d, "candidate_state", return_value=self.ledger_row))
+        self.restore = self.enterContext(patch.object(d, "restore_record", return_value={}))
+        self.edit = self.enterContext(patch("netrattler_candidate_production.edit", return_value=True))
+        self.enterContext(patch.object(d, "Ledger", return_value=Mock(url="offline", headers={})))
+        self.ledger_save = self.enterContext(patch.object(d.requests, "patch", return_value=Mock(ok=True)))
+        self.save = self.enterContext(patch.object(s, "sb_patch", return_value=True))
+        self.enterContext(patch.object(s, "telegram_edit", side_effect=AssertionError("legacy fallback must not occur")))
+        self.enterContext(patch.object(s, "telegram_send", side_effect=AssertionError("new post forbidden")))
+
+    def replay(self):
+        return s.retry_unedited_originals([self.row], [])
+
+    def test_four_deferrals_do_not_exhaust_transport_budget_then_exact_proof_edits_once(self):
+        for n in range(1, 5):
+            self.assertEqual(self.replay(), (0, 1))
+            self.assertFalse(self.row["raw"]["telegram_edit_ok"])
+        self.assertFalse(self.edit.called or self.restore.called or self.ledger_save.called)
+        self.row["raw"]["result_source"] = "verified-fixture-source"
+        self.assertEqual(self.replay(), (1, 1))
+        self.assertEqual(self.row["raw"]["telegram_evidence_deferrals"], 4)
+        self.assertEqual(self.row["raw"]["telegram_edit_attempts"], 1)
+        self.assertTrue(self.row["raw"]["telegram_image_result_verified"])
+        self.assertEqual(self.edit.call_count, 1)
+        self.assertEqual(self.ledger_save.call_count, 1)
+        self.assertEqual(self.replay(), (0, 0))
+        self.assertEqual(self.edit.call_count, 1)
+
+    def test_four_actual_scorer_recovery_deferrals_then_current_native_result(self):
+        # Use the existing native fixture/roster collector and the exact
+        # current-run recovery contract, not a mocked evidence predicate.
+        row, state, results = closed_fixture()
+        row["raw"]["telegram_edit_attempts"] = 0
+        row["tip_payload"]["message_text"] = "Original Goal Hunter"
+        self.lookup.return_value = {
+            "entries": [[None, {"state": state}]], "card_id": "offline-scorer", "result": {}
+        }
+        for _ in range(4):
+            self.assertEqual(s.retry_unedited_originals([row], [], scorer_results=[]), (0, 1))
+        self.assertFalse(self.edit.called or self.restore.called or self.ledger_save.called)
+        self.assertEqual(s.retry_unedited_originals([row], [], scorer_results=results), (1, 1))
+        self.assertEqual(row["raw"]["telegram_evidence_deferrals"], 4)
+        self.assertEqual(row["raw"]["telegram_edit_attempts"], 1)
+        self.assertEqual(self.edit.call_count, 1)
+        self.assertEqual(self.edit.call_args.args[-1]["legs"][0]["status"], "lost")
+        self.assertEqual(self.edit.call_args.args[-1]["legs"][0]["fixture_id"], state["original"]["fixture_id"])
+        self.assertNotIn(RECEIPT, row["raw"])
+
+    def test_four_real_transport_failures_still_block(self):
+        self.row["raw"]["result_source"] = "verified-fixture-source"
+        self.edit.return_value = False
+        for n in range(1, 5):
+            self.assertEqual(self.replay(), (0, 1))
+            self.assertEqual(self.row["raw"]["telegram_edit_attempts"], n)
+        self.edit.return_value = True
+        self.assertEqual(self.replay(), (0, 0))
+        self.assertEqual(self.edit.call_count, 4)
+        self.assertNotIn("telegram_evidence_deferrals", self.row["raw"])
+
+    def test_lookup_and_restore_errors_are_not_evidence_deferral(self):
+        self.lookup.side_effect = ValueError("lookup error")
+        self.assertEqual(self.replay(), (0, 1))
+        self.lookup.side_effect = None
+        self.row["raw"]["result_source"] = "verified-fixture-source"
+        self.restore.side_effect = ValueError("restore error")
+        self.assertEqual(self.replay(), (0, 1))
+        self.assertEqual(self.row["raw"]["telegram_edit_attempts"], 2)
+        self.assertNotIn("telegram_evidence_deferrals", self.row["raw"])
+
+    def test_legacy_dispatch_failure_remains_boolean_and_lookup_failure_false(self):
+        self.assertIs(d.try_edit_settlement(None, "qa", "qa-chat", 123, self.row), False)
+        self.assertFalse(self.edit.called)
+        self.lookup.side_effect = ValueError("lookup error")
+        self.assertIs(s.edit_original_tip(self.row), False)
+        self.assertFalse(self.edit.called)
+
+    def test_old_retry_cap_and_permanent_error_are_not_reopened(self):
+        self.row["raw"].update(telegram_edit_attempts=4, telegram_edit_error="candidate original image update deferred")
+        self.assertEqual(self.replay(), (0, 0))
+        self.row["raw"].update(telegram_edit_attempts=1, telegram_edit_error="400 message to edit not found")
+        self.assertEqual(self.replay(), (0, 0))
+        self.assertFalse(self.lookup.called)
+
+    def test_deferral_still_consumes_slot_and_respects_window(self):
+        other = deepcopy(self.row)
+        other["settlement_id"] = "second"
+        self.assertEqual(s.retry_unedited_originals([self.row, other], []), (0, 1))
+        self.assertEqual(self.lookup.call_count, 1)
+        self.row["tip_date"] = (s.TODAY - timedelta(days=4)).isoformat()
+        self.assertEqual(self.replay(), (0, 0))
+
+    def test_deferral_keeps_previous_transport_error_and_persists(self):
+        self.row["raw"].update(telegram_edit_attempts=1, telegram_edit_error="old transport failure")
+        self.assertEqual(self.replay(), (0, 1))
+        self.assertEqual(self.row["raw"]["telegram_edit_attempts"], 1)
+        self.assertEqual(self.row["raw"]["telegram_edit_error"], "old transport failure")
+        new = deepcopy(self.row)
+        new["raw"] = {}
+        self.assertEqual(s.preserve_telegram_edit_receipts([new], [self.row]), 1)
+        self.assertEqual(new["raw"]["telegram_evidence_deferrals"], 1)
+        self.assertEqual(new["raw"]["telegram_edit_attempts"], 1)
+
+
