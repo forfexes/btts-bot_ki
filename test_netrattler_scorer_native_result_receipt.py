@@ -12,13 +12,13 @@ import netrattler_candidate_dispatch as d
 from netrattler_scorer_result_receipt import RECEIPT,TRANSIENT
 
 
-def run_pattern(second=False, partial=False, stored_first=False, edit_sibling=None, tip_extra=None, edit_prior=None, result_sink=None, goal_count=0):
+def run_pattern(second=False, partial=False, stored_first=False, edit_sibling=None, tip_extra=None, edit_prior=None, result_sink=None, goal_count=0, name_override=None, roster_name=None):
     day=(datetime.now(timezone.utc).date()-timedelta(days=2)).isoformat()
     fid=501 if second else 500
     hid,aid=(30,40) if second else (10,20)
     player_id=121 if second else 101
     home,away=("Gamma","Delta") if second else ("Alpha","Beta")
-    name="Player B" if second else "Player A"
+    name=name_override or ("Player B" if second else "Player A")
     msg=201 if second else 200
     kickoff=day+"T12:30:00+00:00"
     fx={"fixture":{"id":fid,"date":kickoff,"status":{"short":"FT"}},
@@ -31,7 +31,7 @@ def run_pattern(second=False, partial=False, stored_first=False, edit_sibling=No
         people=[]
         for i in range(11):
             pid=player_id if side==0 and i==0 else 1000+side*20+i
-            people.append({"player":{"id":pid,"name":name if pid==player_id else f"Other {pid}"},
+            people.append({"player":{"id":pid,"name":(roster_name or name) if pid==player_id else f"Other {pid}"},
                            "statistics":[{"games":{"minutes":90},"goals":{"total":goal_count if pid==player_id else 0}}]})
         roster.append({"team":{"id":tid},"players":people})
     if partial:
@@ -299,6 +299,90 @@ def test_closed_scorer_recovery_rejects_original_and_result_conflicts(mutation):
     assert recover_closed_for_edit(row,results,state) is None
     assert row==before
 
+
+
+def closed_short_fixture():
+    """Same native issued original, later full verified squad emits initial/surname."""
+    rs=[]
+    row,state=run_pattern(stored_first=True,result_sink=rs,tip_extra={"league":"League"},
+                          name_override="Norman Bassette")
+    assert RECEIPT in row["raw"] and row["status"]=="loss"
+    row["raw"].pop(RECEIPT)
+    row["match_result"]=json.dumps(row["match_result"])
+    row["raw"]["telegram_edit_attempts"]=2
+    # Exercise the actual collector/parser again offline, not a fabricated measurement.
+    observed=[]
+    run_pattern(stored_first=True,result_sink=observed,tip_extra={"league":"League"},
+                name_override="Norman Bassette",roster_name="N. Bassette")
+    rs[-1][TRANSIENT]=observed[-1][TRANSIENT]
+    assert len(rs[-1][TRANSIENT])==22
+    assert rs[-1][TRANSIENT][0]["player_name"]=="N. Bassette"
+    return row,state,rs
+
+
+def test_closed_short_name_recovers_by_exact_native_id_only():
+    from netrattler_scorer_result_receipt import recover_closed_for_edit,capture_independent
+    row,state,rs=closed_short_fixture()
+    before=deepcopy((row,state,rs))
+    candidate=recover_closed_for_edit(row,rs,state)
+    assert candidate is not None and (row,state,rs)==before
+    proof=candidate["raw"][RECEIPT]
+    assert proof["player_name"]=="N. Bassette" and proof["original_player_name"]=="Norman Bassette"
+    assert state["original"]["player_name"]=="Norman Bassette"
+    assert d.settlement_evidence(state,candidate)["legs"][0]["status"]=="lost"
+    bound={**row["tip_payload"],**{k:state["original"][k] for k in
+           ("fixture_provider","fixture_id","home_id","away_id","player_id","player_team_id","kickoff")}}
+    assert capture_independent(bound,json.loads(row["match_result"]),rs,"loss") is None
+
+
+@pytest.mark.parametrize("mutation",[
+    lambda r,t,rs:rs[-1][TRANSIENT][0].update(player_name="X. Bassette"),
+    lambda r,t,rs:rs[-1][TRANSIENT][0].update(player_name="N. Bassett"),
+    lambda r,t,rs:rs[-1][TRANSIENT][0].update(player_name="N Bassette"),
+    lambda r,t,rs:rs[-1][TRANSIENT][0].update(player_id="199"),
+    lambda r,t,rs:rs[-1][TRANSIENT][0].update(player_team_id="20"),
+    lambda r,t,rs:rs[-1][TRANSIENT][0].update(player_team="Beta"),
+    lambda r,t,rs:rs[-1][TRANSIENT][0].update(source="unknown"),
+    lambda r,t,rs:rs[-1][TRANSIENT][0].update(fixture={**rs[-1][TRANSIENT][0]["fixture"],"fixture_id":"501"}),
+    lambda r,t,rs:rs[-1][TRANSIENT].append(deepcopy(rs[-1][TRANSIENT][0])),
+    lambda r,t,rs:rs[-1][TRANSIENT][1].update(player_name="Norman Bassette"),
+    lambda r,t,rs:t["original"].pop("player_id"),
+    lambda r,t,rs:t["original"].pop("player_team_id"),
+    lambda r,t,rs:t.pop("telegram_issue_receipt"),
+    lambda r,t,rs:t["telegram_issue_receipt"].update(message_id=999),
+    lambda r,t,rs:r["tip_payload"].update(player_id="999"),
+    lambda r,t,rs:r["tip_payload"].update(odds=7),
+    lambda r,t,rs:rs[-1][TRANSIENT][0].update(minutes=0),
+    lambda r,t,rs:rs[-1][TRANSIENT][0].update(goals=1),
+    lambda r,t,rs:rs[-1].update(home_score=9),
+    lambda r,t,rs:t["original"].update(kickoff="2026-01-01T00:00:00+00:00"),
+    lambda r,t,rs:t["original"].update(fixture_provider="espn"),
+    lambda r,t,rs:rs[-1]["_native_learning_result"].pop("home_id"),
+    lambda r,t,rs:t["original"].update(player_name="John Bassette"),
+])
+def test_closed_short_name_rejects_incomplete_or_conflicting_proof(mutation):
+    from netrattler_scorer_result_receipt import recover_closed_for_edit
+    row,state,rs=closed_short_fixture()
+    mutation(row,state,rs)
+    before=deepcopy((row,state,rs))
+    assert recover_closed_for_edit(row,rs,state) is None
+    assert (row,state,rs)==before
+
+
+@pytest.mark.parametrize("patcher",[
+    lambda p:p.pop("original_player_name"),
+    lambda p:p.update(original_player_name="John Bassette"),
+    lambda p:p.update(player_name="X. Bassette"),
+    lambda p:p.update(player_team_id="20"),
+    lambda p:p.update(minutes=0),
+])
+def test_closed_short_name_dispatch_refuses_tampered_proof(patcher):
+    from netrattler_scorer_result_receipt import recover_closed_for_edit
+    row,state,rs=closed_short_fixture()
+    candidate=recover_closed_for_edit(row,rs,state)
+    assert candidate is not None
+    patcher(candidate["raw"][RECEIPT])
+    with pytest.raises(ValueError):d.settlement_evidence(state,candidate)
 
 def test_closed_scorer_recovery_uses_existing_ledger_only_and_never_writes_proof():
     row,state,results=closed_fixture()
