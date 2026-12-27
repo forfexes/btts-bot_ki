@@ -92,7 +92,7 @@ def expected_tips_slot(now: datetime) -> datetime:
 
 
 def classify_tips_schedule(payload: dict, now: datetime) -> tuple[List[str], str]:
-    """Classify the main scheduled workflow only, never infer a Telegram receipt."""
+    """Observe scheduled Main runs; their timestamps prove neither cron identity nor delivery."""
     due = expected_tips_slot(now)
     if not isinstance(payload, dict) or not isinstance(payload.get("workflow_runs"), list):
         raise ValueError("missing run list")
@@ -124,6 +124,7 @@ def classify_tips_schedule(payload: dict, now: datetime) -> tuple[List[str], str
     stamp, row = latest
     running = row.get("status") in ("queued", "in_progress", "waiting", "pending", "requested")
     created_text = stamp.strftime("%d.%m. %H:%M UTC")
+    slot_unverified = f"fälliger Slot {due_text} nicht verifiziert (Cron-Zuordnung fehlt)"
     if stamp < due:
         if running:
             msg = (f"{prefix}: fälliger Slot {due_text} noch nicht erfasst; "
@@ -134,7 +135,7 @@ def classify_tips_schedule(payload: dict, now: datetime) -> tuple[List[str], str
         return [msg], msg
     if running:
         msg = (f"{prefix}: geplanter Main-Lauf {created_text} ist {row['status']}; "
-               "Telegram-Versand noch nicht belegt")
+               f"{slot_unverified}; Telegram-Versand noch nicht belegt")
         old = (now - stamp).total_seconds() > 60 * TIPS_ACTIVE_MAX_MINUTES
         return ([msg] if old else []), msg
     if row.get("status") != "completed":
@@ -144,12 +145,12 @@ def classify_tips_schedule(payload: dict, now: datetime) -> tuple[List[str], str
         # A successful workflow can be just the owner preflight, with run-bot
         # skipped. This one-request watchdog cannot inspect job/Telegram receipts.
         return [], (f"{prefix}: geplanter Main-Lauf {created_text} abgeschlossen; "
-                    "Produktionsjob und Telegram-Versand separat zu prüfen")
+                    f"{slot_unverified}; Produktionsjob und Telegram-Versand separat zu prüfen")
     if conclusion not in ("failure", "timed_out", "startup_failure", "cancelled",
                            "skipped", "action_required", "neutral", "stale"):
         raise ValueError("unknown run conclusion")
     msg = (f"{prefix}: geplanter Main-Lauf {created_text} nicht als erfolgreicher "
-           f"Produktionslauf belegt ({conclusion})")
+           f"Produktionslauf belegt ({conclusion}); {slot_unverified}; Telegram-Versand nicht belegt")
     return [msg], msg
 
 
@@ -356,7 +357,8 @@ def main() -> int:
         body = "\n".join(f"• {i}" for i in issues[:15])
         send(f"{head}\n⚠️ {len(issues)} Auffälligkeiten\n{body}\n{stats}")
     else:
-        send(f"{head}\n✅ Alles ok\n{stats}")
+        send(f"{head}\nℹ️ Keine erkannten Auffälligkeiten\n"
+             f"Tips-Slot und Telegram-Versand nicht bestätigt\n{stats}")
     return 0
 
 
