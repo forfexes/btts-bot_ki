@@ -4,6 +4,8 @@ name: NETRATTLER Strict Card Delivery QA
     branches: [main]
     paths:
       - btts_bot.py
+      - asset_coverage_audit.py
+      - test_asset_coverage_rotation.py
       - netrattler_visual_gate.py
       - test_builder_card_gate_prefilter.py
       - test_builder_unmodelled_block.py
@@ -76,6 +78,8 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install pillow pytest requests cairosvg numpy beautifulsoup4 python-dotenv pyyaml
+      - name: Asset inventory and visible-alpha audit regression offline
+        run: python -m unittest -v test_asset_coverage_rotation
       - name: Verify scheduled preflight and mandatory runtime test gates
         run: python -m pytest -q test_netrattler_tips_workflow_contract.py
       - name: Replay exact Kambi workflow import order and native receipt path offline

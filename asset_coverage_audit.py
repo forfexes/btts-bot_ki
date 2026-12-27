@@ -61,7 +61,23 @@ def endpoint(url, key, table, columns):
             break
         start += len(rows)
 
-def image_ok(url, transparent=False):
+_PLACEHOLDER_TOKENS = frozenset({"unknown", "none", "na", "home", "away", "null"})
+
+
+def visible_alpha(im, require_transparency=False, *, coverage=None):
+    alpha = im.convert("RGBA").getchannel("A")
+    low, high = alpha.getextrema()
+    if coverage is not None:
+        # Fixed coarse buckets of nonzero-alpha coverage; no per-image values.
+        pixels = im.width * im.height
+        visible = pixels - alpha.histogram()[0]
+        bucket = ("zero" if not visible else "le_1pct" if visible * 100 <= pixels
+                  else "le_10pct" if visible * 10 <= pixels else "gt_10pct")
+        coverage[bucket] += 1
+    return high > 0 and (not require_transparency or low < 255)
+
+
+def image_ok(url, transparent=False, *, coverage=None):
     """Actually download and decode bounded image bytes; reject HTML and tiny placeholders."""
     if not isinstance(url, str) or not url.startswith("https://"):
         return False
@@ -90,12 +106,7 @@ def image_ok(url, transparent=False):
         im.load()
         if im.width < 48 or im.height < 48:
             return False
-        if transparent:
-            if "A" not in im.convert("RGBA").getbands():
-                return False
-            if im.convert("RGBA").getchannel("A").getextrema()[0] == 255:
-                return False
-        return True
+        return visible_alpha(im, require_transparency=transparent, coverage=coverage)
     except (requests.RequestException, OSError, ValueError):
         return False
 
@@ -154,20 +165,31 @@ def main():
     secondary_key = os.getenv("SUPABASE_SECONDARY_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_SECONDARY_KEY") or ""
     people, teams = {}, {}
     counts, blank = collections.Counter(), collections.Counter()
+    # Closed role/reason labels only; no names, values, or inferred market roles.
+    quality_by_role = collections.defaultdict(collections.Counter)
+    alpha_coverage = collections.defaultdict(collections.Counter)
     priority = collections.Counter()
     existing_crests = {}
 
-    def person(name, team="", sport="", boost=0, provider_id=None, provider_kind="apif"):
+    def person(name, team="", sport="", boost=0, provider_id=None, provider_kind="apif", *, role="unspecified.player"):
         raw = str(name or "").strip()
+        if not raw:
+            quality_by_role[role]["missing"] += 1
+        elif norm(raw) in _PLACEHOLDER_TOKENS:
+            quality_by_role[role]["explicit_placeholder"] += 1
         if re.search(r"\s+Player['’]s$", raw, flags=re.I):
             raw = re.sub(r"\s+Player['’]s$", "", raw, flags=re.I)
             blank["trimmed_player_possessive_suffix"] += 1
+            quality_by_role[role]["trimmed_possessive_suffix"] += 1
         if re.search(r"(?i)\b(btts|over|under|both teams|either team|to score|shots|corners|fouls|settled using|same amount|first half|1st half)\b", raw):
             blank["malformed_market_in_player_field"] += 1
+            quality_by_role[role]["market_text_pattern"] += 1
             return
         n = norm(raw)
         if not n or len(n) < 4:
             blank["invalid_player"] += 1
+            if raw and n not in _PLACEHOLDER_TOKENS:
+                quality_by_role[role]["short_nonempty" if n else "nonempty_no_normalized_text"] += 1
             return
         k = (str(sport or "").upper(), n)
         if k not in people:
@@ -187,8 +209,15 @@ def main():
         if boost:
             priority[k] += boost
 
-    def club(name, sport="", boost=0):
+    def club(name, sport="", boost=0, *, role="unspecified.team"):
         n = norm(name)
+        raw = str(name or "").strip()
+        if not raw:
+            quality_by_role[role]["missing"] += 1
+        elif n in _PLACEHOLDER_TOKENS:
+            quality_by_role[role]["explicit_placeholder"] += 1
+        elif not n:
+            quality_by_role[role]["nonempty_no_normalized_text"] += 1
         if not n or n in {"unknown", "none", "na", "home", "away"}:
             blank["invalid_team"] += 1
             return
@@ -211,25 +240,25 @@ def main():
             def add(r):
                 name, team = r.get("player_name"), r.get("team")
                 provider = "apif" if table == "apif_player_match" or str(r.get("source") or "").startswith("apif") else "espn" if r.get("source") == "espn" else "other"
-                person(name, team, "SOCCER", provider_id=r.get("player_id"), provider_kind=provider)
-                club(team, "SOCCER")
+                person(name, team, "SOCCER", provider_id=r.get("player_id"), provider_kind=provider, role=table + ".player_name")
+                club(team, "SOCCER", role=table + ".team")
             columns = "player_name,team,player_id,source" if table != "apif_player_match" else "player_name,team,player_id"
             load(table, columns, add)
         def tip(r):
-            person(r.get("player_name"), r.get("player_team"), "SOCCER", 15)
-            club(r.get("player_team"), "SOCCER", 15)
+            person(r.get("player_name"), r.get("player_team"), "SOCCER", 15, role="tips.player_name")
+            club(r.get("player_team"), "SOCCER", 15, role="tips.player_team")
         load("tips", "player_name,player_team", tip)
         def builder(r):
             for leg in r.get("legs") or []:
                 if not isinstance(leg, dict):
                     continue
-                person(leg.get("player"), leg.get("team"), "SOCCER", 60)
-                club(leg.get("team"), "SOCCER", 60)
+                person(leg.get("player"), leg.get("team"), "SOCCER", 60, role="netrattler_builder_picks.legs.player")
+                club(leg.get("team"), "SOCCER", 60, role="netrattler_builder_picks.legs.team")
                 match = str(leg.get("match") or "")
                 sides = re.split(r"\s+(?:vs\.?|v\.?|@)\s+", match, maxsplit=1, flags=re.I)
                 if len(sides) == 2:
                     for side in sides:
-                        club(side, "SOCCER", 30)
+                        club(side, "SOCCER", 30, role="netrattler_builder_picks.legs.match_side")
         load("netrattler_builder_picks", "legs", builder)
     else:
         def add(r, boost):
@@ -263,6 +292,8 @@ def main():
               "not_probed_crest": 0, "missing_photo_samples": [],
               "missing_crest_samples": [], "telegram": "DISABLED", "writes": "NONE"}
     if args.bot == "netrattler":
+        report["field_quality_occurrences"] = {role: dict(sorted(values.items()))
+                                                for role, values in sorted(quality_by_role.items())}
         # These are stored references only. HTTP and alpha check performed below.
         report["cached_crest_urls"] = len(existing_crests)
         report["player_names_with_api_football_id"] = sum(bool(p["api_football_ids"]) for p in people.values())
@@ -290,7 +321,7 @@ def main():
                 ):
                     if len(ids) == 1:
                         pid = next(iter(ids))
-                        if image_ok(template.format(pid)):
+                        if image_ok(template.format(pid), coverage=alpha_coverage["photo_verifier"]):
                             return True, source + "_verified_id"
                 url = "https://www.thesportsdb.com/api/v1/json/3/searchplayers.php"
                 response = SESSION.get(url, params={"p": p["name"]}, timeout=12)
@@ -304,7 +335,7 @@ def main():
                             continue
                         for field in ("strCutout", "strThumb", "strRender"):
                             candidate = item.get(field)
-                            if candidate and image_ok(candidate):
+                            if candidate and image_ok(candidate, coverage=alpha_coverage["photo_verifier"]):
                                 return True, "verified_team_and_name"
                 # Existing lookup may find a candidate, but without club identity it is unverified.
                 candidate = portraits.photo_url(p["name"])
@@ -335,7 +366,7 @@ def main():
             url_identity = named_crest_url_matches_club(t["name"], url)
             if url_identity is False:
                 blank["cached_wrong_club_crest"] += 1
-            if url and url_identity is True and image_ok(url, transparent=True):
+            if url and url_identity is True and image_ok(url, transparent=True, coverage=alpha_coverage["crest_verifier"]):
                 return True, "named_crest_identity_and_pixels_verified"
             try:
                 payload = card._badge_bytes(t["name"])
@@ -343,7 +374,7 @@ def main():
                     return False, "not_found"
                 im = Image.open(io.BytesIO(payload)).convert("RGBA")
                 im.load()
-                return min(im.size) >= 48 and im.getchannel("A").getextrema()[0] < 255, "provider_fallback"
+                return min(im.size) >= 48 and visible_alpha(im, require_transparency=True, coverage=alpha_coverage["crest_fallback"]), "provider_fallback"
             except Exception:
                 return False, "provider_error"
         league = card.league_of(t["sport"])
@@ -401,7 +432,7 @@ def main():
                 if payload:
                     with Image.open(io.BytesIO(payload)) as im:
                         im.load()
-                        candidate_ok = min(im.size) >= 80
+                        candidate_ok = min(im.size) >= 80 and visible_alpha(im, coverage=alpha_coverage["renderer_sample"])
                 if candidate_ok:
                     report["production_photo_renderable_candidates"] += 1
                     if len(report["production_photo_candidate_samples"]) < 12:
@@ -421,6 +452,9 @@ def main():
         report["verified_crests" if ok else "missing_or_unverified_crests"] += 1
         if not ok and len(report["missing_crest_samples"]) < 50:
             report["missing_crest_samples"].append({"team": t["name"], "sport": t["sport"], "status": evidence})
+    if args.bot == "netrattler":
+        report["visible_alpha_coverage"] = {stage: dict(sorted(values.items()))
+                                            for stage, values in sorted(alpha_coverage.items())}
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     # Report only counts to log; report artifact contains limited sample names, never credentials.
