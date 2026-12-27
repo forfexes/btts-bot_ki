@@ -67,7 +67,9 @@ def render_goal_hunter(record, now, settlement, *, booking=False):
 
     _fixture(record)
     kickoff = _observed(record, now).astimezone(ZoneInfo("Europe/Zurich"))
-    _required(record, ("market", "selection", "bookmaker_odds", "player_name", "player_photo"))
+    _required(record, ("market", "selection", "bookmaker_odds", "player_name"))
+    if booking or record.get("goal_layout") != GOAL_LAYOUT or not _omitted(record, "player_photo"):
+        _required(record, ("player_photo",))
     if booking and not yellow_card_selection(record):
         raise ValueError("Explicit player yellow-card market required")
     if not booking and str(record["market"]).strip().upper() != "GOAL SCORER":
@@ -143,6 +145,11 @@ def render_goal_hunter(record, now, settlement, *, booking=False):
     return _png(image)
 
 
+def _omitted(row, field):
+    from netrattler_premium_live_bridge import is_names_only
+    return is_names_only(row,field)
+
+
 def _render_neon_goal(record, kickoff, player, price, model, form, window, states):
     """Render the approved slanted neon design with live values only."""
     canvas = _master()
@@ -185,9 +192,12 @@ def _render_neon_goal(record, kickoff, player, price, model, form, window, state
     label("ANYTIME GOALSCORER",561,355,875,40,gold)
     label(kickoff.strftime("%d.%m.%Y · %H:%M Uhr"),561,385,650,19,"#C2D9EC")
 
-    _floating(canvas, record["player_photo"], (561,585), 606, 375)
-    _floating(canvas, record["home_crest"], (206,515), 204, 212)
-    _floating(canvas, record["away_crest"], (916,515), 204, 212)
+    if not _omitted(record, "player_photo"):
+        _floating(canvas, record["player_photo"], (561,585), 606, 375)
+    if not _omitted(record, "home_crest"):
+        _floating(canvas, record["home_crest"], (206,515), 204, 212)
+    if not _omitted(record, "away_crest"):
+        _floating(canvas, record["away_crest"], (916,515), 204, 212)
     for start, name in ((30,record["home"]),(749,record["away"])):
         panel((start,661,start+343,746), cyan)
         label(str(name).upper(),start+171,705,282,35)

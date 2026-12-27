@@ -16,7 +16,7 @@ import re
 from PIL import Image
 from netrattler_lmg_owner_release import git_blob
 from netrattler_clean_card_renderer import _stamp, _logo
-from netrattler_premium_live_bridge import _book_price
+from netrattler_premium_live_bridge import _book_price, is_names_only
 from netrattler_builder_engine import is_bookmaker_source
 from netrattler_crest_identity import same_club
 from netrattler_candidate_settlement import grades
@@ -93,7 +93,14 @@ def validate_release_and_data(family,record,*,now=None,settlement=None):
                 or any(row.get(k) for k in ("synthetic","_synthetic","estimated","model_only","preview_only"))):
             raise ValueError("Explicit original observed bookmaker evidence required")
         _book_price(row)
-        if _asset_signature(row.get("home_crest"))==_asset_signature(row.get("away_crest")):
+        signatures = []
+        for field in ("home_crest", "away_crest"):
+            if row.get("names_only_"+field) is True:
+                if not is_names_only(row, field):
+                    raise ValueError("Invalid original names-only crest evidence")
+            else:
+                signatures.append(_asset_signature(row.get(field)))
+        if len(signatures) == 2 and signatures[0] == signatures[1]:
             raise ValueError("Duplicate opponent crest pixels")
         if family in LIVE:
             if (str(row.get("live_event_id"))!=str(row["fixture_id"])
@@ -105,12 +112,16 @@ def validate_release_and_data(family,record,*,now=None,settlement=None):
             if (not row.get("player_id") or not row.get("player_name")
                 or (family != "goal" and row.get("confirmed_starter") is not True)
                 or str(row.get("player_team_id")) not in (str(row["home_id"]),str(row["away_id"]))
-                or not row.get("player_photo_source")):
+                or (not row.get("player_photo_source") and not is_names_only(row, "player_photo"))):
                 gaps = [k for k in ("player_id", "player_name", "player_team_id", "player_photo_source")
                         if not row.get(k)]
                 raise ValueError("Verified player identity, photo provenance and starting XI required"
                                  + (" · fehlt: " + ",".join(gaps) if gaps else ""))
-            _asset_signature(row.get("player_photo"))
+            if row.get("names_only_player_photo") is True:
+                if not is_names_only(row, "player_photo"):
+                    raise ValueError("Invalid original names-only player evidence")
+            else:
+                _asset_signature(row.get("player_photo"))
     if family=="builder" and len(fixtures)!=1:
         raise ValueError("Single-match builder must use one fixture")
     if family=="cross_mix" and len(fixtures)<2:

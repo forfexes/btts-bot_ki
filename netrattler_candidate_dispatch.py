@@ -245,12 +245,64 @@ def _checked_asset(loader, label, minimum, family, row, log, *, id_origin=None):
         raise
 
 
+def _goal_corner_omit(label, family, row):
+    if family not in ("goal","corner"):
+        return False
+    from netrattler_premium_live_bridge import names_only_identity
+    if not names_only_identity(row, player=(label == "player")):
+        return False
+    field = "player_photo" if label == "player" else label+"_crest"
+    row["names_only_"+field] = True
+    return True
+
+
+def _goal_corner_asset(loader, label, minimum, family, row, log, *, id_origin=None):
+    """Retain the original media gate for all other card families."""
+    # Only emit existing deferred diagnostic if the candidate is actually
+    # blocked. A names-only fallback is not itself a delivery failure.
+    if family not in ("goal","corner"):
+        return _checked_asset(loader,label,minimum,family,row,log,id_origin=id_origin)
+    from netrattler_premium_live_bridge import names_only_media_error
+    messages=[]
+    loaded=False
+    def tracked_loader():
+        nonlocal loaded
+        payload=loader()
+        loaded=True
+        return payload
+    try:
+        image = _checked_asset(tracked_loader,label,minimum,family,row,messages.append if log else None,id_origin=id_origin)
+        if loaded:
+            from netrattler_clean_card_renderer import _logo
+            _logo(image,96,96)  # same visible-art contract as the production signature
+        return image
+    except (ValueError,RuntimeError,OSError,TypeError,KeyError) as exc:
+        if loaded and names_only_media_error(exc) and _goal_corner_omit(label,family,row):
+            if log is not None:
+                try:
+                    log("CANDIDATE_ASSET_NAMES_ONLY "+family+" "+label)
+                except Exception:
+                    pass
+            return None
+        if log is not None:
+            for msg in messages:
+                try:
+                    log(msg)
+                except Exception:
+                    pass
+        raise
+
+
 def single_record(cards,tip,family,target_date,*,now=None,asset_failure_log=None):
     """Use the original source receipt; never invent a missing provider ID."""
     if family not in ("goal","corner","player_props","fouls_cards","late_goals","live_halftime","combo"):
         raise ValueError("Not a single selection")
     require_release(family)
     row=dict(tip)
+    # Only this actual media-load path may issue omission flags.
+    if family in ("goal","corner"):
+        for field in ("home_crest","away_crest","player_photo"):
+            row.pop("names_only_"+field,None)
     home,away=_split_match(row.get("match") or (str(row.get("home") or "")+" vs "+str(row.get("away") or "")))
     row.update(home=home,away=away)
     if not any(row.get(k) for k in ("bookmaker","book","bookie","odds_source")):
@@ -287,8 +339,8 @@ def single_record(cards,tip,family,target_date,*,now=None,asset_failure_log=None
     if family=="corner":
         row["stats"]=corner_stats(row,clock)
         row["_production_stats_required"]=True
-    row["home_crest"]=_checked_asset(lambda: cards._badge_bytes(home),"home",40,family,row,asset_failure_log)
-    row["away_crest"]=_checked_asset(lambda: cards._badge_bytes(away),"away",40,family,row,asset_failure_log)
+    row["home_crest"]=_goal_corner_asset(lambda: cards._badge_bytes(home),"home",40,family,row,asset_failure_log)
+    row["away_crest"]=_goal_corner_asset(lambda: cards._badge_bytes(away),"away",40,family,row,asset_failure_log)
     if row.get("player_name"):
         team=row.get("player_team") or row.get("team")
         if sum(same_club(team,name) for name in (home,away))!=1:
@@ -301,13 +353,16 @@ def single_record(cards,tip,family,target_date,*,now=None,asset_failure_log=None
                 row.update(squad_identity(row["player_name"],team,row))
                 if row.get("player_id"):
                     id_origin="squad_identity"
-        row["player_photo"]=_checked_asset(lambda: cards._player_photo(row["player_name"],team),
+        row["player_photo"]=_goal_corner_asset(lambda: cards._player_photo(row["player_name"],team),
                                            "player",80,family,row,asset_failure_log,id_origin=id_origin)
-        if family=="goal" and not row.get("player_photo_source"):
+        if family=="goal" and row["player_photo"] is not None and not row.get("player_photo_source"):
             # Erst nach dem Laden bekannt: Adresse, von der die Bytes stammen.
             source=getattr(cards,"player_photo_source",None)
             if source:
                 row["player_photo_source"]=source(row["player_name"],team)
+        if family=="goal" and row["player_photo"] is not None and not row.get("player_photo_source"):
+            if _goal_corner_omit("player",family,row):
+                row["player_photo"]=None
     # Only JSON-compatible metadata or real decoded assets may enter the snapshot.
     return row
 
@@ -352,6 +407,7 @@ def restore_record(cards,state):
     """Recover original metadata; never substitute different image pixels."""
     import copy
     from netrattler_candidate_production import _asset_signature
+    from netrattler_premium_live_bridge import is_names_only
     record=copy.deepcopy(state["original"])
     for row in record.get("legs") or [record]:
         assets={"home_crest":lambda:cards._badge_bytes(row["home"]),
@@ -359,6 +415,10 @@ def restore_record(cards,state):
         if "player_photo" in row:
             assets["player_photo"]=lambda:cards._player_photo(row["player_name"],row["player_team"])
         for field,provider in assets.items():
+            if row.get("names_only_"+field) is True:
+                if not is_names_only(row, field):
+                    raise ValueError("Original names-only evidence is contradictory")
+                continue
             old=row.get(field)
             image=None
             if field in ("home_crest", "away_crest") and isinstance(old,dict):

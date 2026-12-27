@@ -201,7 +201,7 @@ def _mini_crest(canvas, logo, center):
 FORMULA_QUOTE_LABEL = "FORMELQUOTE · KEINE BUCHMACHERQUOTE"
 
 
-def _ticket(category, record, now):
+def _ticket(category, record, now, *, allow_names_only=False):
     formula_only = record.get("formula_only") is True
     if formula_only:
         if (record.get("combined_odds_observed") is True
@@ -222,16 +222,18 @@ def _ticket(category, record, now):
         raise ValueError("2 through valid max individually verified legs required")
     for idx, leg in enumerate(legs, 1):
         _fixture(leg)
-        _required(leg, ("market", "selection", "bookmaker_odds",
-                        "home_crest", "away_crest"), prefix=f"leg {idx}: ")
+        _required(leg, ("market", "selection", "bookmaker_odds"), prefix=f"leg {idx}: ")
         _observed(leg, now, prefix=f"leg {idx}: ")
         _price(leg["bookmaker_odds"])
         if not formula_only and str(leg["bookmaker"]).casefold() != str(record["bookmaker"]).casefold():
             raise ValueError("Ticket and legs need same real sportsbook")
-        if not all(isinstance(leg[k], Image.Image) for k in ("home_crest", "away_crest")):
+        from netrattler_premium_live_bridge import is_names_only
+        if not all(isinstance(leg.get(k), Image.Image) or (allow_names_only and is_names_only(leg,k))
+                   for k in ("home_crest", "away_crest")):
             raise ValueError("Each fixture needs real transparent club emblems")
         if (str(leg.get("player_name") or "").strip()
-                and (not leg.get("player_id") or not isinstance(leg.get("player_photo"), Image.Image))):
+                and (not leg.get("player_id") or not (isinstance(leg.get("player_photo"), Image.Image)
+                                                  or (allow_names_only and is_names_only(leg,"player_photo"))))):
             raise ValueError("Player builder leg requires authentic athlete photo and player ID")
     if formula_only:
         from premium_joint_formula import estimate_combo
@@ -304,8 +306,8 @@ def _bright_plate(category,count=0):
     im.alpha_composite(layer);return im,extra
 
 
-def _multi(category, base, record, now, *, settlement=None):
-    legs, total = _ticket(category, record, now)
+def _multi(category, base, record, now, *, settlement=None, production=False):
+    legs, total = _ticket(category, record, now, allow_names_only=production)
     from netrattler_candidate_settlement import grades, LABELS, COLORS
     from premium_joint_formula import format_observed_leg_odds, SOURCE_DECIMAL_FORMAT
     states = grades(record, settlement)
@@ -323,12 +325,15 @@ def _multi(category, base, record, now, *, settlement=None):
         y = BODY_TOP + 15 + (idx-1)*ROW_H
         draw.rounded_rectangle((125, y, W-125, y+ROW_H-8),
                                radius=12, fill="#081E30", outline="#1FBADD", width=2)
-        _mini_crest(canvas, leg["home_crest"], (173,y+48))
-        _mini_crest(canvas, leg["away_crest"], (244,y+48))
+        from netrattler_premium_live_bridge import is_names_only
+        if not (production and is_names_only(leg, "home_crest")):
+            _mini_crest(canvas, leg["home_crest"], (173,y+48))
+        if not (production and is_names_only(leg, "away_crest")):
+            _mini_crest(canvas, leg["away_crest"], (244,y+48))
         _text(draw, f'{idx}. {leg["home"]} – {leg["away"]}',
               (550,y+27), max_width=440, max_height=32, start_size=18)
         player_name = str(leg.get("player_name") or "").strip()
-        if player_name:
+        if player_name and not (production and is_names_only(leg, "player_photo")):
             photo = _logo(leg["player_photo"], 48, 78)
             canvas.alpha_composite(photo, (300-photo.width//2, y+48-photo.height//2))
         market_text = f'{leg["market"]} · {leg["selection"]}'
@@ -473,7 +478,7 @@ def render_owner_reference_qa(category, record, *, now=None, settlement=None, pr
                 return render_goal_hunter(record, now, settlement)
     image, meta = _open_source(category)
     if category in ("builder", "combo"):
-        image, extra = _multi(category, image, record, now, settlement=settlement)
+        image, extra = _multi(category, image, record, now, settlement=settlement, production=production)
     else:
         from netrattler_bright_background import active
         if active():

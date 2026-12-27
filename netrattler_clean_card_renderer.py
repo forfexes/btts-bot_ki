@@ -339,9 +339,14 @@ def render_cross_mix_qa(record: Mapping[str, Any], *, now: datetime | None = Non
         import netrattler_master_cards as M
         clock = _stamp(now or datetime.now(timezone.utc))
         validate_release_and_data("cross_mix",record,now=clock,settlement=settlement)
-        legs, price = _ticket("cross_mix", record, clock)
-        rows = [dict(match=f'{l["home"]} vs {l["away"]}', market=str(l["selection"]),
-                     odds=float(l["bookmaker_odds"]), home_img=l["home_crest"], away_img=l["away_crest"])
+        legs, price = _ticket("cross_mix", record, clock, allow_names_only=True)
+        from netrattler_premium_live_bridge import is_names_only
+        from netrattler_master_cards import NAME_ONLY_COMBO_CREST
+        rows = [dict(match=f'{l["home"]} vs {l["away"]}',
+                     market=((str(l["player_name"])+" · ") if is_names_only(l,"player_photo") else "")+str(l["selection"]),
+                     odds=float(l["bookmaker_odds"]),
+                     home_img=NAME_ONLY_COMBO_CREST if is_names_only(l,"home_crest") else l["home_crest"],
+                     away_img=NAME_ONLY_COMBO_CREST if is_names_only(l,"away_crest") else l["away_crest"])
                 for l in legs]
         state = footer(record, settlement, production=True).split(":", 1)[-1].strip().upper() or "OFFEN"
         if record.get("formula_only") is True:

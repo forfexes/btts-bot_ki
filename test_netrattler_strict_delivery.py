@@ -4,6 +4,7 @@ from PIL import ImageDraw
 from netrattler_stadium_portrait import load_master
 from pathlib import Path
 from unittest.mock import Mock
+from test_netrattler_goal_corner_names import GoalCornerNamesOnlyTests
 from netrattler_strict_delivery import send_regular,scorer_eligible,verified_regular_payload
 
 def test_wrong_player_and_post_shrink_probability():

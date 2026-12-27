@@ -360,6 +360,58 @@ def builder_offline_payload_plan(pick, chat_id, *, crest_provider, player_provid
         crest_provider=crest_provider, player_provider=player_provider)
 
 
+def names_only_identity(row, *, player=False):
+    """Exact existing native sports identity; absence of media grants no identity."""
+    from netrattler_crest_identity import same_club
+    def native(key):
+        value = row.get(key)
+        if (type(value) in (str, int) and str(value).isascii()
+                and str(value).isdecimal() and 0 < len(str(value)) <= 20):
+            return int(value)
+        return 0
+    home_id, away_id = native("home_id"), native("away_id")
+    home, away = row.get("home"), row.get("away")
+    if (not native("fixture_id") or not home_id or not away_id
+            or home_id == away_id or not isinstance(home, str)
+            or not isinstance(away, str) or not home.strip() or not away.strip()
+            or same_club(home, away)):
+        return False
+    if not player:
+        return True
+    name, team = row.get("player_name"), row.get("player_team")
+    team_id = native("player_team_id")
+    return bool(native("player_id") and isinstance(name, str) and name.strip()
+                and isinstance(team, str) and team.strip()
+                and ((team_id == home_id and same_club(team, home) and not same_club(team, away))
+                     or (team_id == away_id and same_club(team, away) and not same_club(team, home))))
+
+
+def names_only_media_error(exc):
+    """Only explicit decoder/visible-art failures after the loader returned."""
+    if type(exc) is not ValueError:
+        return False
+    reason = str(exc)
+    return (reason.startswith(("Missing authentic image bytes: ",
+                              "Undecodable authentic image: ",
+                              "Provider supplied opaque or tiny asset: ",
+                              "Empty transparent provider asset: ",
+                              "Opaque rectangular sticker masquerading as cutout: "))
+            or reason in ("Provider asset must have real transparency",
+                          "Opaque square logo would look like a pasted-on sticker",
+                          "Crest is fully transparent",
+                          "Insufficient visible crest resolution",
+                          "Tiny crest cannot be enlarged into premium artwork"))
+
+
+def is_names_only(row, field):
+    """Only explicit, immutable absent-media marker; no unmarked None bypass."""
+    if field not in ("home_crest", "away_crest", "player_photo"):
+        return False
+    return ("names_only_" + field in row and row["names_only_" + field] is True
+            and field in row and row[field] is None
+            and names_only_identity(row, player=(field == "player_photo" or bool(row.get("player_name")))))
+
+
 def builder_candidate_record(pick, *, crest_provider, player_provider, now=None, asset_failure_log=None):
     """Connect the normalized source legs to the existing individual-card layout.
 
@@ -369,7 +421,7 @@ def builder_candidate_record(pick, *, crest_provider, player_provider, now=None,
     """
     from datetime import datetime, timezone, timedelta
     from zoneinfo import ZoneInfo
-    from netrattler_clean_card_renderer import PREMATCH_MAX_AGE, _stamp
+    from netrattler_clean_card_renderer import PREMATCH_MAX_AGE, _stamp, _logo
     from netrattler_crest_identity import same_club
     from netrattler_builder_cards import builder_leg_label
     from netrattler_builder_engine import is_bookmaker_source
@@ -380,6 +432,7 @@ def builder_candidate_record(pick, *, crest_provider, player_provider, now=None,
     if not ticket_id or not 2 <= len(legs) <= 10:
         raise ValueError("Stable builder identity and 2..10 selections required")
     records = []
+    omission_allowed = []
     receipts = set()
     fixtures = {}
     club_ids = {}
@@ -435,16 +488,27 @@ def builder_candidate_record(pick, *, crest_provider, player_provider, now=None,
             raise ValueError("Original market label missing")
         _book_price(data)
         records.append(data)
+        omission_allowed.append(bool(supplied_team_id and getattr(leg, "confirmed_starter", None) is True
+                                     and names_only_identity(data, player=True)))
     def fingerprint(image):
         bbox=image.getchannel("A").point(lambda a:255 if a>=24 else 0).getbbox()
         crop=image.crop(bbox)
         crop.thumbnail((96,96),Image.Resampling.LANCZOS)
         return crop.size,crop.tobytes()
     category = "cross_mix" if len(fixtures)>1 else "builder"
-    def checked_asset(loader, label, minimum, row, asset):
+    def checked_asset(loader, label, minimum, row, asset, *, allow_omit=False):
+        loaded = False
         try:
-            return _raw_asset(loader(), label, minimum)
+            payload = loader()
+            loaded = True
+            image = _raw_asset(payload, label, minimum)
+            if allow_omit:
+                # Same visible-art constraints used by production signature.
+                _logo(image, 96, 96)
+            return image
         except (ValueError, RuntimeError, OSError, TypeError, KeyError) as exc:
+            if loaded and allow_omit and names_only_media_error(exc):
+                return None
             if asset_failure_log is not None:
                 try:
                     asset_failure_log(category, row, asset, exc)
@@ -452,18 +516,31 @@ def builder_candidate_record(pick, *, crest_provider, player_provider, now=None,
                     pass
             raise
     crests,photos={},{}
-    for row in records:
+    for row, leg, can_omit in zip(records, legs, omission_allowed):
         for side in ("home","away"):
             key=row[side+"_id"]
             if key not in crests:
-                crests[key]=checked_asset(lambda: crest_provider(row[side]),"club:"+key,40,row,side)
+                crests[key]=checked_asset(lambda: crest_provider(row[side]),"club:"+key,40,row,side,allow_omit=can_omit)
             row[side+"_crest"]=crests[key]
-        if fingerprint(row["home_crest"])==fingerprint(row["away_crest"]):
+            if crests[key] is None:
+                if not can_omit:
+                    raise ValueError("Missing authenticated club artwork")
+                row["names_only_"+side+"_crest"] = True
+        if (row["home_crest"] is not None and row["away_crest"] is not None and
+                fingerprint(row["home_crest"])==fingerprint(row["away_crest"])):
             raise ValueError("Identical opponent crest pixels")
         key=(row["player_id"],row["player_team_id"])
+        if can_omit and not str(getattr(leg, "player_photo_source", "") or "").strip():
+            row["player_photo"] = None
+            row["names_only_player_photo"] = True
+            continue
         if key not in photos:
-            photos[key]=checked_asset(lambda: player_provider(row["player_name"],row["player_team"]),"player:"+key[0],80,row,"player")
+            photos[key]=checked_asset(lambda: player_provider(row["player_name"],row["player_team"]),"player:"+key[0],80,row,"player",allow_omit=can_omit)
         row["player_photo"]=photos[key]
+        if photos[key] is None:
+            if not can_omit:
+                raise ValueError("Missing authenticated player artwork")
+            row["names_only_player_photo"] = True
     return {"ticket_id":ticket_id,"category":category,
             "formula_only":True,"combined_odds_observed":False,"legs":records,
             "individual_quote_format":SOURCE_DECIMAL_FORMAT}

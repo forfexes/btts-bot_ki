@@ -375,3 +375,184 @@ def test_corner_production_grid_keeps_reference_rows_when_history_is_partial(mon
     assert prod.render("corner", legacy, now=NOW)
     assert {"Ecken Ø · Historie", "Modell · erwartete Ecken"} <= set(labels)
     assert "Ø Heim / Auswärts" not in labels
+
+
+def _names_only_builder_pick(*, xi=True, player_team_id="10", fixture_id="123"):
+    from types import SimpleNamespace
+    def leg(i):
+        return SimpleNamespace(player=f"QA ATHLETE {i}", team="TEST HOME", match="TEST HOME vs TEST AWAY",
+            market="Shots", category="shots", line=2, odds=1.8, estimated=False,
+            source="Pinnacle", fixture_id=fixture_id, home_id="10", away_id="20",
+            player_id=str(456+i), player_team_id=player_team_id, quote_id=f"QA-{i}",
+            kickoff=(NOW+timedelta(hours=1)).isoformat(), quote_observed_at=(NOW-timedelta(minutes=1)).isoformat(),
+            odds_observed=True, confirmed_starter=xi, player_photo_source="")
+    return SimpleNamespace(builder_id="QA-NAMES-ONLY", legs=[leg(1), leg(2)],
+                           match_date=NOW.date().isoformat())
+
+
+def test_exact_builder_missing_media_end_to_end_and_original_restore():
+    from unittest.mock import patch
+    from types import SimpleNamespace
+    from netrattler_premium_live_bridge import builder_candidate_record, is_names_only
+    from netrattler_candidate_production import validate_release_and_data, _snapshot
+    from netrattler_candidate_dispatch import restore_record
+    from netrattler_five_owner_dynamic_qa import _multi
+    from netrattler_bright_background import background, VERSION, load_bright_master
+    from netrattler_master_cards import _png
+    import netrattler_five_owner_dynamic_qa as layout
+
+    pick = _names_only_builder_pick()
+    def missing(*_):
+        return b""
+    def no_fetch(*_):
+        raise AssertionError("No original absent media fetch permitted")
+    record = builder_candidate_record(pick, crest_provider=missing,
+                                      player_provider=no_fetch, now=NOW)
+    for row,leg in zip(record["legs"], pick.legs):
+        row["confirmed_starter"] = leg.confirmed_starter
+        row["player_photo_source"] = leg.player_photo_source
+        for field in ("home_crest","away_crest","player_photo"):
+            assert is_names_only(row,field)
+    with patch("netrattler_candidate_production.require_release"):
+        validate_release_and_data("builder",record,now=NOW)
+        snapshot = _snapshot(record)
+        restored=restore_record(SimpleNamespace(_badge_bytes=no_fetch,_player_photo=no_fetch),
+                                {"original":snapshot})
+        assert restored == snapshot
+        # Explicit actual production geometry on the exact bright owner plate.
+        with background(VERSION), patch.object(layout,"_text",wraps=layout._text) as words, \
+                patch.object(layout,"_mini_crest",side_effect=AssertionError("Fake crest")):
+            rendered,_ = _multi("builder",load_bright_master(),record,NOW,production=True)
+        labels = [str(x.args[1]) for x in words.call_args_list]
+        assert all(any(f"QA ATHLETE {i}" in value for value in labels) for i in (1,2))
+        assert any("TEST HOME – TEST AWAY" in value for value in labels)
+        assert _png(rendered).startswith(bytes((137,80,78,71)))
+        assert rendered.convert("RGB").crop((0,0,1122,248)).tobytes() == load_bright_master().convert("RGB").crop((0,0,1122,248)).tobytes()
+        # Existing exact release, identity, quote and XI gates remain.
+        for change in ({"confirmed_starter":None}, {"player_team_id":"20"},
+                       {"player_id":""}, {"quote_observed":False},
+                       {"names_only_player_photo":False}, {"player_photo":crest()},
+                       {"names_only_home_crest":False}):
+            bad={**record,"legs":[{**record["legs"][0],**change},record["legs"][1]]}
+            with pytest.raises(ValueError):
+                validate_release_and_data("builder",bad,now=NOW)
+        with pytest.raises(ValueError):
+            _multi("builder",load_bright_master(),record,NOW)  # legacy QA strict
+
+
+@pytest.mark.parametrize("changes", ({"xi":None}, {"player_team_id":""},
+                                      {"fixture_id":"non-native"}))
+def test_names_only_builder_has_no_inferred_native_identity_or_xi(changes):
+    from netrattler_premium_live_bridge import builder_candidate_record
+    with pytest.raises(ValueError):
+        builder_candidate_record(_names_only_builder_pick(**changes),
+                                  crest_provider=lambda _:b"",player_provider=lambda *_:b"",now=NOW)
+
+
+def test_exact_names_only_cross_mix_on_original_master():
+    from unittest.mock import patch
+    from netrattler_premium_live_bridge import builder_candidate_record
+    from netrattler_clean_card_renderer import render_cross_mix_qa
+    from netrattler_bright_background import background, VERSION, load_bright_master
+    import netrattler_master_cards as master
+
+    pick = _names_only_builder_pick()
+    second=pick.legs[1]
+    second.fixture_id="124"
+    second.home_id="30"
+    second.away_id="40"
+    second.player_team_id="30"
+    second.team="TEST HOME 2"
+    second.match="TEST HOME 2 vs TEST AWAY 2"
+    record=builder_candidate_record(pick,crest_provider=lambda *_:b"",
+        player_provider=lambda *_:b"",now=NOW)
+    for row in record["legs"]:
+        row.update(confirmed_starter=True,player_photo_source="")
+    with patch("netrattler_candidate_production.require_release"), background(VERSION), \
+            patch.object(master,"_text",wraps=master._text) as words, \
+            patch.object(master,"_crest",side_effect=AssertionError("Fake crest")):
+        raw=render_cross_mix_qa(record,now=NOW,production=True)
+    labels=[str(x.args[2]) for x in words.call_args_list]
+    assert all(any(f"QA ATHLETE {i}" in value for value in labels) for i in (1,2))
+    assert any("TEST HOME VS TEST AWAY" in value for value in labels)
+    with Image.open(BytesIO(raw)) as im:
+        assert im.format=="PNG"
+        assert im.convert("RGB").crop((0,0,1122,248)).tobytes() == load_bright_master().convert("RGB").crop((0,0,1122,248)).tobytes()
+
+
+def test_names_only_builder_media_omission_not_a_delivery_deferral():
+    from netrattler_premium_live_bridge import builder_candidate_record, is_names_only
+    from netrattler_candidate_production import validate_release_and_data
+    from unittest.mock import patch
+    pick=_names_only_builder_pick()
+    for leg in pick.legs:
+        leg.player_photo_source="QA verified photo but bytes unavailable"
+    def encoded(kind):
+        image=Image.new("RGBA",(120,120),(0,0,0,0) if kind=="zero" else (100,120,140,255))
+        if kind=="tiny":
+            image=Image.new("RGBA",(120,120))
+            ImageDraw.Draw(image).ellipse((48,48,61,61),fill=(180,20,20,255))
+        stream=BytesIO(); image.save(stream,"PNG");return stream.getvalue()
+    for kind in ("opaque","zero","tiny"):
+        failures=[]
+        raw=encoded(kind)
+        record=builder_candidate_record(pick,crest_provider=lambda *_:raw,
+            player_provider=lambda *_:raw,now=NOW,asset_failure_log=lambda *a:failures.append(a))
+        assert failures==[]  # intentional safe absence is not a send deferral
+        for row in record["legs"]:
+            row.update(confirmed_starter=True,player_photo_source="QA verified photo but bytes unavailable")
+            assert all(is_names_only(row,f) for f in ("home_crest","away_crest","player_photo"))
+        with patch("netrattler_candidate_production.require_release"):
+            validate_release_and_data("builder",record,now=NOW)
+    # Matching valid emblem bytes for two incompatible native clubs never appear.
+    stream=BytesIO();crest().save(stream,"PNG");raw=stream.getvalue()
+    with pytest.raises(ValueError,match="Identical opponent"):
+        builder_candidate_record(pick,crest_provider=lambda *_:raw,
+            player_provider=lambda *_:raw,now=NOW)
+
+def test_builder_prefilter_only_omits_media_for_exact_existing_native_identity():
+    from types import SimpleNamespace
+    from netrattler_visual_gate import _check_leg
+    leg=_names_only_builder_pick().legs[0]
+    cards=SimpleNamespace(_player_photo=lambda *_:b"", _badge_bytes=lambda *_:b"")
+    neon=SimpleNamespace(_stat_series=lambda *_:[1]*15, _number=float)
+    engine=SimpleNamespace()
+    _,reasons=_check_leg(leg,NOW.date().isoformat(),neon,engine,cards,cheap_first=True)
+    assert reasons==set()
+    for field,value in (("confirmed_starter",None),("player_team_id","20"),("player_team_id",""),
+                        ("fixture_id","non-native")):
+        bad=SimpleNamespace(**{**vars(leg),field:value})
+        _,reasons=_check_leg(bad,NOW.date().isoformat(),neon,engine,cards,cheap_first=True)
+        assert {"missing_verified_photo","missing_verified_crest"} <= reasons
+    bad=SimpleNamespace(**{**vars(leg),"quote_id":""})
+    _,reasons=_check_leg(bad,NOW.date().isoformat(),neon,engine,cards,cheap_first=True)
+    assert reasons=={"missing_provider_receipt"}
+
+def test_builder_prefilter_never_reuses_names_only_verdict_for_unconfirmed_xi(monkeypatch):
+    import netrattler_visual_gate as gate
+    import netrattler_neon_design as neon
+    import netrattler_stats_match_cards as cards
+    from types import SimpleNamespace
+    monkeypatch.setenv("NETRATTLER_STRICT_VISUAL_CARDS","1")
+    monkeypatch.setattr(neon,"_stat_series",lambda *_:[1]*15)
+    monkeypatch.setattr(cards,"_player_photo",lambda *_:b"")
+    monkeypatch.setattr(cards,"_badge_bytes",lambda *_:b"")
+    leg=_names_only_builder_pick().legs[0]
+    other=SimpleNamespace(**{**vars(leg),"confirmed_starter":None})
+    for reverse in (False,True):
+        allow=gate.builder_leg_filter(NOW.date().isoformat())
+        ordered=((other,False),(leg,True)) if reverse else ((leg,True),(other,False))
+        for row,expected in ordered:
+            assert allow(row) is expected
+
+@pytest.mark.parametrize("error", (ValueError("provider rejected"), OSError("transport failed"), RuntimeError("upstream failure"), ValueError("Missing authentic image bytes: player:456")))
+def test_names_only_builder_never_converts_loader_exception(error):
+    from netrattler_premium_live_bridge import builder_candidate_record
+    pick=_names_only_builder_pick()
+    for leg in pick.legs:
+        leg.player_photo_source="QA SOURCE"
+    def bad(*_):raise error
+    with pytest.raises(type(error),match=str(error)):
+        builder_candidate_record(pick,crest_provider=bad,player_provider=lambda *_:b"",now=NOW)
+    with pytest.raises(type(error),match=str(error)):
+        builder_candidate_record(pick,crest_provider=lambda *_:b"",player_provider=bad,now=NOW)

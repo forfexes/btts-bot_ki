@@ -334,10 +334,18 @@ def _check_leg(leg, day, neon, engine, cards, *, cheap_first=False):
         reasons.add("missing_real_leg_price")
     if reasons and cheap_first:
         return updated, reasons  # the leg is out; skip the slow image lookups
-    # Explicit images rather than any generic initials/FC fallback.
-    if not _real_player_photo(cards._player_photo(player, club)):
+    # Only exact pre-existing native identity + confirmed XI permits a
+    # name-only visual; no inference from names or absent media.
+    from netrattler_premium_live_bridge import names_only_identity
+    original_club = getattr(leg, "team", "")
+    identity = dict(home=h, away=a, player_name=player, player_team=original_club,
+                    **{k:getattr(leg,k,None) for k in ("fixture_id","home_id","away_id",
+                                                      "player_id","player_team_id")})
+    omit = bool(getattr(leg, "confirmed_starter", None) is True and
+                names_only_identity(identity, player=True))
+    if not _real_player_photo(cards._player_photo(player, club)) and not omit:
         reasons.add("missing_verified_photo")
-    if not _picture_ok(cards._badge_bytes(club)):
+    if not _picture_ok(cards._badge_bytes(club)) and not omit:
         reasons.add("missing_verified_crest")
     return updated, reasons
 
@@ -365,7 +373,7 @@ def builder_leg_filter(day, stats=None):
             "player", "team", "match", "category", "market", "line", "side", "direction",
             "source", "fixture_provider", "fixture_id", "home_id", "away_id",
             "player_id", "player_team_id", "quote_id", "quote_observed_at",
-            "odds_observed", "odds", "estimated", "kickoff",
+            "odds_observed", "odds", "estimated", "kickoff", "confirmed_starter",
         ))
         if key in cache:
             return cache[key]

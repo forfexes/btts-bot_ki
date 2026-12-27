@@ -741,7 +741,7 @@ def _asset_diag_rows(logs):
     (None, "7002", "squad_identity"),
     (None, None, None),
 ])
-def test_goal_asset_failure_logs_player_and_resolved_identity_without_dispatch(
+def test_goal_asset_failure_omits_only_exact_player_identity_or_logs_rejection(
         monkeypatch, source_id, lookup_id, expected_origin):
     from unittest.mock import Mock
     import netrattler_candidate_dispatch as cd
@@ -758,16 +758,23 @@ def test_goal_asset_failure_logs_player_and_resolved_identity_without_dispatch(
     tip = _asset_diag_tip(**({"player_id": source_id, "player_team_id":"101"} if source_id else {}))
     before = dict(tip)
     logs = []
-    assert cards.send_scorer_card("OFFLINE", "-1", tip, "2099-03-01",
-                                  log=logs.append, return_id=True) is None
-    event, = _asset_diag_rows(logs)
-    expected = dict(family="goal", asset="player", home="QA Home", away="QA Away",
-                    fixture_id="1001", player_name="É. O’Neil", player_team="QA Home")
+    outcome = cards.send_scorer_card("OFFLINE", "-1", tip, "2099-03-01",
+                                     log=logs.append, return_id=True)
     if source_id or lookup_id:
-        expected.update(player_id=source_id or lookup_id, player_team_id="101",
-                        player_id_origin=expected_origin)
-    assert event == expected
-    assert len(logs) == 2 and "opaque or tiny asset: player" in logs[1]
+        assert outcome == 123
+        dispatch.assert_called_once()
+        record = dispatch.call_args.args[4]
+        assert record["names_only_player_photo"] is True and record["player_photo"] is None
+        assert record["player_id"] == (source_id or lookup_id)
+        assert record["player_team_id"] == "101" and record["player_name"] == tip["player"]
+        assert logs == ["CANDIDATE_ASSET_NAMES_ONLY goal player"]
+    else:
+        assert outcome is None
+        event, = _asset_diag_rows(logs)
+        assert event == dict(family="goal", asset="player", home="QA Home",
+            away="QA Away", fixture_id="1001", player_name="É. O’Neil", player_team="QA Home")
+        assert len(logs) == 2 and "opaque or tiny asset: player" in logs[1]
+        dispatch.assert_not_called()
     assert not any("PRIVATE-QUOTE-NOT-FOR-LOGS" in line for line in logs)
     assert badge.call_count == 2
     photo.assert_called_once_with("É. O’Neil", "QA Home")
@@ -775,20 +782,19 @@ def test_goal_asset_failure_logs_player_and_resolved_identity_without_dispatch(
         squad.assert_not_called()
     else:
         squad.assert_called_once()
-    dispatch.assert_not_called()
     assert tip == before
 
 
 @pytest.mark.parametrize("label", ["home", "away"])
-def test_corner_asset_failure_logs_exact_crest_club_and_fixture(monkeypatch, label):
+def test_corner_asset_failure_omits_exact_crest_and_preserves_club_and_fixture(monkeypatch, label):
     from unittest.mock import Mock
     import netrattler_candidate_dispatch as cd
     from netrattler_corner_cards import send_corner_card
     monkeypatch.setenv("NETRATTLER_ORIGINAL_ONLY", "1")
     monkeypatch.setattr(cd, "require_release", Mock())
-    dispatch = Mock()
+    dispatch = Mock(return_value=123)
     monkeypatch.setattr(cd, "dispatch", dispatch)
-    badge = Mock(side_effect=[b""] if label == "home" else [_asset_diag_png(), b""])
+    badge = Mock(side_effect=[b"", _asset_diag_png()] if label == "home" else [_asset_diag_png(), b""])
     monkeypatch.setattr(cards, "_badge_bytes", badge)
     tip = _asset_diag_tip(market="corners", selection="OVER 9.5",
                           home_avg_corners=6, away_avg_corners=5,
@@ -798,13 +804,26 @@ def test_corner_asset_failure_logs_exact_crest_club_and_fixture(monkeypatch, lab
     tip.pop("player")
     tip.pop("team")
     logs = []
-    assert send_corner_card("OFFLINE", "-1", tip, "2099-03-01", log=logs.append) is None
-    assert _asset_diag_rows(logs) == [
-        dict(family="corner", asset=label, home="QA Home", away="QA Away",
-             fixture_id="1001", club="QA Home" if label=="home" else "QA Away",
-             club_id="101" if label=="home" else "102")]
-    assert len(logs) == 2 and "Missing authentic image bytes: "+label in logs[1]
-    assert badge.call_count == (1 if label=="home" else 2)
+    assert send_corner_card("OFFLINE", "-1", tip, "2099-03-01", log=logs.append) == 123
+    assert logs == ["CANDIDATE_ASSET_NAMES_ONLY corner "+label]
+    assert badge.call_count == 2
+    dispatch.assert_called_once()
+    record = dispatch.call_args.args[4]
+    assert record["names_only_"+label+"_crest"] is True and record[label+"_crest"] is None
+    assert record["fixture_id"] == tip["fixture_id"]
+    assert record["home_id"] == tip["home_id"] and record["away_id"] == tip["away_id"]
+    # Missing native identity still blocks and reports exact rejected artwork.
+    badge.reset_mock()
+    badge.side_effect=[b""] if label == "home" else [_asset_diag_png(), b""]
+    dispatch.reset_mock()
+    logs.clear()
+    assert send_corner_card("OFFLINE", "-1", dict(tip,fixture_id="non-native"),
+                            "2099-03-01", log=logs.append) is None
+    event, = _asset_diag_rows(logs)
+    assert event == dict(family="corner", asset=label, home="QA Home", away="QA Away",
+                         club="QA Home" if label=="home" else "QA Away",
+                         club_id="101" if label=="home" else "102")
+    assert len(logs)==2 and "Missing authentic image bytes: "+label in logs[1]
     dispatch.assert_not_called()
 
 
@@ -1009,3 +1028,24 @@ def test_builder_optional_diagnostic_import_and_callback_failure_never_change_ro
     assert send_builder_card("OFFLINE","-1",pick,logs.append) is None
     assert len(logs)==1 and "opaque or tiny asset: player:7001" in logs[-1]
     dispatch.assert_called_once()
+
+@pytest.mark.parametrize("error", [ValueError("provider rejected"), OSError("transport failed"), RuntimeError("upstream failure"), ValueError("Missing authentic image bytes: home")])
+def test_goal_corner_names_only_never_converts_provider_exception(monkeypatch,error):
+    from unittest.mock import Mock
+    import netrattler_candidate_dispatch as cd
+    from netrattler_corner_cards import send_corner_card
+    monkeypatch.setenv("NETRATTLER_ORIGINAL_ONLY","1")
+    monkeypatch.setattr(cd,"require_release",Mock())
+    dispatch=Mock(return_value=123)
+    monkeypatch.setattr(cd,"dispatch",dispatch)
+    monkeypatch.setattr(cards,"_badge_bytes",Mock(side_effect=error))
+    goal=_asset_diag_tip(player_id="7001",player_team_id="101")
+    corner=_asset_diag_tip(market="corners",selection="OVER 9.5",home_avg_corners=6,
+        away_avg_corners=5,home_avg_corners_against=4,away_avg_corners_against=5,
+        expected_corners=10,corner_history_home_games=15,corner_history_away_games=15)
+    corner.pop("player");corner.pop("team")
+    logs=[]
+    assert cards.send_scorer_card("OFFLINE","-1",goal,"2099-03-01",log=logs.append,return_id=True) is None
+    assert send_corner_card("OFFLINE","-1",corner,"2099-03-01",log=logs.append) is None
+    assert not any("NAMES_ONLY" in line for line in logs)
+    dispatch.assert_not_called()
