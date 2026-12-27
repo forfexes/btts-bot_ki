@@ -289,3 +289,51 @@ def test_tight_single_send_and_settlement_preserve_previous_receipts(market, mon
     assert Image.open(io.BytesIO(settled)).size == stadium.TIGHT_DIMENSIONS
     assert verified_regular_payload(settled, expected_dimensions=stadium.TIGHT_DIMENSIONS)
     assert not verified_regular_payload(previous, expected_dimensions=stadium.TIGHT_DIMENSIONS)
+
+@pytest.mark.parametrize("market", ("btts", "over25"))
+def test_new_exact_regular_names_only_and_provenance_stays_on_settlement(market, monkeypatch):
+    import netrattler_one_x_two_card as compact
+    import netrattler_strict_delivery as gate
+    from netrattler_bright_background import load_bright_master
+    monkeypatch.setenv("NETRATTLER_BLOCK_OVERPAINTED_MASTERS", "1")
+    item={**_sample(), "selection":"YES", "fixture_id":"123", "home_id":"10",
+          "away_id":"20", "card_template_version":stadium.regular_card_version(market)}
+    def crest(team):
+        return b"" if team == "QA HOME" else _crest_bytes(team)
+    with patch.object(compact, "_text", wraps=compact._text) as words, \
+         patch.object(compact, "_place", wraps=compact._place) as art:
+        original=adapter.render([(market,item)],"2026-11-25",crest_provider=crest)
+    assert art.call_count == 1
+    assert {"QA HOME","QA AWAY","OFFEN"} <= {str(x.args[2]) for x in words.call_args_list}
+    assert item.get("names_only_home_crest") is True
+    assert "names_only_away_crest" not in item
+    assert gate.verified_bright_regular_payload(original, market)
+    with Image.open(io.BytesIO(original)) as im:
+        assert im.convert("RGB").crop((0,0,1122,225)).tobytes() == load_bright_master().convert("RGB").crop((0,0,1122,225)).tobytes()
+    # Even if an asset appears later, historical absence remains exact.
+    calls=[]
+    def later(team):
+        calls.append(team)
+        return _crest_bytes(team)
+    result={"marks":{"0":"won"},"ft":"2-1"}
+    with patch.object(compact, "_place", wraps=compact._place) as art:
+        closed=adapter.render([(market,item)],"2026-11-25",crest_provider=later,result=result)
+    assert art.call_count==1 and calls==["QA AWAY"]
+    assert gate.verified_bright_regular_payload(closed, market) and original!=closed
+
+@pytest.mark.parametrize("changes", ({"fixture_id":None}, {"home_id":"20"}, {"home":"Other club"}))
+def test_names_only_regular_cannot_invent_missing_identity(changes, monkeypatch):
+    monkeypatch.setenv("NETRATTLER_BLOCK_OVERPAINTED_MASTERS", "1")
+    item={**_sample(), "selection":"YES", "fixture_id":"123", "home_id":"10", "away_id":"20", **changes}
+    with pytest.raises(ValueError):
+        adapter.render([("btts",item)],"2026-11-25",crest_provider=lambda _:b"")
+    assert "names_only_home_crest" not in item
+
+def test_existing_regular_card_does_not_silently_become_names_only(monkeypatch):
+    monkeypatch.setenv("NETRATTLER_BLOCK_OVERPAINTED_MASTERS", "1")
+    item={**_sample(), "selection":"YES", "fixture_id":"123", "home_id":"10",
+          "away_id":"20", "card_template_version":stadium.regular_card_version("btts")}
+    with pytest.raises(ValueError):
+        adapter.render([("btts",item)],"2026-11-25",crest_provider=lambda _:b"",
+                       result={"marks":{"0":"won"},"ft":"2-1"})
+    assert "names_only_home_crest" not in item
