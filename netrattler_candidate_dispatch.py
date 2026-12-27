@@ -344,6 +344,9 @@ def settlement_evidence(state,settled):
     from netrattler_candidate_settlement import grades
     from collections.abc import Mapping
     original=state["original"]
+    if state.get("family")=="goal" and not original.get("legs") and settled.get("status")=="void":
+        # The legacy reason string is not an affirmative native DNP receipt.
+        raise ValueError("No exact native scorer non-appearance receipt")
     expected=original.get("legs") or [original]
     data=settled.get("tip_payload") or {}
     raw=settled.get("raw") or {}
