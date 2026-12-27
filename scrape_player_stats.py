@@ -383,10 +383,12 @@ def write_player_game_log(rows: list) -> int:
         print("  ℹ️  Zweite DB (SUPABASE_PLAYERS_URL/_SERVICE_KEY) nicht gesetzt — übersprungen")
         return 0
     wide = _long_to_wide(rows)
+    # Existing keys are immutable: later partial sources must not erase measurements.
     saved = _sb_post("player_game_log", wide, conflict="player_key,event_id",
-                     base_url=PLAYERS_DB_URL, api_key=PLAYERS_DB_KEY)
+                     base_url=PLAYERS_DB_URL, api_key=PLAYERS_DB_KEY, ignore_duplicates=True)
     # Historical rows are retained until an exact archive/restore is verified.
-    print(f"  💾 player_game_log: {saved} Spieler-Spiel-Zeilen")
+    print(f"  💾 player_game_log: {saved}/{len(wide)} Insert-Versuche bestätigt "
+          "(vorhandene Schlüssel unverändert; neue Zeilen unbekannt)")
     return saved
 
 # ── Telegram ──────────────────────────────────────────────────────────────────
