@@ -46,6 +46,18 @@ DATABASE_FULL = False
 class DatabaseFullError(RuntimeError):
     pass
 
+
+class MissingHistoricalTarget(RuntimeError):
+    """An explicit PostgREST missing-table response stops FD history work."""
+
+    def __init__(self, table: str):
+        self.table = table
+        super().__init__(
+            f"FD.co.uk target {table} unavailable (HTTP 404/PGRST205); "
+            f"attempted={UPSERT_STATS['attempted']} written={UPSERT_STATS['written']} "
+            f"failed={UPSERT_STATS['failed']}; earlier writes not rolled back"
+        )
+
 HEADERS = {
     "apikey": SUPABASE_KEY,
     "Authorization": f"Bearer {SUPABASE_KEY}",
@@ -171,7 +183,7 @@ def match_id(source: str, league: Any, match_date: Any, home: Any, away: Any) ->
     return f"{slug(source)}_{slug(league)}_{match_date or 'nodate'}_{slug(home)}_{slug(away)}_{h}"[:180]
 
 
-def rest_upsert(table: str, rows: List[Dict[str, Any]], conflict: str) -> int:
+def rest_upsert(table: str, rows: List[Dict[str, Any]], conflict: str, *, require_target: bool = False) -> int:
     global DATABASE_FULL
     if not rows:
         return 0
@@ -198,6 +210,14 @@ def rest_upsert(table: str, rows: List[Dict[str, Any]], conflict: str) -> int:
             UPSERT_STATS["failed"] += len(chunk)
             body = r.text[:700]
             log(f"⚠️ UPSERT {table} {r.status_code}: {body}")
+
+            if require_target and r.status_code == 404:
+                try:
+                    error = json.loads(r.text)
+                except (TypeError, ValueError):
+                    error = None
+                if isinstance(error, dict) and error.get("code") == "PGRST205":
+                    raise MissingHistoricalTarget(table)
 
             is_full = (
                 '"code":"53100"' in r.text
@@ -449,6 +469,8 @@ def build_league_features(matches: List[Dict[str, Any]]) -> Tuple[List[Dict[str,
 
 def import_football_data_co_uk() -> int:
     total = 0
+    failed_before = UPSERT_STATS["failed"]
+    source_failures = 0
     all_matches = []
     for season in [s.strip() for s in DEFAULT_FD_SEASONS if s.strip()]:
         for code in [c.strip() for c in DEFAULT_FD_CODES if c.strip()]:
@@ -458,10 +480,12 @@ def import_football_data_co_uk() -> int:
                 log(f"📦 FD.co.uk {season} {code}...")
                 r = requests.get(url, timeout=TIMEOUT)
                 if r.status_code != 200 or not r.text.strip():
+                    source_failures += 1
                     log(f"  ⚠️ HTTP {r.status_code}")
                     continue
                 df = pd.read_csv(io.StringIO(r.text))
                 if df.empty:
+                    source_failures += 1
                     continue
                 rows = []
                 odds = []
@@ -473,22 +497,32 @@ def import_football_data_co_uk() -> int:
                     odds.extend(odds_rows_from_match(m))
                     if MAX_ROWS_PER_SOURCE and len(rows) >= MAX_ROWS_PER_SOURCE:
                         break
-                ok = rest_upsert("football_historical_matches", rows, "source,match_id")
+                if not rows:
+                    source_failures += 1
+                ok = rest_upsert("football_historical_matches", rows, "source,match_id", require_target=True)
+                odds_ok = len(odds)
                 if STORE_HISTORICAL_ODDS:
-                    rest_upsert("odds_history", odds, "source,match_id,market,bookmaker,captured_date,selection")
+                    odds_ok = rest_upsert("odds_history", odds, "source,match_id,market,bookmaker,captured_date,selection", require_target=True)
                 else:
                     log(f"  ℹ️ Historische Einzelquoten nicht in Supabase gespeichert ({len(odds)} Rows gespart); ML liest FD.co.uk direkt.")
                 total += ok
                 all_matches.extend(rows)
-                log(f"  ✅ {league}: {ok} Matches")
+                state = "✅" if rows and ok == len(rows) and odds_ok == len(odds) else "⚠️"
+                log(f"  {state} {league}: {ok}/{len(rows)} Matches")
+            except (MissingHistoricalTarget, DatabaseFullError):
+                raise
             except Exception as e:
+                source_failures += 1
                 log(f"  ⚠️ FD.co.uk {season} {code}: {e}")
     goals, cards, corners = build_league_features(all_matches)
-    g = rest_upsert("league_goal_features", goals, "source,league,season")
-    c = rest_upsert("league_cards_features", cards, "source,league,season")
-    co = rest_upsert("league_corners_features", corners, "source,league,season")
-    health("football_data_co_uk", "ok" if total else "warn", total, f"matches={total}, goal_features={g}, card_features={c}, corner_features={co}")
-    log(f"✅ FD.co.uk total: {total} Matches | features g/c/corners {g}/{c}/{co}")
+    g = rest_upsert("league_goal_features", goals, "source,league,season", require_target=True)
+    c = rest_upsert("league_cards_features", cards, "source,league,season", require_target=True)
+    co = rest_upsert("league_corners_features", corners, "source,league,season", require_target=True)
+    failed = UPSERT_STATS["failed"] - failed_before
+    status = "ok" if total and not failed and not source_failures else "warn"
+    health("football_data_co_uk", status, total, f"matches={total}, goal_features={g}, card_features={c}, corner_features={co}, failed_rows={failed}, source_failures={source_failures}")
+    state = "✅" if status == "ok" else "⚠️"
+    log(f"{state} FD.co.uk total: {total} Matches | features g/c/corners {g}/{c}/{co} | failed_rows={failed}, source_failures={source_failures}")
     return total
 
 
@@ -837,17 +871,26 @@ def main() -> None:
         raise SystemExit("SUPABASE_URL / SUPABASE_KEY fehlt")
 
     total = 0
+    fd_missing = None
     try:
         if enabled("clubelo"):
             total += import_clubelo()
         if enabled("fdcouk") or enabled("football-data"):
-            total += import_football_data_co_uk()
+            try:
+                total += import_football_data_co_uk()
+            except MissingHistoricalTarget as e:
+                fd_missing = e.table
+                log(f"⚠️ FD.co.uk IMPORT STOPPED: {e}")
         if enabled("fpl"):
             total += import_fpl_profiles()
-        if enabled("openfootball"):
-            total += import_openfootball()
-        if enabled("extra_csv"):
-            total += import_extra_csv_urls()
+        # These other history adapters use the very same missing table.
+        if fd_missing == "football_historical_matches":
+            log("⚠️ openfootball and extra CSV history skipped: shared target unavailable")
+        else:
+            if enabled("openfootball"):
+                total += import_openfootball()
+            if enabled("extra_csv"):
+                total += import_extra_csv_urls()
     except DatabaseFullError as e:
         log("=" * 60)
         log(f"❌ IMPORT ABGEBROCHEN: {e}")
@@ -859,13 +902,16 @@ def main() -> None:
         raise SystemExit(2)
 
     log("=" * 60)
-    log(f"✅ V34C Import fertig. Tatsächlich geschriebene Rows: {UPSERT_STATS['written']}")
+    state = "⚠️" if fd_missing else "✅"
+    log(f"{state} V34C Import fertig. Tatsächlich geschriebene Rows: {UPSERT_STATS['written']}")
     log(
         f"UPSERT attempted={UPSERT_STATS['attempted']} "
         f"written={UPSERT_STATS['written']} failed={UPSERT_STATS['failed']}"
     )
     log(f"Importer-return total: {total}")
     log("=" * 60)
+    if fd_missing:
+        raise SystemExit(2)
 
 
 if __name__ == "__main__":
