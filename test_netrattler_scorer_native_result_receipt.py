@@ -12,7 +12,7 @@ import netrattler_candidate_dispatch as d
 from netrattler_scorer_result_receipt import RECEIPT,TRANSIENT
 
 
-def run_pattern(second=False, partial=False, stored_first=False, edit_sibling=None, tip_extra=None, edit_prior=None, result_sink=None):
+def run_pattern(second=False, partial=False, stored_first=False, edit_sibling=None, tip_extra=None, edit_prior=None, result_sink=None, goal_count=0):
     day=(datetime.now(timezone.utc).date()-timedelta(days=2)).isoformat()
     fid=501 if second else 500
     hid,aid=(30,40) if second else (10,20)
@@ -32,7 +32,7 @@ def run_pattern(second=False, partial=False, stored_first=False, edit_sibling=No
         for i in range(11):
             pid=player_id if side==0 and i==0 else 1000+side*20+i
             people.append({"player":{"id":pid,"name":name if pid==player_id else f"Other {pid}"},
-                           "statistics":[{"games":{"minutes":90},"goals":{"total":0}}]})
+                           "statistics":[{"games":{"minutes":90},"goals":{"total":goal_count if pid==player_id else 0}}]})
         roster.append({"team":{"id":tid},"players":people})
     if partial:
         roster=roster[:1]
@@ -468,3 +468,72 @@ class CandidateEvidenceDeferral(unittest.TestCase):
         self.assertEqual(new["raw"]["telegram_edit_attempts"], 1)
 
 
+
+class StandaloneScorerNonAppearanceTests(unittest.TestCase):
+    def tip(self):
+        day=(datetime.now(timezone.utc).date()-timedelta(days=2)).isoformat()
+        return dict(_table="tips",tip_id="scorer-local-absence",date=day,market="scorer",
+                    player_name="Jack Moylan",player_team="Cardiff",match="Cardiff vs Millwall",
+                    prop_market="score",prop_line=0.5,prop_side="over",odds=3.0,status="pending")
+
+    def test_partial_name_roster_and_reviewed_name_absence_stay_pending(self):
+        tip=self.tip()
+        stats=[dict(match_date=tip["date"],home_team="Cardiff",away_team="Millwall",
+                    player_name="Unrelated Athlete",team="Cardiff",minutes=90,goals=0)]
+        names={tip["date"]:{t:{f"{t} other {i}" for i in range(11)} for t in ("Cardiff","Millwall")}}
+        with patch.object(s,"_TEAM_ROW_COUNTS",names), \
+             patch.object(s,"find_player_stat",return_value=None), \
+             patch("netrattler_reviewed_players.confirmed_absent",return_value=True) as reviewed:
+            self.assertTrue(s._match_covered_player_absent(tip,stats))  # old unsafe shortcut
+            with patch.object(s,"_match_covered_player_absent",return_value=True) as absent:
+                settled=s.settle_tip(tip,[],stats)
+            reviewed.assert_not_called();absent.assert_not_called()
+        self.assertEqual(settled["status"],"pending")
+        self.assertFalse(s._original_update_allowed(settled))
+        self.assertFalse(s._writes_to_source(settled))
+
+    def test_unmeasured_invalid_or_zero_minutes_is_not_affirmative_participation_or_dnp(self):
+        tip=self.tip()
+        for minutes in (None,"",0.5,"abc",0,-1,True,False):
+            for goals in (0,1):
+                with self.subTest(minutes=minutes,goals=goals):
+                    source=dict(player_name=tip["player_name"],team="Cardiff",minutes=minutes,goals=goals,
+                                home_team="Cardiff",away_team="Millwall",match_date=tip["date"])
+                    with patch.object(s,"find_player_stat",return_value=source):
+                        row=s.settle_tip(tip,[],[source])
+                    self.assertEqual(row["status"],"pending")
+                    self.assertFalse(s._original_update_allowed(row))
+                    self.assertFalse(s._writes_to_source(row))
+
+    def test_positive_measured_minutes_and_goals_still_grade(self):
+        tip=self.tip()
+        for goals,expected in ((0,"loss"),(1,"win")):
+            source=dict(player_name=tip["player_name"],team="Cardiff",minutes=74,goals=goals,
+                        home_team="Cardiff",away_team="Millwall",match_date=tip["date"])
+            with patch.object(s,"find_player_stat",return_value=source):
+                row=s.settle_tip(tip,[],[source])
+            self.assertEqual(row["status"],expected)
+
+    def test_legacy_reason_only_void_not_reopened_or_authorized_for_original_or_source(self):
+        tip=dict(self.tip(),status="void",fixture_id="500",quote_id="quote")
+        row=dict(status="void",market_group="scorer",tip_id=tip["tip_id"],tip_payload=tip,
+                 reason="void: Spieler ohne Einsatz (Spiel in Spielerdaten, Spieler nicht gelistet)",
+                 raw={"strict_match":True,"result_fixture_id":"500","result_source":"apifootball_settlement"})
+        old=deepcopy(row)
+        with patch.object(s.requests,"patch") as update,patch.object(s.requests,"post") as post:
+            self.assertEqual(s.repair_legacy_false_voids([row]),0)
+            update.assert_not_called();post.assert_not_called()
+        self.assertEqual(row,old)
+        self.assertFalse(s.include_tip(tip))
+        self.assertFalse(s._confirmed_scorer_no_appearance(row))
+        self.assertFalse(s._original_update_allowed(row))
+        self.assertFalse(s._writes_to_source(row))
+        state={"family":"goal","original":{"fixture_id":"500","quote_id":"quote"}}
+        with self.assertRaisesRegex(ValueError,"native scorer non-appearance"):
+            d.settlement_evidence(state,row)
+
+
+def test_native_scorer_positive_goal_receipt_still_authorizes_original():
+    row,state=run_pattern(goal_count=1)
+    assert row["status"]=="win" and row["raw"][RECEIPT]["goals"]==1
+    assert d.settlement_evidence(state,row)["legs"][0]["status"]=="won"
