@@ -150,5 +150,65 @@ class TipsScheduleWatchdogTests(unittest.TestCase):
         self.assertIn("nicht prüfbar", issues[0])
         get.assert_called_once()
 
+
+    def test_late_scheduled_run_cannot_verify_due_slot(self):
+        from datetime import datetime, timezone
+        # Identical run list can be a late 13:00 primary or the 14:44 backup.
+        now = datetime(2026, 12, 27, 16, 4, tzinfo=timezone.utc)
+        for stamp, status, conclusion in (
+            ("2026-12-27T15:20:00Z", "completed", "success"),
+            ("2026-12-27T15:20:00Z", "in_progress", None),
+            ("2026-12-27T14:44:00Z", "completed", "success"),
+        ):
+            with self.subTest(stamp=stamp, status=status):
+                issues, msg = health.classify_tips_schedule(
+                    {"workflow_runs": [self.row(stamp, status=status, conclusion=conclusion)]}, now)
+                self.assertEqual(issues, [])
+                self.assertIn("fälliger Slot 27.12. 14:44 UTC nicht verifiziert", msg)
+                self.assertIn("Telegram-Versand", msg)
+                self.assertNotIn("Slot 27.12. 14:44 UTC bestätigt", msg)
+        # A delayed primary before the due backup cannot hide the missing visible run.
+        issues, msg = health.classify_tips_schedule(
+            {"workflow_runs": [self.row("2026-12-27T14:43:59Z")]}, now)
+        self.assertTrue(issues)
+        self.assertIn("fälliger Slot 27.12. 14:44 UTC fehlt", msg)
+        self.assertIn("Versand nicht belegt", msg)
+
+    def test_failed_run_still_warns_without_cron_attribution(self):
+        issues, msg = health.classify_tips_schedule(
+            {"workflow_runs": [self.row(conclusion="failure")]}, self.NOW)
+        self.assertTrue(issues)
+        self.assertIn("fälliger Slot 26.12. 08:17 UTC nicht verifiziert", msg)
+        self.assertIn("Telegram-Versand nicht belegt", msg)
+
+    def test_malformed_created_at_never_returns_clean_status(self):
+        for stamp in (None, "", "garbage", "2026-12-26T08:18:00", "2026-12-26T09:47:00Z"):
+            with self.subTest(stamp=stamp), self.assertRaises(ValueError):
+                health.classify_tips_schedule({"workflow_runs": [self.row(stamp)]}, self.NOW)
+
+    @patch.object(health, 'check_github', return_value=[])
+    @patch.object(health, 'check_supabase', return_value=([], None, None, 0))
+    @patch.object(health, 'check_clv', return_value='')
+    @patch.object(health, 'send')
+    def test_aggregate_clean_does_not_certify_slot_or_delivery(self, send, clv, sb, gh):
+        self.assertEqual(health.main(), 0)
+        message = send.call_args.args[0]
+        self.assertNotIn("Alles ok", message)
+        self.assertIn("ℹ️ Keine erkannten Auffälligkeiten", message)
+        self.assertIn("Tips-Slot und Telegram-Versand nicht bestätigt", message)
+
+    @patch.object(health, 'check_github', return_value=['GitHub-Token fehlt'])
+    @patch.object(health, 'check_supabase', return_value=(['source health error'], None, None, 0))
+    @patch.object(health, 'check_clv', return_value='')
+    @patch.object(health, 'send')
+    def test_aggregate_errors_never_claim_clean(self, send, clv, sb, gh):
+        self.assertEqual(health.main(), 0)
+        message = send.call_args.args[0]
+        self.assertIn("2 Auffälligkeiten", message)
+        self.assertIn("GitHub-Token fehlt", message)
+        self.assertIn("source health error", message)
+        self.assertNotIn("Keine erkannten Auffälligkeiten", message)
+
+
 if __name__ == '__main__':
     unittest.main()
