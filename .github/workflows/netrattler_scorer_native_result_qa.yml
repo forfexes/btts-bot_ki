@@ -7,6 +7,7 @@ on:
       - netrattler_candidate_dispatch.py
       - netrattler_settlement_v16_final.py
       - test_netrattler_scorer_native_result_receipt.py
+      - test_netrattler_data_gap_notice.py
       - .github/workflows/netrattler_scorer_native_result_qa.yml
 permissions:
   contents: read
@@ -29,4 +30,4 @@ jobs:
           python-version: "3.11"
       - run: python -m pip install requests pytest pillow python-dateutil
       - run: python -m py_compile netrattler_scorer_result_receipt.py netrattler_apif_settlement.py netrattler_settlement_v16_final.py netrattler_candidate_dispatch.py
-      - run: python -m pytest -q test_netrattler_scorer_native_result_receipt.py test_netrattler_apif_settlement.py test_candidate_single_identity.py
+      - run: python -m pytest -q test_netrattler_scorer_native_result_receipt.py test_netrattler_apif_settlement.py test_candidate_single_identity.py test_netrattler_data_gap_notice.py
