@@ -200,20 +200,61 @@ def render(entries, target_date, *, crest_provider, result=None):
         from netrattler_crest_identity import same_club
         if same_club(home, away):
             raise ValueError("Duplicate club identity in verified fixture")
-        def verified_team_crest(team):
-            raw = crest_provider(team)
-            if not raw:
-                raise ValueError(f"Real team crest missing: {' '.join(team.split())[:64]} (no placeholders allowed)")
-            return _crest(raw)
+        from netrattler_one_x_two_card import NAME_ONLY_CREST, _asset
+        def native_id(key):
+            value = tip.get(key)
+            return (str(value) if type(value) in (str, int) and
+                    str(value).isascii() and str(value).isdecimal() and
+                    0 < len(str(value)) <= 20 and int(value) > 0 else "")
+        identity = (native_id("fixture_id") and native_id("home_id") and
+                    native_id("away_id") and
+                    int(native_id("home_id")) != int(native_id("away_id")) and
+                    all(not tip.get(side) or same_club(tip[side], team)
+                        for side, team in (("home", home), ("away", away))))
 
-        first, second = verified_team_crest(home), verified_team_crest(away)
+        def verified_team_crest(team, side):
+            marker = "names_only_" + side + "_crest"
+            if result is not None and tip.get(marker) is True:
+                if not identity:
+                    raise ValueError("Exact original fixture required for names-only crest")
+                return NAME_ONLY_CREST
+            # Old original cards without a marker must never silently become
+            # names-only at settlement. Only a new, exact fixture may omit art.
+            # An upstream exception is not proof of unavailable artwork.
+            raw = crest_provider(team)
+            try:
+                if not raw:
+                    raise ValueError(f"Real team crest missing: {' '.join(team.split())[:64]} (no placeholders allowed)")
+                crest = _crest(raw)
+                if result is None and identity:
+                    # Match the actual production _pair artwork requirements.
+                    _asset(crest, (146, 146), contrast=True)
+            except ValueError as exc:
+                # Only known decode/visible-art failures after a returned
+                # provider payload justify a name-only slot.
+                media_error = (str(exc).startswith("Real team crest missing: ") or
+                               str(exc) in ("Invalid genuine team crest",
+                                   "Real team crest missing: no placeholders allowed",
+                                   "Opaque rectangular tile or blank artwork prohibited",
+                                   "Original visible artwork too small",
+                                   "Original artwork requires too much enlargement"))
+                if result is not None or not identity or not media_error:
+                    raise
+                tip[marker] = True
+                return NAME_ONLY_CREST
+            if result is None:
+                tip.pop(marker, None)
+            return crest
+
+        first, second = verified_team_crest(home, "home"), verified_team_crest(away, "away")
         # Compare visible emblems, not file names or provider URLs. A provider
         # may return the same club image for both different fixture teams.
         def fingerprint(crest):
             im = crest.copy()
             im.thumbnail((96, 96), Image.Resampling.LANCZOS)
             return im.size, im.tobytes()
-        if fingerprint(first) == fingerprint(second):
+        if (first is not NAME_ONLY_CREST and second is not NAME_ONLY_CREST and
+                fingerprint(first) == fingerprint(second)):
             raise ValueError("Duplicate visible club crest in verified fixture")
         return render_regular(market, selection, tip, home, away, first, second, price, result)
     # Owner-provided authentic BTTS image is now the primary renderer,

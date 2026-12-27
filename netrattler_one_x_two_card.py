@@ -140,9 +140,13 @@ def png(im):
     im.convert("RGB").save(stream,"PNG",optimize=True)
     return stream.getvalue()
 
+NAME_ONLY_CREST = object()  # explicit internal omission marker, never a synthetic image
+
+
 def _pair(im, home, away, first, second, *, y=440, x=(250,872), size=146, score=None, clock="", contrast=False):
     for name, art, px in ((home,first,x[0]),(away,second,x[1])):
-        _place(im,art,px,y,(size,size),contrast=contrast)
+        if art is not NAME_ONLY_CREST:
+            _place(im,art,px,y,(size,size),contrast=contrast)
         _text(im,(px,y+size//2+24),name,27,width=335)
     _text(im,(561,y-14),score if score else "VS",59 if score else 39,WHITE,slant=True)
     if clock:
