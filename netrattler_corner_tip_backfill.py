@@ -93,12 +93,17 @@ def main():
     h = {"apikey": k, "Authorization": "Bearer " + k}
     ak = next(x.strip() for x in os.environ["API_FOOTBALL_KEYS"].replace("\n", ",").split(",") if x.strip())
     calls = 0
+    date_calls = stats_calls = stats_empty = stats_rejected = stats_measured = 0
 
     def api(path, params):
-        nonlocal calls
+        nonlocal calls, date_calls, stats_calls
         if calls >= MAX_CALLS:
             raise _BudgetReached("budget")
         calls += 1
+        if path == "/fixtures":
+            date_calls += 1
+        elif path == "/fixtures/statistics":
+            stats_calls += 1
         r = requests.get(BASE + path, headers={"x-apisports-key": ak}, params=params, timeout=40)
         r.raise_for_status(); time.sleep(0.12)
         body = r.json()
@@ -174,7 +179,14 @@ def main():
                 else:
                     retained_conflicts += 1
                 continue
-            row = corner_row(api("/fixtures/statistics", {"fixture": fid}), fx)
+            stats = api("/fixtures/statistics", {"fixture": fid})
+            row = corner_row(stats, fx)
+            if not stats:
+                stats_empty += 1
+            elif row:
+                stats_measured += 1
+            else:
+                stats_rejected += 1
             if row:
                 rows[fid] = row
     except _BudgetReached:
@@ -184,6 +196,9 @@ def main():
                           headers={**h, "Content-Type": "application/json", "Prefer": "resolution=ignore-duplicates,return=minimal"},
                           json=list(rows.values()), timeout=120)
         r.raise_for_status()
+    print(f"CTB_DIAG date_calls={date_calls} stats_calls={stats_calls} "
+          f"unique_selected={len(selected)} stats_empty={stats_empty} "
+          f"stats_rejected={stats_rejected} stats_measured={stats_measured}")
     print(f"Offene Ecken-Tipps {len(tips)} | Spiele mit gemessenen Ecken {len(rows)} | ohne eindeutiges Spiel {nomatch} | Wettbewerb unklar {league_mismatch} | retained_exact={retained_hits} | retained_conflict={retained_conflicts} | API-Calls {calls} | dry_run={DRY} | Konflikt-IDs {len(fixture_conflicts)}")
 
 
