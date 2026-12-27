@@ -230,6 +230,40 @@ def capture_independent(tip, result, results, status):
     return {**proof,"independent_result":independent}
 
 
+def exact_scorer_candidate(tip, result, results):
+    """Only a complete original scorer identity and unaggregated evidence.
+
+    The caller must supply the separate, raw-before-merge conflict view.  It
+    is deliberately not reconstructed from legacy aggregate rows (zero may
+    already have been overwritten there). No new I/O or negative DNP claim.
+    """
+    if not all(_id(tip.get(k)) for k in
+            ("fixture_id", "home_id", "away_id", "player_id", "player_team_id")):
+        return None
+    found = []
+    for status in ("win", "loss"):
+        proof = capture_independent(tip, result, results, status)
+        if not proof or not native_receipt_matches(tip, proof["fixture"]):
+            continue
+        native = proof["fixture"]
+        team_id = _id(proof["player_team_id"])
+        side = next((k for k in ("home", "away") if team_id == _id(native[k+"_id"])), None)
+        independent = proof["independent_result"]
+        if (not side or tip.get("player_team") != independent[side+"_team"]
+                or proof["goals"] > independent[side+"_score"]):
+            continue
+        found.append((status, proof))
+    return found[0] if len(found) == 1 else None
+
+
+def exact_pending_grade(tip, result, results, observations):
+    if observations is None:
+        return None
+    candidate = exact_scorer_candidate(tip, result, results)
+    from netrattler_settlement_v16_final import scorer_observation_conflicts
+    return candidate if candidate and not scorer_observation_conflicts(tip, candidate[1], observations) else None
+
+
 def without_transient(result):
     if isinstance(result,Mapping) and isinstance(result.get("raw"),Mapping) and TRANSIENT in result["raw"]:
         return {**result,"raw":{k:v for k,v in result["raw"].items() if k!=TRANSIENT}}

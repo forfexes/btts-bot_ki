@@ -248,19 +248,27 @@ def headers(prefer: str = "return=representation") -> Dict[str, str]:
     }
 
 
-def sb_get(table: str, params: Dict[str, str], quiet: bool = True) -> List[Dict[str, Any]]:
+def sb_get(table: str, params: Dict[str, str], quiet: bool = True, *, observation_read=None) -> List[Dict[str, Any]]:
     if not SUPABASE_URL or not SUPABASE_KEY:
+        if observation_read is not None: observation_read["complete"] = False
         return []
     try:
         response = requests.get(
             f"{SUPABASE_URL}/rest/v1/{table}", headers=headers(), params=params, timeout=30
         )
         if response.status_code >= 400:
+            if observation_read is not None: observation_read["complete"] = False
             if not quiet:
                 log(f"GET {table} {response.status_code}: {response.text[:180]}", "WARN")
             return []
-        return response.json() if response.text else []
+        rows = response.json() if response.text else []
+        if observation_read is not None:
+            _verify_observation_page(response, params, rows, observation_read)
+            if not isinstance(rows, list) or any(not isinstance(x, dict) for x in rows):
+                return []
+        return rows
     except Exception as exc:
+        if observation_read is not None: observation_read["complete"] = False
         if not quiet:
             log(f"GET {table}: {exc}", "WARN")
         return []
@@ -330,7 +338,31 @@ def sb_get_keyset(table: str, key: str, params: Dict[str, str], max_rows: int = 
     return output
 
 
-def sb_get_paged(table: str, params: Dict[str, str], max_rows: int = 10000, page_size: int = 1000, quiet: bool = True) -> List[Dict[str, Any]]:
+def _verify_observation_page(response, params, rows, state):
+    """Without extra requests, only accept logically complete range evidence."""
+    try:
+        offset, ask = int(params["offset"]), int(params["limit"])
+        if response.status_code not in (200, 206) or not isinstance(rows, list) or any(not isinstance(x, dict) for x in rows) or len(rows) > ask:
+            raise ValueError()
+        value = response.headers.get("Content-Range", "")
+        full = re.fullmatch(r"(\d+)-(\d+)/(\d+|\*)", value)
+        empty = re.fullmatch(r"\*/(\d+)", value)
+        if not rows:
+            if not empty or int(empty[1]) != offset:
+                raise ValueError()
+        else:
+            if not full or int(full[1]) != offset or int(full[2]) != offset + len(rows)-1:
+                raise ValueError()
+            total = int(full[3]) if full[3] != "*" else None
+            if total is not None and total < offset+len(rows):
+                raise ValueError()
+            if len(rows) < ask and total != offset+len(rows):
+                raise ValueError()
+    except (TypeError, ValueError, KeyError, AttributeError):
+        state["complete"] = False
+
+
+def sb_get_paged(table: str, params: Dict[str, str], max_rows: int = 10000, page_size: int = 1000, quiet: bool = True, *, observation_read=None) -> List[Dict[str, Any]]:
     """PostgREST paging: Supabase projects often cap one response at 1000 rows."""
     output: List[Dict[str, Any]] = []
     offset = 0
@@ -342,13 +374,19 @@ def sb_get_paged(table: str, params: Dict[str, str], max_rows: int = 10000, page
         page_params = dict(base)
         page_params["limit"] = str(ask)
         page_params["offset"] = str(offset)
-        page = sb_get(table, page_params, quiet=quiet)
+        page = (sb_get(table, page_params, quiet=quiet, observation_read=observation_read)
+                if observation_read is not None else sb_get(table, page_params, quiet=quiet))
         if not page:
             break
         output.extend(page)
         if len(page) < ask:
             break
         offset += len(page)
+        if observation_read is not None and table not in _PAGE_TIEBREAK:
+            # Existing history reads have no proven unique stable paging order.
+            observation_read["complete"] = False
+    if observation_read is not None and len(output) >= max_rows:
+        observation_read["complete"] = False
     return output
 def sb_upsert(table: str, rows: Sequence[Dict[str, Any]], conflict: str) -> int:
     if not rows:
@@ -1871,7 +1909,147 @@ def _aggregate_player_rows(rows: Sequence[Dict[str, Any]], wanted_norms: Optiona
     return list(grouped.values())
 
 
-def load_player_stats(tips: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _scorer_conflict_keys(tips):
+    from netrattler_learning_receipts import _id
+    names, ids = set(), set()
+    for tip in tips:
+        if group_of(tip) != "scorer":
+            continue
+        data = unpack(tip)
+        name = norm(data.get("player_name") or data.get("player"))
+        pid = _id(data.get("player_id"))
+        if name:
+            names.add(name)
+        if pid:
+            ids.add(pid)
+    return names, ids
+
+
+def collect_scorer_observations(rows, keys, output):
+    """Transient compact conflict evidence BEFORE legacy merges overwrite zeros."""
+    from netrattler_learning_receipts import _id
+    names, ids = keys
+    if not names and not ids:
+        return
+    for row in rows:
+        data = unpack(row)
+        name = norm(player_name(row))
+        source = str(data.get("source") or "").lower()
+        apif = (source in {"apif", "api-football", "apifootball", "apifootball_settlement"}
+                or data.get("_stats_table") == "apif_player_match")
+        pid = _id(data.get("player_id")) if apif else ""
+        if name not in names and pid not in ids:
+            continue
+        events = set()
+        if apif:
+            for key in ("event_id", "fixture_id", "match_id"):
+                value = data.get(key)
+                if isinstance(value, str) and value.startswith("apif:"):
+                    value = value[5:]
+                event = _id(value)
+                if event:
+                    events.add(event)
+        home, away, _ = match_parts(row)
+        goals = {_observed_count(data.get(k)) for k in _OBSERVED_STAT_COLUMNS["goals"]}
+        goals.add(_observed_player_value(row, "score"))
+        minutes = {_observed_count(data.get(k)) for k in ("minutes", "minutes_played")}
+        output.append({"name": name, "day": row_date(row),
+                       "home": home, "away": away, "team": str(data.get("team") or ""),
+                       "opponent": str(data.get("opponent") or ""),
+                       "apif": apif, "pid": pid, "events": frozenset(events),
+                       "goals": frozenset(goals - {None}),
+                       "minutes": frozenset(minutes - {None})})
+
+
+def scorer_measurements_conflict(tip, observations):
+    """Veto contradictory positive participation without needing a native receipt.
+
+    Only exact player name, same calendar day and the explicit ordered match
+    (or both player club and opponent) qualify. A name/day/team alone does not
+    establish a fixture. Never broaden a successful identity or grade here.
+    """
+    from netrattler_learning_receipts import _id
+    name, day = norm(tip.get("player_name") or tip.get("player")), row_date(tip)
+    home, away, _ = match_parts(tip)
+    team = str(tip.get("player_team") or "")
+    if not name or not day or not home or not away or not team:
+        return False
+    on_home, on_away = _strict_team_match(team, home), _strict_team_match(team, away)
+    if on_home == on_away:
+        return False
+    opponent = away if on_home else home
+    pid, fixture = _id(tip.get("player_id")), _id(tip.get("fixture_id"))
+    apif_tip = tip.get("fixture_provider") == "api-football"
+    measured = []
+    for row in observations:
+        if row["name"] != name or row["day"] != day or not row["goals"]:
+            continue
+        if not row["minutes"] or min(row["minutes"]) <= 0:
+            continue
+        if row["team"] and not _strict_team_match(row["team"], team):
+            continue
+        if row["opponent"] and not _strict_team_match(row["opponent"], opponent):
+            continue
+        if row["home"] or row["away"]:
+            if not (row["home"] and row["away"] and
+                    _strict_team_match(row["home"], home) and _strict_team_match(row["away"], away)):
+                continue
+        elif not (row["team"] and row["opponent"]):
+            continue
+        if row["apif"]:
+            if len(row["events"]) > 1:
+                continue
+            if apif_tip and ((pid and row["pid"] and pid != row["pid"]) or
+                             (fixture and row["events"] and row["events"] != {fixture})):
+                continue
+        measured.append(row)
+    for i, left in enumerate(measured):
+        if len(left["goals"]) > 1:
+            return True
+        for right in measured[i+1:]:
+            if left["apif"] and right["apif"] and (
+                    (left["pid"] and right["pid"] and left["pid"] != right["pid"])
+                    or (left["events"] and right["events"] and left["events"] != right["events"])):
+                continue
+            if left["goals"] != right["goals"]:
+                return True
+    return False
+
+
+def scorer_observation_conflicts(tip, proof, observations):
+    """Reject visible contradictory complete or native observations; never infer a name mapping."""
+    from netrattler_learning_receipts import _id
+    name, day = norm(tip["player_name"]), tip["date"]
+    team = tip["player_team"]
+    home, away, _ = match_parts(tip)
+    opponent = away if team == home else home
+    player_id, fixture_id = _id(proof["player_id"]), _id(proof["fixture"]["fixture_id"])
+    for row in observations:
+        same_name = row["name"] == name
+        same_pair = bool(row["home"] and row["away"] and
+                         _strict_team_match(row["home"], home) and _strict_team_match(row["away"], away))
+        same_team = bool(row["team"] and _strict_team_match(row["team"], team))
+        native = row["apif"] and fixture_id in row["events"] and (row["pid"] == player_id or same_name)
+        if native:
+            if (row["events"] != {fixture_id} or not same_name
+                    or row["pid"] != player_id or row["day"] != day
+                    or (row["team"] and not same_team)
+                    or (row["home"] and row["away"] and not same_pair)
+                    or (row["opponent"] and not _strict_team_match(row["opponent"], opponent))
+                    or 0 in row["minutes"]
+                    or any(v != proof["goals"] for v in row["goals"])):
+                return True
+        # Other source IDs have no crosswalk. Conservatively veto any same-day
+        # same-name complete conflicting metric possibly tied to this fixture.
+        if (same_name and row["day"] == day and any(v > 0 for v in row["minutes"])
+                and any(v != proof["goals"] for v in row["goals"])
+                and (same_pair or same_team or not (row["home"] and row["away"]) and not row["team"])):
+            return True
+    return False
+
+
+def load_player_stats(tips: Sequence[Dict[str, Any]], *, scorer_observations=None, observation_read=None) -> List[Dict[str, Any]]:
+    scorer_keys = _scorer_conflict_keys(tips) if scorer_observations is not None else None
     requirements = _player_requirements(tips)
     # Timezone differences can put a verified fixture on the adjacent calendar day.
     for day, players in list(requirements.items()):
@@ -1889,7 +2067,8 @@ def load_player_stats(tips: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         for table, columns in PLAYER_STATS_TABLES.items():
             found_for_table = False
             for column in columns:
-                rows = sb_get_paged(table, {"select": "*", column: f"eq.{day}"}, max_rows=12000, quiet=True)
+                rows = sb_get_paged(table, {"select": "*", column: f"eq.{day}"}, max_rows=12000, quiet=True,
+                                    **({"observation_read": observation_read} if observation_read is not None else {}))
                 if rows:
                     for row in rows:
                         row["_stats_table"] = table
@@ -1898,6 +2077,8 @@ def load_player_stats(tips: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
                         _t = str(unpack(row).get("team") or "")
                         if _t:
                             _TEAM_ROW_COUNTS.setdefault(day, {}).setdefault(_t, set()).add(norm(player_name(row)))
+                    if scorer_keys is not None:
+                        collect_scorer_observations(rows, scorer_keys, scorer_observations)
                     filtered = _aggregate_player_rows(rows, wanted_norms)
                     if not filtered:
                         # A nonempty table may have no rows for the requested
@@ -2919,13 +3100,14 @@ def stake_of(row: Dict[str, Any]) -> float:
     return max(0.01, as_float(anyv(unpack(row), ["stake", "units", "unit", "stake_units"], 1.0), 1.0))
 
 
-def settle_tip(tip: Dict[str, Any], results: Sequence[Dict[str, Any]], player_stats: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+def settle_tip(tip: Dict[str, Any], results: Sequence[Dict[str, Any]], player_stats: Sequence[Dict[str, Any]], *, scorer_observations=None, scorer_conflicts=None) -> Dict[str, Any]:
     group = group_of(tip)
     tid = tip_id(tip)
     result = find_result(tip, results)
     leg_payload: List[Dict[str, Any]] = []
     from netrattler_learning_receipts import learning_leg_from_result
     learning_single_kind = None
+    exact_pending_scorer = None
     learning_leg_evidence = []
     team_result_categories = {"corners", "team_corners", "match_corners", "team_cards", "match_cards", "team_shots", "match_sot"}
     score_result_categories = {"btts", "btts_ht", "over_goals", "half_goals_1st", "half_goals_2nd", "match_goals", "result", "double_chance"}
@@ -2980,6 +3162,19 @@ def settle_tip(tip: Dict[str, Any], results: Sequence[Dict[str, Any]], player_st
         if category and group in {"props", "corners", "scorer"}:
             if group == "scorer":
                 status, reason = settle_player_market(tip, player_stats, result, standalone_scorer=True)
+                from netrattler_scorer_result_receipt import exact_scorer_candidate, exact_pending_grade
+                data = unpack(tip)
+                candidate = exact_scorer_candidate(data, result, results)
+                available = list(scorer_conflicts or scorer_observations or ())
+                collect_scorer_observations(player_stats, _scorer_conflict_keys([tip]), available)
+                if (category == "score" and scorer_measurements_conflict(data, available)
+                        or candidate and scorer_observation_conflicts(data, candidate[1], available)):
+                    status, reason = "pending", "Scorer-Quellen widersprechen sich"
+                elif status == "pending" and reason == "Spielereinsatz nicht bestätigt":
+                    exact_pending_scorer = exact_pending_grade(data, result, results, scorer_observations)
+                    if exact_pending_scorer:
+                        status, proof = exact_pending_scorer
+                        reason = f"{proof['player_name']} · score {proof['goals']} · Linie 1"
             else:
                 status, reason = settle_player_market(tip, player_stats, result)
             if category in team_result_categories:
@@ -3041,7 +3236,8 @@ def settle_tip(tip: Dict[str, Any], results: Sequence[Dict[str, Any]], player_st
                     "result_fixture_id": str(unpack(raw_result).get("fixture_id") or unpack(raw_result).get("event_id") or "")}
     if group=="scorer":
         from netrattler_scorer_result_receipt import capture, capture_independent, RECEIPT
-        native_scorer=capture(data,result,status) or capture_independent(data,result,results,status)
+        native_scorer=(exact_pending_scorer[1] if exact_pending_scorer and status==exact_pending_scorer[0]
+                       else capture(data,result,status) or capture_independent(data,result,results,status))
         if native_scorer:
             raw_evidence[RECEIPT]=native_scorer
     from netrattler_scorer_result_receipt import without_transient
@@ -4173,7 +4369,9 @@ def main() -> None:
     dates = sorted({row_date(tip) for tip in tips})
     log(f"Dates: {dates}")
     results = load_results(dates, tips)
-    player_stats = load_player_stats(tips)
+    scorer_observations = []
+    observation_read = {"complete": True}
+    player_stats = load_player_stats(tips, scorer_observations=scorer_observations, observation_read=observation_read if _scorer_conflict_keys(tips)[0] else None)
 
     # V25: targeted FotMob + SofaScore detail fallback. Only exact date/home/away
     # fixtures are enriched, and only then are detail/player-stat calls made.
@@ -4183,12 +4381,23 @@ def main() -> None:
         if extra_results:
             results.extend(extra_results)
         if extra_player_stats:
+            collect_scorer_observations(extra_player_stats, _scorer_conflict_keys(tips), scorer_observations)
             player_stats.extend(_aggregate_player_rows(extra_player_stats))
         log(f"V25 enrichment merged: results +{len(extra_results)} · player_stats +{len(extra_player_stats)}")
     except Exception as exc:
+        # No complete pre-merge conflict view if enrichment/projection failed.
+        observation_read["complete"] = False
         log(f"V25 enrichment fallback skipped: {str(exc)[:120]}", "WARN")
 
-    settled = [settle_tip(tip, results, player_stats) for tip in tips]
+    settled = [settle_tip(tip, results, player_stats,
+                          scorer_observations=scorer_observations if observation_read["complete"] else None,
+                          scorer_conflicts=scorer_observations) for tip in tips]
+    # Never reopen a previously terminal scorer merely because sources conflict now.
+    terminal_scorers = {str(row.get("tip_id")) for row in existing
+                        if normalized_status(row.get("status")) in {"win", "loss", "void"}}
+    settled = [row for row in settled if not (row["market_group"] == "scorer"
+               and row["reason"] == "Scorer-Quellen widersprechen sich"
+               and str(row["tip_id"]) in terminal_scorers)]
     preserved = preserve_telegram_edit_receipts(settled, existing)
     if preserved:
         log(f"Telegram-Edit-Receipts vor Upsert erhalten: {preserved}")
