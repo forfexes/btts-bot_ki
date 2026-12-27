@@ -38,7 +38,7 @@ def test_native_duplicate_copy_conflicts_fail_closed():
     assert pick_fixture([one,fx(2,"Acassuso","All Boys","PEN")],"Acassuso","All Boys") is None
 
 
-def test_actual_main_never_repeats_empty_stats_and_discards_late_conflict(monkeypatch):
+def test_actual_main_never_repeats_empty_stats_and_discards_late_conflict(monkeypatch,capsys):
     from collections import Counter
     from types import SimpleNamespace
     import copy
@@ -52,14 +52,16 @@ def test_actual_main_never_repeats_empty_stats_and_discards_late_conflict(monkey
     empty=full(2,"Bedford Town","Radcliffe",20,21)
     stable=full(3,"Example Home","Example Away",30,31)
     wrong=full(4,"Acassuso Reserves","All Boys",40,11)
+    invalid=full(5,"Rejected Home","Rejected Away",50,51)
     conflicting=copy.deepcopy(early)
     conflicting["goals"]["home"]=3
     tips=[{"date":"2020-01-02","match":"Acassuso vs All Boys","league":"Argentina - Primera"},
           *[{"date":"2020-01-02","match":"Bedford Town vs Radcliffe","league":"Argentina - Primera"} for _ in range(5)],
           {"date":"2020-01-02","match":"Example Home vs Example Away","league":"Argentina - Primera"},
+          {"date":"2020-01-02","match":"Rejected Home vs Rejected Away","league":"Argentina - Primera"},
           {"date":"2020-01-10","match":"Acassuso vs All Boys","league":"Argentina - Primera"},
           {"date":"2020-01-20","match":"Acassuso vs All Boys","league":"Argentina - Primera"}]
-    fixtures={"2020-01-02":[early,empty,stable],"2020-01-11":[conflicting],
+    fixtures={"2020-01-02":[early,empty,stable,invalid],"2020-01-11":[conflicting],
               "2020-01-20":[wrong]}
     stats_calls=Counter()
     posts=[]
@@ -72,6 +74,7 @@ def test_actual_main_never_repeats_empty_stats_and_discards_late_conflict(monkey
             fid=kw["params"]["fixture"]
             stats_calls[fid]+=1
             if fid==2:return answer({"errors":[],"response":[]})
+            if fid==5:return answer({"errors":[],"response":[{"team":{"id":50},"statistics":[{"type":"Corner Kicks","value":0}]}]})
             assert fid in (1,3)
             hid,aid={1:(10,11),3:(30,31)}[fid]
             return answer({"errors":[],"response":[{"team":{"id":hid},"statistics":[{"type":"Corner Kicks","value":0}]},
@@ -92,7 +95,8 @@ def test_actual_main_never_repeats_empty_stats_and_discards_late_conflict(monkey
     monkeypatch.setattr(backfill.requests,"post",fake_post)
     monkeypatch.setattr(backfill.time,"sleep",lambda _:None)
     backfill.main()
-    assert stats_calls=={2:1,3:1}
+    assert stats_calls=={2:1,3:1,5:1}
+    assert "CTB_DIAG date_calls=9 stats_calls=3 unique_selected=3 stats_empty=1 stats_rejected=1 stats_measured=1" in capsys.readouterr().out
     assert len(posts)==1
     assert posts[0]["params"]=={"on_conflict":"fixture_id"}
     assert posts[0]["headers"]["Prefer"]=="resolution=ignore-duplicates,return=minimal"
@@ -212,6 +216,7 @@ def test_retained_exact_skips_only_native_proof(monkeypatch,capsys):
     assert calls=={"retained":1,4:1}
     assert posts[0]["json"]==[retained(4)]
     out=capsys.readouterr().out
+    assert "CTB_DIAG date_calls=3 stats_calls=1 unique_selected=5 stats_empty=0 stats_rejected=0 stats_measured=1" in out
     assert "retained_exact=2" in out and "retained_conflict=2" in out and "Wettbewerb unklar 1" in out
 
 def test_retained_read_failure_never_falls_back_to_provider(monkeypatch):
@@ -246,3 +251,36 @@ def test_retained_read_failure_never_falls_back_to_provider(monkeypatch):
         monkeypatch.setattr(b.requests,"get",get)
         with pytest.raises((RuntimeError,ValueError)):
             b.main()
+
+
+def test_diagnostic_budget_no_extra_requests(monkeypatch,capsys):
+    from types import SimpleNamespace
+    import netrattler_corner_tip_backfill as b
+    requests=[]
+    fixture=dict(fixture=dict(id=1,status={"short":"FT"},date="2020-02-02T15:00:00Z"),
+                 teams={"home":{"id":10,"name":"Home"},"away":{"id":11,"name":"Away"}},
+                 league={"id":88,"country":"Argentina","name":"Primera"},goals={"home":2,"away":1})
+    def answer(body):return SimpleNamespace(json=lambda:body,raise_for_status=lambda:None)
+    def get(url,**kw):
+        requests.append((url,kw.get("params")))
+        if url.endswith("/rest/v1/tips"):
+            return answer([{"date":"2020-02-02","match":"Home vs Away","league":"Argentina - Primera"}])
+        if url.endswith("/rest/v1/netrattler_api_corner_history"):
+            return answer([])
+        if url.endswith("/fixtures/statistics"):
+            raise AssertionError("budget gate must not issue stats request")
+        return answer({"errors":[],"response":[fixture] if kw["params"]["date"]=="2020-02-02" else []})
+    monkeypatch.setenv("SUPABASE_URL","https://db.example.test")
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY","offline")
+    monkeypatch.setenv("API_FOOTBALL_KEYS","offline")
+    monkeypatch.setattr(b,"DRY",False)
+    monkeypatch.setattr(b,"MAX_CALLS",3)
+    monkeypatch.setattr(b.requests,"get",get)
+    monkeypatch.setattr(b.requests,"post",lambda *a,**kw:(_ for _ in ()).throw(AssertionError("unexpected post")))
+    monkeypatch.setattr(b.time,"sleep",lambda _:None)
+    b.main()
+    out=capsys.readouterr().out
+    assert "API-Budget erreicht" in out
+    assert "CTB_DIAG date_calls=3 stats_calls=0 unique_selected=1 stats_empty=0 stats_rejected=0 stats_measured=0" in out
+    assert "API-Calls 3" in out
+    assert len(requests)==5
