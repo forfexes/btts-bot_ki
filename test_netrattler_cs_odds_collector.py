@@ -169,3 +169,48 @@ def test_results_malformed_envelope_fails_closed(monkeypatch):
     for payload in (None, [], {"response": {}}, {"errors": []}, {"response": None}):
         result, _, apis, patches = _run_results(monkeypatch, rows, payload)
         assert result == 0 and len(apis) == 1 and patches == []
+
+
+def test_optional_source_hard_denials_stop_before_parse_or_other_requests(monkeypatch):
+    import netrattler_cs_odds_collector as m
+    from unittest.mock import Mock
+    import copy
+    hosts = ["https://first.invalid", "https://second.invalid", "https://third.invalid"]
+    monkeypatch.setattr(m, "X1_HOSTS", hosts)
+    monkeypatch.setattr(m.time, "sleep", lambda _: None)
+    monkeypatch.setenv("CS_X1", "1")
+    monkeypatch.setenv("CS_X1_CHAMPS", "2")
+    game = {"I": 1, "O1": "Test Home", "O2": "Test Away", "S": 1797450300}
+    game2 = {"I": 2, "O1": "Test Home Two", "O2": "Test Away Two", "S": 1797450300}
+
+    def response(status, value=None):
+        r = Mock(status_code=status, headers={"content-type": "application/json"}, text="synthetic")
+        r.json.return_value = {"Value": value}
+        if status in (401, 402, 403, 406, 429):
+            r.json.side_effect = AssertionError("denial body must not be parsed")
+        return r
+
+    for status in (401, 402, 403, 406, 429):
+        for prefix in ([], [response(200, [game])],
+                       [response(200, [game]), response(200, [{"LI": 1, "GC": 2}, {"LI": 2, "GC": 1}])]):
+            monkeypatch.setattr(m, "X1_STATE", {"denied": None}, raising=False)
+            get = Mock(side_effect=prefix + [response(status)])
+            monkeypatch.setattr(m.requests, "get", get)
+            assert m.x1_games() == (None, [])
+            assert get.call_count == len(prefix) + 1
+            assert m.x1_games() == (None, [])
+            assert get.call_count == len(prefix) + 1
+        c = m.Collector.__new__(m.Collector)
+        rows = [{"home": g["O1"], "away": g["O2"], "kickoff": "2026-12-16T19:45:00+00:00",
+                 "books": {}, "best": {}} for g in (game, game2)]
+        before = copy.deepcopy(rows)
+        # Listing was already obtained before the detail denial; no live transport.
+        with monkeypatch.context() as detail_patch:
+            detail_patch.setattr(m, "X1_STATE", {"denied": None}, raising=False)
+            detail_patch.setattr(m, "x1_games", lambda: (hosts[0], [game, game2]))
+            get = Mock(side_effect=[response(status)])
+            detail_patch.setattr(m.requests, "get", get)
+            assert c.add_x1(rows) == 0 and rows == before
+            assert get.call_count == 1
+            assert c.add_x1(rows) == 0 and rows == before
+            assert get.call_count == 1
