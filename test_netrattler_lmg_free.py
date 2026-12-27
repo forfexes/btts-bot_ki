@@ -41,6 +41,110 @@ def stats():
 
 
 class GoalHunterFreeTests(unittest.TestCase):
+    def test_espn_feed_coverage_preserves_parser_and_main(self):
+        import copy
+        import io
+        import json
+        from contextlib import redirect_stdout
+
+        events = [board(65)["events"][0], board(85)["events"][0],
+                  board(64)["events"][0], board(86)["events"][0],
+                  board(65, period=1)["events"][0], board()["events"][0],
+                  board()["events"][0], board()["events"][0],
+                  board()["events"][0], None, 42, copy.deepcopy(board()["events"][0])]
+        events[5]["status"]["type"]["state"] = "post"
+        events[6]["status"]["displayClock"] = "HT"
+        events[7]["competitions"][0]["competitors"][0]["score"] = None
+        events[8]["competitions"] = []
+        payload = {"events": events}
+        expected = lmg.fixtures_from_espn(payload)
+        self.assertEqual(len(expected), 3)  # duplicates unchanged by diagnostics
+        expected.sort(key=lambda f: (f["minute"], f["fixture_id"]))
+        output = io.StringIO()
+        with patch.dict("os.environ", {"LMG_SEND": "false"}), \
+             patch.object(lmg, "_get", side_effect=[payload, {}, {}, {}]) as get, \
+             patch.object(lmg, "metrics_from_espn", return_value=None), \
+             patch.object(lmg, "select_goal_tier", return_value=None) as scoring, \
+             patch.object(lmg, "send_alert") as send, redirect_stdout(output):
+            result = lmg.main(now=dt.datetime(2026, 11, 18, 16, tzinfo=UTC))
+        self.assertEqual(result["live_candidates"], 3)
+        self.assertEqual([call.args[0] for call in scoring.call_args_list], expected)
+        self.assertEqual(get.call_count, 4)
+        send.assert_not_called()
+        records = [json.loads(line.split(" ", 1)[1]) for line in output.getvalue().splitlines()
+                   if line.startswith("LMG_ESPN_FEED_COVERAGE ")]
+        self.assertEqual(records, [{"index": "current", "envelope_invalid": False, "received": 12,
+            "not_live_second_half": 2, "live_second_half": 8, "invalid_clock": 1,
+            "before_window": 1, "after_window": 1, "in_window": 5,
+            "missing_fixture_fields": 1, "malformed_event": 3, "accepted": 3}])
+
+    def test_espn_invalid_envelope_never_claims_empty_feed(self):
+        import io
+        import json
+        from contextlib import redirect_stdout
+
+        now = dt.datetime(2026, 11, 18, 16, tzinfo=UTC)
+        for payload in (None, [], "error", {}, {"events": None},
+                        {"events": "error"}, {"events": {"a": 1}}, {"events": 7}):
+            with self.subTest(payload=payload):
+                output = io.StringIO()
+                try:
+                    expected = lmg.fixtures_from_espn(payload)
+                except (TypeError, AttributeError) as exc:
+                    with patch.object(lmg, "_get", return_value=payload) as get, \
+                         redirect_stdout(output), self.assertRaises(type(exc)):
+                        lmg.load_espn_live_fixtures(now)
+                else:
+                    with patch.object(lmg, "_get", return_value=payload) as get, redirect_stdout(output):
+                        self.assertEqual(lmg.load_espn_live_fixtures(now), expected)
+                self.assertEqual(get.call_count, 1)
+                self.assertEqual([json.loads(line.split(" ", 1)[1])
+                    for line in output.getvalue().splitlines()
+                    if line.startswith("LMG_ESPN_FEED_COVERAGE ")],
+                    [{"index": "current", "envelope_invalid": True}])
+
+    def test_espn_feed_coverage_separates_index_days(self):
+        import io
+        import json
+        from contextlib import redirect_stdout
+
+        previous = board()
+        previous["events"][0]["date"] = "2026-11-18T23:10:00Z"
+        now = dt.datetime(2026, 11, 19, 0, 25, tzinfo=UTC)
+        output = io.StringIO()
+        with patch.object(lmg, "_get", side_effect=[{"events": []}, previous]) as get, \
+             redirect_stdout(output):
+            found = lmg.load_espn_live_fixtures(now)
+        self.assertEqual(get.call_count, 2)
+        self.assertEqual(len(found), 1)
+        self.assertTrue(found[0]["previous_index_day"])
+        records = [json.loads(line.split(" ", 1)[1]) for line in output.getvalue().splitlines()
+                   if line.startswith("LMG_ESPN_FEED_COVERAGE ")]
+        self.assertEqual([(r["index"], r["received"], r["accepted"]) for r in records],
+                         [("current", 0, 0), ("previous", 1, 1)])
+
+        # A more recent current index suppresses the same previous native ID.
+        current = board()
+        current["events"][0]["status"]["type"]["state"] = "post"
+        output = io.StringIO()
+        with patch.object(lmg, "_get", side_effect=[current, previous]) as get, \
+             redirect_stdout(output):
+            self.assertEqual(lmg.load_espn_live_fixtures(now), [])
+        self.assertEqual(get.call_count, 2)
+        records = [json.loads(line.split(" ", 1)[1]) for line in output.getvalue().splitlines()
+                   if line.startswith("LMG_ESPN_FEED_COVERAGE ")]
+        self.assertEqual([(r["index"], r["received"], r["accepted"]) for r in records],
+                         [("current", 1, 0), ("previous", 1, 1)])
+
+        output = io.StringIO()
+        with patch.object(lmg, "_get", side_effect=[{"events": []}, lmg.requests.RequestException("unavailable")]) as get, \
+             redirect_stdout(output):
+            self.assertEqual(lmg.load_espn_live_fixtures(now), [])
+        self.assertEqual(get.call_count, 2)
+        records = [json.loads(line.split(" ", 1)[1]) for line in output.getvalue().splitlines()
+                   if line.startswith("LMG_ESPN_FEED_COVERAGE ")]
+        self.assertEqual([(r["index"], r["received"]) for r in records], [("current", 0)])
+
     def test_midnight_previous_day_requires_fresh_live_summary(self):
         previous = board()
         row = previous["events"][0]

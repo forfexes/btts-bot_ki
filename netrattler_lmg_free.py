@@ -49,19 +49,27 @@ def _date(value):
         return None
 
 
-def fixtures_from_espn(payload):
+def fixtures_from_espn(payload, *, coverage=None):
     out = []
+    def count(key):
+        if coverage is not None:
+            coverage[key] = coverage.get(key, 0) + 1
     for event in (payload or {}).get("events") or []:
+        count("received")
         try:
             status = event.get("status") or {}
             kind = status.get("type") or {}
             if kind.get("state") != "in" or _int(status.get("period")) != 2:
+                count("not_live_second_half")
                 continue
+            count("live_second_half")
             clock = str(status.get("displayClock") or "").strip()
             matched = re.match(r"^(\d{1,3})(?:[:+']|$)", clock)
             minute = int(matched.group(1)) if matched else -1
             if minute < MIN_MINUTE or minute > MAX_MINUTE:
+                count("invalid_clock" if not matched else "before_window" if minute < MIN_MINUTE else "after_window")
                 continue
+            count("in_window")
             competition = (event.get("competitions") or [])[0]
             participants = {x.get("homeAway"): x for x in competition.get("competitors") or []}
             home_row, away_row = participants["home"], participants["away"]
@@ -71,6 +79,7 @@ def fixtures_from_espn(payload):
             if (home_goals is None or away_goals is None or kickoff is None or event_id is None
                     or not home.get("id") or not away.get("id")
                     or not home.get("displayName") or not away.get("displayName")):
+                count("missing_fixture_fields")
                 continue
             league = event.get("league") or competition.get("league") or {}
             leagues = payload.get("leagues") or []
@@ -83,7 +92,9 @@ def fixtures_from_espn(payload):
                         "home_logo_url": home.get("logo"), "away_logo_url": away.get("logo"),
                         "hg": home_goals, "ag": away_goals, "kickoff": kickoff,
                         "league": league_name, "slug": slug})
+            count("accepted")
         except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+            count("malformed_event")
             continue
     return out
 
@@ -287,8 +298,23 @@ def load_espn_live_fixtures(now=None):
     def board(day):
         return _get(url, params={"dates": day.strftime("%Y%m%d"), "limit": "1000"})
 
+    def parse_board(payload, index):
+        if not isinstance(payload, dict) or not isinstance(payload.get("events"), list):
+            # An invalid envelope is not an observed empty scoreboard. Preserve
+            # the original parser behavior, including its top-level exceptions.
+            print("LMG_ESPN_FEED_COVERAGE", json.dumps({"index": index, "envelope_invalid": True}), flush=True)
+            return fixtures_from_espn(payload)
+        # live_second_half/in_window are intermediate stage counts; accepted
+        # is parser output before any previous-index dedupe/freshness filters.
+        coverage = dict.fromkeys(("received", "not_live_second_half", "live_second_half",
+                                  "invalid_clock", "before_window", "after_window", "in_window",
+                                  "missing_fixture_fields", "malformed_event", "accepted"), 0)
+        fixtures = fixtures_from_espn(payload, coverage=coverage)
+        print("LMG_ESPN_FEED_COVERAGE", json.dumps({"index": index, "envelope_invalid": False, **coverage}), flush=True)
+        return fixtures
+
     current = board(now)
-    fixtures = fixtures_from_espn(current)
+    fixtures = parse_board(current, "current")
     if now.hour >= 8:
         return fixtures
     current_ids = {str(event.get("id")) for event in (current or {}).get("events") or []
@@ -299,7 +325,7 @@ def load_espn_live_fixtures(now=None):
         print("LMG_ESPN_PREVIOUS_DATE_UNAVAILABLE", str(exc).splitlines()[0][:120], flush=True)
         return fixtures
     known = {fx["fixture_id"] for fx in fixtures}
-    for fx in fixtures_from_espn(backlog):
+    for fx in parse_board(backlog, "previous"):
         # The current index is more recent even when it says finished or
         # otherwise ineligible. Never let a previous-day snapshot override it.
         elapsed = (now - fx["kickoff"]).total_seconds()
