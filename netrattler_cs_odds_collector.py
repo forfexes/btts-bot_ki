@@ -9,6 +9,17 @@ DAYS = int(os.getenv("CS_DAYS", "2"))
 BACK = int(os.getenv("CS_BACK_DAYS", "0"))  # vergangene Tage: letzte Vorspiel-Quoten + Endstand
 X1_HOSTS = [h.strip() for h in os.getenv("ONEX_HOSTS", "https://22bet.com,https://melbet.com,https://betwinner.com").split(",") if h.strip()]
 X1_UA = {"User-Agent": "Mozilla/5.0"}
+X1_DENIAL_STATUSES = frozenset({401, 402, 403, 406, 429})
+X1_STATE = {"denied": None}
+
+
+def _x1_denied(response):
+    status = getattr(response, "status_code", None)
+    if type(status) is int and status in X1_DENIAL_STATUSES:
+        X1_STATE["denied"] = status
+        print(f"CS_OPTIONAL_SOURCE_STOP: HTTP {status}", flush=True)
+        return True
+    return False
 
 
 def x1_scores(game):
@@ -30,10 +41,14 @@ def x1_scores(game):
 def x1_games():
     """Kommende Fussballspiele der 1xBet-Plattform (erster erreichbarer Spiegel)."""
     for host in X1_HOSTS:
+        if X1_STATE["denied"] is not None:
+            return None, []
         try:
             base = {"sports": "1", "lng": "en", "mode": "4", "country": "1", "getEmpty": "true"}
             resp = requests.get(f"{host}/service-api/LineFeed/Get1x2_VZip", params={**base, "count": os.getenv("CS_X1_COUNT", "20")},
                                 headers=X1_UA, timeout=30)
+            if _x1_denied(resp):
+                return None, []
             games = (resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {}).get("Value") or []
             if not games:
                 print("22bet Antwort", host, resp.status_code, resp.text[:150].replace("\n", " "), flush=True)
@@ -42,14 +57,20 @@ def x1_games():
                 continue
             seen = {g.get("I") for g in games}
             try:
-                champs = requests.get(f"{host}/service-api/LineFeed/GetChampsZip", params={"sport": "1", "lng": "en", "country": "1"},
-                                      headers=X1_UA, timeout=30).json().get("Value") or []
+                champs_response = requests.get(f"{host}/service-api/LineFeed/GetChampsZip", params={"sport": "1", "lng": "en", "country": "1"},
+                                               headers=X1_UA, timeout=30)
+                if _x1_denied(champs_response):
+                    return None, []
+                champs = champs_response.json().get("Value") or []
             except Exception as e:
                 print("22bet Ligenliste", host, type(e).__name__, flush=True); champs = []
             for ch in sorted(champs, key=lambda c: -(c.get("GC") or 0))[:int(os.getenv("CS_X1_CHAMPS", "150"))]:
                 try:
-                    more = requests.get(f"{host}/service-api/LineFeed/Get1x2_VZip", params={**base, "champs": str(ch.get("LI")), "count": "20"},
-                                        headers=X1_UA, timeout=30).json().get("Value") or []
+                    more_response = requests.get(f"{host}/service-api/LineFeed/Get1x2_VZip", params={**base, "champs": str(ch.get("LI")), "count": "20"},
+                                                 headers=X1_UA, timeout=30)
+                    if _x1_denied(more_response):
+                        return None, []
+                    more = more_response.json().get("Value") or []
                 except Exception:
                     continue
                 for g in more:
@@ -210,10 +231,15 @@ class Collector:
               [(r["home"], r["away"], r["kickoff"]) for r in rows[:3]], flush=True)
         added = 0
         for r, g in x1_match(rows, games, identity):
+            if X1_STATE["denied"] is not None:
+                break
             try:
-                v = requests.get(f"{host}/service-api/LineFeed/GetGameZip", headers=X1_UA, timeout=30,
-                                 params={"id": str(g["I"]), "lng": "en", "isSubGames": "true", "GroupEvents": "true",
-                                         "countevents": "250", "grMode": "2"}).json().get("Value") or {}
+                response = requests.get(f"{host}/service-api/LineFeed/GetGameZip", headers=X1_UA, timeout=30,
+                                        params={"id": str(g["I"]), "lng": "en", "isSubGames": "true", "GroupEvents": "true",
+                                                "countevents": "250", "grMode": "2"})
+                if _x1_denied(response):
+                    break
+                v = response.json().get("Value") or {}
             except Exception:
                 continue
             sc = x1_scores(v)
