@@ -222,6 +222,26 @@ def _standalone_cross_provider_observation(key, raw_candidates):
     # identical displayed context/measurements. No dominant-row guess.
     return None, None
 
+_NATIVE_MEASURED_FIELDS = ("minutes", "shots", "sot", "goals", "assists", "fouls_committed", "fouls_won",
+                           "tackles", "yellow_cards", "red_cards", "saves", "xg")
+
+
+def _native_measurement_conflict(a, b):
+    """A non-NULL native measurement has no safe winner if observations disagree."""
+    if a is None or b is None:
+        return False
+
+    def numeric(value):
+        return type(value) is int or (type(value) is float and math.isfinite(value))
+
+    if numeric(a) and numeric(b):
+        # Python compares int/float exactly without coercing a huge int to float.
+        return a != b
+    # Invalid inputs do not gain numeric equivalence (bool is not a measured count).
+    # Preserve identical legacy malformed values; NaN never compares equal.
+    return type(a) is not type(b) or a != b
+
+
 def build_canonical(rows):
     """rows: Rohzeilen aus fplci_player_match -> Liste verschmolzener Log-Zeilen."""
     espn_by_surname = _espn_surname_index(rows)
@@ -243,6 +263,7 @@ def build_canonical(rows):
     merged = {}
     quarantined = {}
     cross_provider_groups = {}
+    measurement_conflicts = set()
     for r in rows:
         rr = dict(r)
         if r.get("source") != "espn":
@@ -284,6 +305,9 @@ def build_canonical(rows):
                 if reason == "cross_provider_unbound" and prior_evidence is None:
                     cross_provider_groups[k] = [first_raw, r]
                 continue
+            # Only observations with proven identical native identity/context reach this point.
+            if any(_native_measurement_conflict(old.get(f), row.get(f)) for f in _NATIVE_MEASURED_FIELDS):
+                measurement_conflicts.add(k)
             # Existing measured-value priority within the proven native identity.
             fpl_first = row if row["source"] != "espn" else old
             other = old if fpl_first is row else row
@@ -293,6 +317,12 @@ def build_canonical(rows):
                     out[f] = v
             out["source"] = row["source"]  # same provider; never invent blended provenance
             merged[k] = (out, first_raw, evidence)
+    # Structural identity/context quarantine takes precedence over measured conflicts.
+    # A later matching duplicate cannot resurrect a measurement-conflicted key.
+    for k in measurement_conflicts:
+        if k in merged:
+            del merged[k]
+            quarantined[k] = "native_measurement_conflict"
     salvaged = defaultdict(int)
     for k, raw_candidates in cross_provider_groups.items():
         standalone, reason = _standalone_cross_provider_observation(k, raw_candidates)

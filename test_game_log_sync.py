@@ -670,6 +670,67 @@ class CanonicalIdentityQuarantineTests(unittest.TestCase):
                     self.assertIn("1 synthetic keys withheld", log.getvalue())
                     self.assertIn(reason+"=1", log.getvalue())
 
+    def test_same_native_measurement_conflicts_withhold_all_orders(self):
+        import itertools
+        from contextlib import redirect_stdout
+        from io import StringIO
+        year = g.season_of(self.day)
+        for source, fixture in (("apif", "apif:123"), ("espn", "espn-123"),
+                                ("fplci", f"{year%100:02d}-{(year+1)%100:02d}-prem-home-vs-away")):
+            a = self.row(source=source, match_id=fixture, shots=0, goals=0, xg=0.0, tackles=0,
+                         assists=0, fouls_committed=0, fouls_drawn=0, yellow=0, red=0, saves=0)
+            for field, value in (("minutes",75), ("shots",1), ("shots_on",1), ("goals",1),
+                                 ("xg",1), ("tackles",1), ("assists",1), ("fouls_committed",1),
+                                 ("fouls_drawn",1), ("yellow",1), ("red",1), ("saves",1)):
+                b = dict(a, **{field:value})
+                for rows in itertools.permutations((a,b,dict(a))):
+                    with self.subTest(source=source, field=field), redirect_stdout(StringIO()) as log:
+                        self.assertEqual(g.build_canonical(rows), [])
+                    self.assertIn("native_measurement_conflict=1", log.getvalue())
+            b = dict(a, shots=2)
+            for rows in itertools.permutations((a,b,dict(a,player_id=43))):
+                with redirect_stdout(StringIO()) as log:
+                    self.assertEqual(g.build_canonical(rows), [])
+                self.assertIn("native_player_conflict=1", log.getvalue())
+            independent = dict(a, player_name="Other Player", player_id=55)
+            for rows in itertools.permutations((a,b,independent)):
+                with redirect_stdout(StringIO()):
+                    self.assertEqual(g.build_canonical(rows), [g.to_log_row(independent)])
+
+    def test_native_measurement_conflict_cannot_be_salvaged_across_providers(self):
+        import itertools
+        from contextlib import redirect_stdout
+        from io import StringIO
+        a = self.row(shots=0)
+        b = dict(a, shots=1)
+        other = dict(a, source="espn", match_id="espn-123", player_id=1234)
+        for rows in itertools.permutations((a,b,other)):
+            with redirect_stdout(StringIO()) as log:
+                self.assertEqual(g.build_canonical(rows), [])
+            self.assertIn("cross_provider_unbound=1", log.getvalue())
+            self.assertNotIn("CANONICAL_STANDALONE_FALLBACK", log.getvalue())
+
+    def test_native_measurement_types_preserve_zero_null_and_exact_numeric_values(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        huge = 10**1000
+        equal_or_partial = [(0,None), (None,0), (0,0.0), (2,2.0), (huge,huge),
+                            ("bad","bad"), (True,True), (float("inf"),float("inf"))]
+        conflicts = [(0,1), (True,1), (False,0.0), ("0",0), ("bad","other"),
+                     ([],{}), ([1],[2]), (huge,1.0), (huge,huge+1),
+                     (2**53+1,float(2**53)), (float("nan"),float("nan")),
+                     (float("inf"),float("-inf")), (float("inf"),0)]
+        for (left,right), expected in ([(p,False) for p in equal_or_partial] +
+                                       [(p,True) for p in conflicts]):
+            a,b = self.row(shots=left),self.row(shots=right)
+            for rows in ([a,b],[b,a]):
+                with self.subTest(expected=expected, types=(type(left), type(right))), redirect_stdout(StringIO()) as log:
+                    out = g.build_canonical(rows)
+                    self.assertEqual(len(out), 0 if expected else 1)
+                    if not expected:
+                        self.assertEqual(out[0]["shots"], left if left is not None else right)
+                self.assertEqual("native_measurement_conflict=1" in log.getvalue(), expected)
+
     def test_missing_or_malformed_native_identity_does_not_invent_a_merge(self):
         from contextlib import redirect_stdout
         from io import StringIO
