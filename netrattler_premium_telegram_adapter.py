@@ -220,16 +220,25 @@ def render(entries, target_date, *, crest_provider, result=None):
                 return NAME_ONLY_CREST
             # Old original cards without a marker must never silently become
             # names-only at settlement. Only a new, exact fixture may omit art.
+            # An upstream exception is not proof of unavailable artwork.
+            raw = crest_provider(team)
             try:
-                raw = crest_provider(team)
                 if not raw:
                     raise ValueError(f"Real team crest missing: {' '.join(team.split())[:64]} (no placeholders allowed)")
                 crest = _crest(raw)
                 if result is None and identity:
                     # Match the actual production _pair artwork requirements.
                     _asset(crest, (146, 146), contrast=True)
-            except (ValueError, OSError):
-                if result is not None or not identity:
+            except ValueError as exc:
+                # Only known decode/visible-art failures after a returned
+                # provider payload justify a name-only slot.
+                media_error = (str(exc).startswith("Real team crest missing: ") or
+                               str(exc) in ("Invalid genuine team crest",
+                                   "Real team crest missing: no placeholders allowed",
+                                   "Opaque rectangular tile or blank artwork prohibited",
+                                   "Original visible artwork too small",
+                                   "Original artwork requires too much enlargement"))
+                if result is not None or not identity or not media_error:
                     raise
                 tip[marker] = True
                 return NAME_ONLY_CREST

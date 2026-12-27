@@ -337,3 +337,26 @@ def test_existing_regular_card_does_not_silently_become_names_only(monkeypatch):
         adapter.render([("btts",item)],"2026-11-25",crest_provider=lambda _:b"",
                        result={"marks":{"0":"won"},"ft":"2-1"})
     assert "names_only_home_crest" not in item
+
+@pytest.mark.parametrize("error", (ValueError("provider rejected"), OSError("transport failed"), RuntimeError("upstream failure")))
+def test_names_only_regular_does_not_convert_provider_exceptions(error, monkeypatch):
+    monkeypatch.setenv("NETRATTLER_BLOCK_OVERPAINTED_MASTERS","1")
+    item={**_sample(),"selection":"YES","fixture_id":"123","home_id":"10","away_id":"20"}
+    def bad_provider(_):
+        raise error
+    with pytest.raises(type(error),match=str(error)):
+        adapter.render([("btts",item)],"2026-11-25",crest_provider=bad_provider)
+    assert "names_only_home_crest" not in item
+
+def test_exact_regular_true_none_crests_keep_both_names(monkeypatch):
+    import netrattler_strict_delivery as gate
+    import netrattler_one_x_two_card as compact
+    monkeypatch.setenv("NETRATTLER_BLOCK_OVERPAINTED_MASTERS","1")
+    item={**_sample(),"selection":"YES","fixture_id":"123","home_id":"10","away_id":"20",
+          "card_template_version":stadium.regular_card_version("btts")}
+    with patch.object(compact,"_place",side_effect=AssertionError("Fake crest")), \
+         patch.object(compact,"_text",wraps=compact._text) as words:
+        raw=adapter.render([("btts",item)],"2026-11-25",crest_provider=lambda _:None)
+    assert {"QA HOME","QA AWAY"} <= {str(x.args[2]) for x in words.call_args_list}
+    assert item["names_only_home_crest"] is True and item["names_only_away_crest"] is True
+    assert gate.verified_bright_regular_payload(raw,"btts")
