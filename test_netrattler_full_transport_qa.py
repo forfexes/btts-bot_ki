@@ -866,3 +866,146 @@ def test_asset_identity_redacts_malformed_values_and_logging_cannot_change_gate(
                                   log=fail_diagnostic, return_id=True) is None
     assert "Missing authentic image bytes: player" in logs[-1]
     dispatch.assert_not_called()
+
+
+def _multi_diag_pick(cross=False):
+    from datetime import datetime, timezone, timedelta
+    from zoneinfo import ZoneInfo
+    now=datetime.now(timezone.utc)
+    kickoff=now+timedelta(minutes=30)
+    common=dict(category="shots", line=2, market="Shots 2+", odds=1.8,
+                source="Pinnacle", odds_observed=True, estimated=False,
+                kickoff=kickoff.isoformat(), quote_observed_at=(now-timedelta(seconds=5)).isoformat())
+    legs=[]
+    for i in (1,2):
+        away="QA Away Two" if cross and i==2 else "QA Away"
+        legs.append(SimpleNamespace(**common, player="QA Player "+str(i), team="QA Home",
+            match="QA Home vs "+away, fixture_id="1002" if cross and i==2 else "1001",
+            home_id="101", away_id="103" if cross and i==2 else "102",
+            player_id=str(7000+i), player_team_id="101",
+            quote_id="PRIVATE-QUOTE-NOT-FOR-LOGS-"+str(i)))
+    return SimpleNamespace(builder_id="QA original",match_date=kickoff.astimezone(
+        ZoneInfo("Europe/Zurich")).date().isoformat(),legs=legs)
+
+
+def _distinct_badge(team):
+    raw=_asset_diag_png()
+    with Image.open(BytesIO(raw)) as im:
+        im=im.convert("RGBA")
+        from PIL import ImageDraw
+        ImageDraw.Draw(im).rectangle((10,10,45,45),fill=((sum(map(ord,team))%255),150,200,255))
+        out=BytesIO();im.save(out,format="PNG");return out.getvalue()
+
+
+@pytest.mark.parametrize("cross", [False, True])
+def test_builder_multi_asset_exact_second_leg_and_no_send(monkeypatch,cross):
+    from unittest.mock import Mock
+    from netrattler_builder_cards import send_builder_card
+    import netrattler_candidate_dispatch as cd
+    monkeypatch.setenv("NETRATTLER_ORIGINAL_ONLY","1")
+    pick=_multi_diag_pick(cross)
+    monkeypatch.setattr("netrattler_visual_gate.validate_builder",lambda p:(p,[]))
+    badge=Mock(side_effect=_distinct_badge)
+    photo=Mock(side_effect=[_asset_diag_png(),_asset_diag_png(False)])
+    monkeypatch.setattr(cards,"_badge_bytes",badge)
+    monkeypatch.setattr(cards,"_player_photo",photo)
+    dispatch=Mock(return_value=123)
+    monkeypatch.setattr(cd,"dispatch",dispatch)
+    logs=[]
+    assert send_builder_card("OFFLINE","-1",pick,logs.append,cross_chat="-2",with_receipt=True) is None
+    assert _asset_diag_rows(logs)==[dict(family="cross_mix" if cross else "builder",
+        asset="player",failure_class="opaque_or_tiny",fixture_id="1002" if cross else "1001",
+        home="QA Home",away="QA Away Two" if cross else "QA Away",player_name="QA Player 2",
+        player_team="QA Home",player_id="7002",player_team_id="101")]
+    assert len(logs)==2 and "opaque or tiny asset: player:7002" in logs[-1]
+    assert not any("PRIVATE-QUOTE" in s for s in logs)
+    assert badge.call_count==(3 if cross else 2) and photo.call_count==2
+    dispatch.assert_not_called()
+    assert not hasattr(pick,"estimated_odds")
+    # A functioning image takes the unmodified actual dispatch path.
+    photo.side_effect=None;photo.return_value=_asset_diag_png();logs.clear()
+    result=send_builder_card("OFFLINE","-1",pick,logs.append,cross_chat="-2",with_receipt=True)
+    assert result["result"]["message_id"]==123 and logs==[]
+    dispatch.assert_called_once()
+    assert dispatch.call_args.args[2]==("-2" if cross else "-1")
+
+
+def test_combo_multileg_away_failure_binds_exact_second_fixture(monkeypatch):
+    from unittest.mock import Mock
+    import netrattler_candidate_dispatch as cd
+    monkeypatch.setattr(cd,"require_release",Mock())
+    badge=Mock(side_effect=[_asset_diag_png(),_asset_diag_png(),_asset_diag_png(),b""])
+    monkeypatch.setattr(cards,"_badge_bytes",badge)
+    photo=Mock()
+    monkeypatch.setattr(cards,"_player_photo",photo)
+    dispatch=Mock(return_value=123)
+    monkeypatch.setattr(cd,"dispatch",dispatch)
+    first=_asset_diag_tip(market="over25",selection="YES")
+    first.pop("player");first.pop("team")
+    second=dict(first,match="QA Club Three vs QA Club Four",fixture_id=1002,home_id="103",away_id="104")
+    combo={"tips":[first,second]}
+    logs=[]
+    assert cd.send_combo(cards,"OFFLINE","-1",combo,"QA ticket","2099-03-01",logs.append) is None
+    assert _asset_diag_rows(logs)==[dict(family="combo",asset="away",failure_class="missing_or_size_bytes",
+        home="QA Club Three",away="QA Club Four",fixture_id="1002",club="QA Club Four",club_id="104")]
+    assert len(logs)==2 and "Missing authentic image bytes: away" in logs[-1]
+    assert badge.call_count==4 and not any("PRIVATE-QUOTE" in s for s in logs)
+    photo.assert_not_called();dispatch.assert_not_called()
+    badge.side_effect=None;badge.return_value=_asset_diag_png();logs.clear()
+    assert cd.send_combo(cards,"OFFLINE","-1",combo,"QA ticket","2099-03-01",logs.append)==123
+    assert logs==[]
+    dispatch.assert_called_once()
+
+
+def test_multi_asset_safe_diagnostic_failure_classes_and_redaction():
+    import netrattler_candidate_dispatch as cd
+    row=dict(home="QA Home",away="QA Away",fixture_id="bad:DO-NOT-LOG",
+             player_name="https://example.invalid/?secret=DO-NOT-LOG",player_id="token:DO-NOT-LOG",
+             player_team="QA Home",player_team_id="101",quote_id="PRIVATE-QUOTE")
+    for message,reason in [
+        ("Missing authentic image bytes: player:123","missing_or_size_bytes"),
+        ("Provider asset must have real transparency","unsupported_transparency_format"),
+        ("Undecodable authentic image: player:123","undecodable"),
+        ("Provider supplied opaque or tiny asset: player:123","opaque_or_tiny"),
+        ("Empty transparent provider asset: player:123","empty_transparent"),
+        ("Opaque rectangular sticker masquerading as cutout: player:123","opaque_rectangle"),
+        ("private provider DO-NOT-LOG","asset_loader_error")]:
+        logs=[]
+        cd.log_multi_asset_failure("builder",row,"player",ValueError(message),logs.append)
+        assert _asset_diag_rows(logs)==[dict(family="builder",asset="player",failure_class=reason,
+            home="QA Home",away="QA Away",player_team="QA Home",player_team_id="101")]
+        assert not any("DO-NOT-LOG" in s or "PRIVATE-QUOTE" in s for s in logs)
+    def fails(line):
+        raise RuntimeError("sink unavailable")
+    cd.log_multi_asset_failure("combo",row,"home",ValueError("asset"),fails)
+
+
+def test_builder_optional_diagnostic_import_and_callback_failure_never_change_route(monkeypatch):
+    from unittest.mock import Mock
+    from netrattler_builder_cards import send_builder_card
+    import netrattler_candidate_dispatch as cd
+    monkeypatch.setenv("NETRATTLER_ORIGINAL_ONLY","1")
+    pick=_multi_diag_pick()
+    monkeypatch.setattr("netrattler_visual_gate.validate_builder",lambda p:(p,[]))
+    badge=Mock(side_effect=_distinct_badge)
+    photo=Mock(return_value=_asset_diag_png())
+    monkeypatch.setattr(cards,"_badge_bytes",badge)
+    monkeypatch.setattr(cards,"_player_photo",photo)
+    dispatch=Mock(return_value=123)
+    monkeypatch.setattr(cd,"dispatch",dispatch)
+    monkeypatch.delattr(cd,"log_multi_asset_failure")
+    logs=[]
+    assert send_builder_card("OFFLINE","-1",pick,logs.append)==123
+    assert logs==[]
+    dispatch.assert_called_once()
+    # If the optional sink is absent, or raises, the original image failure still blocks.
+    photo.return_value=_asset_diag_png(False)
+    assert send_builder_card("OFFLINE","-1",pick,logs.append) is None
+    assert len(logs)==1 and "opaque or tiny asset: player:7001" in logs[-1]
+    def broken(*args):
+        raise RuntimeError("diagnostic unavailable")
+    monkeypatch.setattr(cd,"log_multi_asset_failure",broken,raising=False)
+    logs.clear()
+    assert send_builder_card("OFFLINE","-1",pick,logs.append) is None
+    assert len(logs)==1 and "opaque or tiny asset: player:7001" in logs[-1]
+    dispatch.assert_called_once()

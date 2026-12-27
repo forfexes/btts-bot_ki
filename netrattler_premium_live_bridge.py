@@ -360,7 +360,7 @@ def builder_offline_payload_plan(pick, chat_id, *, crest_provider, player_provid
         crest_provider=crest_provider, player_provider=player_provider)
 
 
-def builder_candidate_record(pick, *, crest_provider, player_provider, now=None):
+def builder_candidate_record(pick, *, crest_provider, player_provider, now=None, asset_failure_log=None):
     """Connect the normalized source legs to the existing individual-card layout.
 
     Unlike the historical mobile preview bridge, this contract requires actual
@@ -440,20 +440,31 @@ def builder_candidate_record(pick, *, crest_provider, player_provider, now=None)
         crop=image.crop(bbox)
         crop.thumbnail((96,96),Image.Resampling.LANCZOS)
         return crop.size,crop.tobytes()
+    category = "cross_mix" if len(fixtures)>1 else "builder"
+    def checked_asset(loader, label, minimum, row, asset):
+        try:
+            return _raw_asset(loader(), label, minimum)
+        except (ValueError, RuntimeError, OSError, TypeError, KeyError) as exc:
+            if asset_failure_log is not None:
+                try:
+                    asset_failure_log(category, row, asset, exc)
+                except Exception:
+                    pass
+            raise
     crests,photos={},{}
     for row in records:
         for side in ("home","away"):
             key=row[side+"_id"]
             if key not in crests:
-                crests[key]=_raw_asset(crest_provider(row[side]),"club:"+key,40)
+                crests[key]=checked_asset(lambda: crest_provider(row[side]),"club:"+key,40,row,side)
             row[side+"_crest"]=crests[key]
         if fingerprint(row["home_crest"])==fingerprint(row["away_crest"]):
             raise ValueError("Identical opponent crest pixels")
         key=(row["player_id"],row["player_team_id"])
         if key not in photos:
-            photos[key]=_raw_asset(player_provider(row["player_name"],row["player_team"]),"player:"+key[0],80)
+            photos[key]=checked_asset(lambda: player_provider(row["player_name"],row["player_team"]),"player:"+key[0],80,row,"player")
         row["player_photo"]=photos[key]
-    return {"ticket_id":ticket_id,"category":"cross_mix" if len(fixtures)>1 else "builder",
+    return {"ticket_id":ticket_id,"category":category,
             "formula_only":True,"combined_odds_observed":False,"legs":records,
             "individual_quote_format":SOURCE_DECIMAL_FORMAT}
 

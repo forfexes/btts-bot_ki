@@ -128,8 +128,13 @@ def send_builder_card(token,chat,pick,log=print,*,cross_chat="",with_receipt=Fal
             if reasons:
                 log("BUILDER_CARD_DEFERRED: "+",".join(reasons))
                 return None
+            def asset_failure_log(family, row, label, exc):
+                # Optional diagnostics must never become a send prerequisite.
+                from netrattler_candidate_dispatch import log_multi_asset_failure
+                log_multi_asset_failure(family, row, label, exc, log)
             record=builder_candidate_record(checked,crest_provider=cards._badge_bytes,
-                                           player_provider=cards._player_photo)
+                                           player_provider=cards._player_photo,
+                                           asset_failure_log=asset_failure_log)
             # Preserve only source-supplied XI and photo evidence. Unknown is not true.
             for out,leg in zip(record["legs"],checked.legs):
                 out["confirmed_starter"]=getattr(leg,"confirmed_starter",None)
