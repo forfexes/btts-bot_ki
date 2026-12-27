@@ -914,6 +914,10 @@ def send_result_cards(newly_closed: Sequence[Dict[str, Any]]) -> int:
         image_status = st
         caption = None
         if group == "scorer":
+            # Keep historical sporting claims unchanged until an exact reviewed
+            # correction exists. Do not turn a reason-only old DNP into a new edit.
+            if _legacy_scorer_absence_label(row):
+                continue
             if st == "void" and not _confirmed_scorer_no_appearance(row):
                 image_status = "pending"  # Data gap is not a proven sporting VOID.
             original = str(anyv(data, ["message_text", "text", "tip_text", "message", "caption"], "") or "")
@@ -934,6 +938,8 @@ def send_result_cards(newly_closed: Sequence[Dict[str, Any]]) -> int:
             "ft": f"{hs}-{as_}" if hs != "" and as_ != "" else "",
             "ht": f"{hth}-{hta}" if hth not in (None, "") and hta not in (None, "") else "",
         })
+    if not results:
+        return 0
     n = update_cards_with_results(TG_TOKEN, results, log=log)
     if n:
         log(f"Karten mit Ergebnis im selben Bild aktualisiert: {n}")
@@ -2794,7 +2800,7 @@ def _match_covered_player_absent(leg: Dict[str, Any], stats: Sequence[Dict[str, 
     return not any(similarity(wanted_player, name) >= 0.6
                    for name in home_names | away_names)
 
-def settle_player_market(leg: Dict[str, Any], stats: Sequence[Dict[str, Any]], result: Optional[Dict[str, Any]]) -> Tuple[str, str]:
+def settle_player_market(leg: Dict[str, Any], stats: Sequence[Dict[str, Any]], result: Optional[Dict[str, Any]], *, standalone_scorer: bool = False) -> Tuple[str, str]:
     category = category_of(leg)
     text = market_text(leg)
     line = as_float(anyv(unpack(leg), ["line"], 0), 0) or market_line(text, 1.0)
@@ -2818,12 +2824,21 @@ def settle_player_market(leg: Dict[str, Any], stats: Sequence[Dict[str, Any]], r
         if alt is not None:
             row = alt
     if not row:
+        # Standalone Goal Hunter tickets require affirmative native DNP
+        # evidence, not absence from a possibly incomplete name-based roster.
+        # No exact non-appearance receipt contract is currently implemented.
+        if standalone_scorer:
+            return "pending", "Spielereinsatz nicht bestätigt"
         from netrattler_reviewed_players import confirmed_absent
         if (confirmed_absent(leg, match_parts, row_date, _strict_team_match)
                 or _match_covered_player_absent(leg, stats)):
             return "void", "void: Spieler ohne Einsatz (Spiel in Spielerdaten, Spieler nicht gelistet)"
         return "pending", "Player-Stats fehlen"
     played = anyv(unpack(row), ["minutes", "minutes_played"], None)
+    if standalone_scorer:
+        measured_minutes = _observed_count(played)
+        if measured_minutes is None or measured_minutes <= 0:
+            return "pending", "Spielereinsatz nicht bestätigt"
     if played not in (None, "") and as_float(played, 0) <= 0:
         return "pending", "Spielereinsatz nicht bestätigt"
     if category == "score_assist":
@@ -2963,7 +2978,10 @@ def settle_tip(tip: Dict[str, Any], results: Sequence[Dict[str, Any]], player_st
     else:
         category = category_of(tip)
         if category and group in {"props", "corners", "scorer"}:
-            status, reason = settle_player_market(tip, player_stats, result)
+            if group == "scorer":
+                status, reason = settle_player_market(tip, player_stats, result, standalone_scorer=True)
+            else:
+                status, reason = settle_player_market(tip, player_stats, result)
             if category in team_result_categories:
                 learning_single_kind = "team_stat"
             elif category in score_result_categories:
@@ -3080,7 +3098,9 @@ def preserve_telegram_edit_receipts(rows: Sequence[Dict[str, Any]],
             "telegram_edit_surface", "telegram_image_result_verified")
     for row in rows:
         old = previous.get(str(row.get("settlement_id") or ""))
-        if not old or not _original_update_allowed(row):
+        if not old:
+            continue
+        if not _original_update_allowed(row) and not _same_historical_scorer_transport(row, old):
             continue
         if old.get("status") != row.get("status") or old.get("tip_id") != row.get("tip_id"):
             continue
@@ -3141,17 +3161,45 @@ def _data_gap_notice(settlement: Dict[str, Any]) -> bool:
         settlement.get("reason") or "").startswith(("void: kein Ergebnis nach", "void: nicht bewertbar nach"))
 
 
-def _confirmed_scorer_no_appearance(settlement: Dict[str, Any]) -> bool:
-    """Scorer singles have no legs_payload; validate this explicit no-play case.
-
-    Other VOID reasons remain blocked from sporting-result publication.
-    """
+def _legacy_scorer_absence_label(settlement: Dict[str, Any]) -> bool:
+    """Identify a historical label for transport preservation only, never proof."""
     return (normalized_status(settlement.get("status")) == "void"
-            and str(settlement.get("market_group") or "") == "scorer"
+            and settlement.get("market_group") == "scorer"
             and not settlement.get("legs_payload")
             and str(settlement.get("reason") or "").startswith(
                 "void: Spieler ohne Einsatz (Spiel in Spielerdaten, Spieler nicht gelistet)"))
 
+
+def _same_historical_scorer_transport(row: Dict[str, Any], old: Dict[str, Any]) -> bool:
+    if not (_legacy_scorer_absence_label(row) and _legacy_scorer_absence_label(old)):
+        return False
+    if row.get("source_table") != "tips" or old.get("source_table") != "tips":
+        return False
+    current_tip, old_tip = row.get("tip_payload"), old.get("tip_payload")
+    if not isinstance(current_tip, dict) or not isinstance(old_tip, dict):
+        return False
+    source_id = current_tip.get("id")
+    old_id = old_tip.get("id")
+    if (type(source_id) not in (int, str) or type(old_id) not in (int, str)
+            or not re.fullmatch(r"[1-9][0-9]*", str(source_id))
+            or str(source_id) != str(old_id)):
+        return False
+    if any(row.get(k) != old.get(k) for k in ("tip_date", "match_date", "ht_home", "ht_away", "reason_code", "result_label")):
+        return False
+    current_raw, old_raw = row.get("raw"), old.get("raw")
+    if not isinstance(current_raw, dict) or not isinstance(old_raw, dict):
+        return False
+    return all(current_raw.get(k) == old_raw.get(k) for k in ("result_source", "result_fixture_id"))
+
+
+def _confirmed_scorer_no_appearance(settlement: Dict[str, Any]) -> bool:
+    """No standalone scorer DNP receipt contract exists yet.
+
+    A historical reason string is not affirmative native participation proof.
+    Leave existing terminal status untouched, but never authorize a source
+    update or an original-image edit from that string alone.
+    """
+    return False
 
 def _original_update_allowed(settlement: Dict[str, Any]) -> bool:
     return (normalized_status(settlement.get("status")) in {"win", "loss"}
