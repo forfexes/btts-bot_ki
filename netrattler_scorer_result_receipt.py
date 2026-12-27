@@ -1,6 +1,7 @@
 """Exact native scorer-result evidence for original Goal card edits; no I/O."""
 from decimal import Decimal, InvalidOperation
 import json
+import unicodedata
 from collections.abc import Mapping
 
 from netrattler_learning_receipts import native_apif_receipt, native_receipt_matches, _id, _instant
@@ -57,7 +58,46 @@ def measurements(payload, fx):
     return output
 
 
-def capture(tip, result, status):
+def _official_short_name(full, measured):
+    """Exact provider first-initial format, never an identity lookup."""
+    if not isinstance(full, str) or not isinstance(measured, str):
+        return False
+    original=unicodedata.normalize("NFC",full).split(" ")
+    observed=unicodedata.normalize("NFC",measured).split(" ")
+    if (len(original)<2 or any(not name for name in original)
+            or len(original[0])<2 or not original[0].isalpha()
+            or not original[0][0].isupper()):
+        return False
+    return observed==[original[0][0]+".",*original[1:]]
+
+
+def _native_closed_short_match(tip,native,observations):
+    """Opt-in recovery from one exact APIF native player ID in a verified FT squad."""
+    keys=("fixture_id","home_id","away_id","player_id","player_team_id")
+    if (tip.get("fixture_provider")!="api-football" or native.get("provider")!="api-football"
+            or native.get("status")!="FT" or not all(_id(tip.get(k)) for k in keys)
+            or not _instant(tip.get("kickoff"))
+            or _instant(tip["kickoff"])!=_instant(native.get("kickoff"))
+            or _id(tip["home_id"])==_id(tip["away_id"])
+            or _id(tip["player_team_id"]) not in {_id(tip["home_id"]),_id(tip["away_id"])}
+            or any(_id(tip[k])!=_id(native.get(k)) for k in keys[:3])):
+        return None
+    player_id=_id(tip["player_id"])
+    candidates=[m for m in observations if isinstance(m,Mapping) and
+                _id(m.get("player_id"))==player_id]
+    if len(candidates)!=1:
+        return None
+    measured=candidates[0]
+    if (measured.get("fixture")!=native or measured.get("source")!=SOURCE or _id(measured.get("player_team_id"))!=_id(tip["player_team_id"])
+            or measured.get("player_team")!=tip.get("player_team")
+            or not _official_short_name(tip.get("player_name"),measured.get("player_name"))
+            or any(isinstance(m,Mapping) and m.get("fixture")==native and
+                   m.get("player_name")==tip.get("player_name") for m in observations)):
+        return None
+    return measured
+
+
+def capture(tip, result, status, *, allow_closed_short_name=False):
     """Select one independently measured scorer receipt agreeing with legacy grade."""
     if not _score_contract(tip) or status not in ("win","loss") or not isinstance(result,Mapping):
         return None
@@ -72,9 +112,17 @@ def capture(tip, result, status):
         return None
     found=[m for m in observations if isinstance(m,Mapping) and m.get("fixture")==native
            and m.get("player_name")==tip.get("player_name") and m.get("player_team")==tip.get("player_team")]
+    short_name=False
+    if not found and allow_closed_short_name:
+        measured=_native_closed_short_match(tip,native,observations)
+        if measured is not None:
+            found=[measured]
+            short_name=True
     if len(found)!=1 or _grade(found[0])!=status:
         return None
     proof=dict(found[0])
+    if short_name:
+        proof["original_player_name"]=tip["player_name"]
     if not _tip_native_agrees(tip,native,proof):
         return None
     proof.pop("_competition",None)
@@ -165,7 +213,7 @@ def _competition_agrees(tip, canonical, candidate, competition, home, away, day)
     return True
 
 
-def capture_independent(tip, result, results, status):
+def capture_independent(tip, result, results, status, *, allow_closed_short_name=False):
     """Recover exact native scorer evidence without replacing canonical FT/HT."""
     if not _score_contract(tip) or status not in ("win","loss") or not isinstance(result,Mapping):
         return None
@@ -209,9 +257,14 @@ def capture_independent(tip, result, results, status):
             duplicate_native=duplicate_native if isinstance(duplicate_native,Mapping) else {}
             if _id(duplicate.get("event_id"))==_id(native["fixture_id"]) or _id(duplicate_native.get("fixture_id"))==_id(native["fixture_id"]):
                 return None
-    proof=capture(tip,{**result,"raw":raw,"result_source":SOURCE},status)
+    proof=capture(tip,{**result,"raw":raw,"result_source":SOURCE},status,
+                  allow_closed_short_name=allow_closed_short_name)
     if not proof:
         return None
+    if "original_player_name" in proof:
+        side="home" if _id(proof["player_team_id"])==_id(native["home_id"]) else "away"
+        if proof["player_team"]!=(home if side=="home" else away) or proof["goals"]>scores[0 if side=="home" else 1]:
+            return None
     if not _canonical_apif_agrees(chosen_raw,native):
         return None
     observations=raw.get(TRANSIENT,[])
@@ -329,10 +382,17 @@ def restore_missing_scorer_identity(state,settled):
               and _id(rr.get("event_id"))==_id(original.get("fixture_id"))==_id(raw.get("result_fixture_id"))
               and raw.get("result_source")==SOURCE)
         proof_day=rr.get("match_date")
+    name_agrees=proof.get("player_name")==original.get("player_name") and "original_player_name" not in proof
+    if independent is not None and proof.get("original_player_name")==original.get("player_name"):
+        side="home" if _id(proof.get("player_team_id"))==_id(native.get("home_id")) else "away"
+        score=_score_pair(independent)
+        name_agrees=(_official_short_name(original.get("player_name"),proof.get("player_name"))
+                     and proof.get("player_team")==independent.get(side+"_team")
+                     and score is not None and proof["goals"]<=score[0 if side=="home" else 1])
     check(_id(proof.get("player_id"))==_id(original.get("player_id")) and bool(_id(proof.get("player_id")))
           and _id(proof.get("player_team_id"))==_id(original.get("player_team_id"))
           and _id(proof.get("player_team_id")) in {_id(original.get("home_id")),_id(original.get("away_id"))}
-          and proof.get("player_name")==original.get("player_name")
+          and name_agrees
           and proof.get("player_team")==original.get("player_team"))
     check(proof_day==tip.get("date")==str(native.get("kickoff"))[:10]
           and _tip_native_agrees(tip,native,proof))
@@ -391,7 +451,7 @@ def recover_closed_for_edit(row, results, state):
                 "player_id", "player_team_id", "kickoff"):
         if bound.get(key) in (None, ""):
             bound[key] = original.get(key)
-    proof = capture_independent(bound, canonical, results, row["status"])
+    proof = capture_independent(bound, canonical, results, row["status"], allow_closed_short_name=True)
     if not proof:
         return None
     league = proof["independent_result"]["competition"].get("name")
