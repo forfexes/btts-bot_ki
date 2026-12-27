@@ -116,7 +116,10 @@ def render_corner_v4(row, now, settlement=None):
     _text(canvas,(561,296),"CORNER SNIPER",650,51,"#070d19")
     # Two genuine crests float above slanted team frames, never circles/photos.
     for side,x in (("home",258),("away",864)):
-        master._crest(canvas,row[side+"_crest"],(x,454),230)
+        field=side+"_crest"
+        from netrattler_premium_live_bridge import is_names_only
+        if not is_names_only(row,field):
+            master._crest(canvas,row[field],(x,454),230)
         _poly(canvas,(x-188,584,x+188,642),cut=28)
         _text(canvas,(x,612),row[side],322,37,min_size=17)
     league=str(row.get("league") or "").strip()

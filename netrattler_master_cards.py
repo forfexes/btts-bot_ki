@@ -428,6 +428,9 @@ def render_builder(legs, home, away, home_img, away_img, kickoff=None, league=No
     return _png(im)
 
 
+NAME_ONLY_COMBO_CREST = object()
+
+
 def render_combo(legs, category="combo", result=None, total=None, total_label="GESAMTQUOTE", prob=None, conf=None, *, formula_total=None, individual_quote_format=None):
     """combo 3-10 / cross_mix 2-6: one row per tip, both crests, real quotes."""
     lo, hi = (3, 10) if category == "combo" else (2, 6)
@@ -446,8 +449,10 @@ def render_combo(legs, category="combo", result=None, total=None, total_label="G
         mid = y + (rh - 8) // 2
         _glow(im, (45, y, 1077, y + rh - 8), CYAN, 20, width=3)
         cs = min(64, rh - 22)
-        _crest(im, leg["home_img"], (112, mid), cs)
-        _crest(im, leg["away_img"], (200, mid), cs)
+        if leg["home_img"] is not NAME_ONLY_COMBO_CREST:
+            _crest(im, leg["home_img"], (112, mid), cs)
+        if leg["away_img"] is not NAME_ONLY_COMBO_CREST:
+            _crest(im, leg["away_img"], (200, mid), cs)
         _text(d, (262, mid - 14 if rh > 60 else mid), _need(leg["match"], "match").upper(), 470, 24 if rh > 60 else 20, WHITE, "lm")
         if rh > 60:
             _text(d, (262, mid + 18), _need(leg["market"], "market").upper(), 470, 22, GOLD, "lm")
