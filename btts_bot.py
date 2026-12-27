@@ -27556,6 +27556,8 @@ def _ntr_target_date(now_utc):
 
 # Only slots explicitly intended for afternoon/early-evening fixtures in
 # .github/workflows/btts_tips.yml. Unknown/manual/push runs retain old windows.
+_NTR_MORNING_SLOTS = frozenset({"17 8 * * *", "47 9 * * *", "23 10 * * *"})
+
 _NTR_AFT_SLOTS = frozenset({
     "0 13 * * 6,0", "0 16 * * 6,0",
     "13 12 * * *", "44 14 * * *", "23 17 * * *",
@@ -27564,20 +27566,24 @@ _NTR_AFT_SLOTS = frozenset({
 })
 
 
-def _ntr_scheduled_afternoon_slot(event_name, event_path):
+def _ntr_scheduled_slot(event_name, event_path):
     if event_name != "schedule" or not event_path:
-        return False
+        return None
     try:
         import json
         from pathlib import Path
         event = json.loads(Path(event_path).read_text(encoding="utf-8"))
         slot = event.get("schedule") if isinstance(event, dict) else None
-        return isinstance(slot, str) and slot in _NTR_AFT_SLOTS
+        return slot if isinstance(slot, str) else None
     except (OSError, ValueError, TypeError):
-        return False
+        return None
 
 
-def _ntr_tip_window(now_utc, afternoon_slot=False):
+def _ntr_scheduled_afternoon_slot(event_name, event_path):
+    return _ntr_scheduled_slot(event_name, event_path) in _NTR_AFT_SLOTS
+
+
+def _ntr_tip_window(now_utc, afternoon_slot=False, *, morning_slot=False):
     """CH scheduled selection window; no starts before the existing run clock."""
     from datetime import timedelta
     from zoneinfo import ZoneInfo
@@ -27586,6 +27592,12 @@ def _ntr_tip_window(now_utc, afternoon_slot=False):
     if now_ch.hour < 14:
         start, end = today_ch.replace(hour=12), today_ch.replace(hour=20)
         label = "heute 12:00–20:00 CH (Morgen-Run)"
+    elif (morning_slot and not afternoon_slot and now_ch.hour < 20
+          and now_utc.tzinfo is not None and now_utc.utcoffset() is not None):
+        # A trusted daily morning cron delayed into the afternoon has only
+        # the remaining original morning selection window, not tomorrow's.
+        start, end = now_ch, today_ch.replace(hour=20)
+        label = "ab jetzt – heute 20:00 CH (verspaeteter Morgen-Run)"
     else:
         start = today_ch.replace(hour=20)
         end = (today_ch + timedelta(days=1)).replace(hour=12)
@@ -27869,9 +27881,11 @@ def main():
     # ⏰ Gestaffeltes CH-Fenster, einschl. der expliziten Nachmittag-Slots.
     from zoneinfo import ZoneInfo as _ZI
     _ch_tz = _ZI("Europe/Zurich")
-    _afternoon_slot = _ntr_scheduled_afternoon_slot(
+    _scheduled_slot = _ntr_scheduled_slot(
         os.getenv("GITHUB_EVENT_NAME"), os.getenv("GITHUB_EVENT_PATH"))
-    _win_start_utc, _win_end_utc, _window_label = _ntr_tip_window(now_utc, _afternoon_slot)
+    _afternoon_slot = _scheduled_slot in _NTR_AFT_SLOTS
+    _morning_slot = _scheduled_slot in _NTR_MORNING_SLOTS
+    _win_start_utc, _win_end_utc, _window_label = _ntr_tip_window(now_utc, _afternoon_slot, morning_slot=_morning_slot)
     log(f"⏰ Fenster: {_window_label} · {_win_start_utc.strftime('%H:%M')}–{_win_end_utc.strftime('%H:%M')} UTC")
     if _PINNACLE_MATCHUPS:
         log(f"🎰 Analysiere {len(_PINNACLE_MATCHUPS)} Pinnacle Matches...")
