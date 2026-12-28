@@ -3,6 +3,7 @@ on:
   workflow_dispatch: {}
 jobs:
   probe:
+    if: ${{ vars.NETRATTLER_PRIVATE_REPAIR_WINDOW != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
