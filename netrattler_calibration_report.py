@@ -49,11 +49,21 @@ def main():
     for m in MARKETS:
         rows, off = [], 0
         while True:
-            r = requests.get(f"{SB}/rest/v1/tips", headers=H, timeout=30, params={
-                "select": "probability,odds,status", "market": f"eq.{m}",
-                "date": f"gte.{__import__('datetime').date.today() - __import__('datetime').timedelta(days=DAYS)}",
-                "limit": "1000", "offset": str(off)})
-            batch = r.json() if r.ok else []
+            try:
+                r = requests.get(f"{SB}/rest/v1/tips", headers=H, timeout=30, params={
+                    "select": "probability,odds,status", "market": f"eq.{m}",
+                    "date": f"gte.{__import__('datetime').date.today() - __import__('datetime').timedelta(days=DAYS)}",
+                    "limit": "1000", "offset": str(off)})
+            except requests.exceptions.RequestException:
+                raise RuntimeError(f"Calibration tips read failed: market={m}, offset={off}") from None
+            if not r.ok:
+                raise RuntimeError(f"Calibration tips HTTP failure: market={m}, offset={off}")
+            try:
+                batch = r.json()
+            except ValueError:
+                raise RuntimeError(f"Calibration tips invalid JSON: market={m}, offset={off}") from None
+            if not isinstance(batch, list) or not all(isinstance(row, dict) for row in batch):
+                raise RuntimeError(f"Calibration tips invalid page: market={m}, offset={off}")
             rows += batch
             if len(batch) < 1000:
                 break
