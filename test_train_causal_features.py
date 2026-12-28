@@ -88,6 +88,47 @@ class CausalFeatures(unittest.TestCase):
         pd.testing.assert_frame_equal(actual.sort_values(["match_date","player_key"]),
                                       reversed_frame.sort_values(["match_date","player_key"]))
 
+    def test_legacy_player_corners_require_explicit_observations(self):
+        rows = []
+        cases = {
+            "unreported_zero": (0, [], False, 0),
+            "unreported_positive": (4, [], False, 0),
+            "measured_zero": (0, [0], True, 0),
+            "measured_positive": (0, [3], True, 3),
+            "duplicate": (0, [2, 2], True, 2),
+            "conflict": (0, [1, 2], False, 0),
+            "null": (0, [None], False, 0),
+            "null_with_measurement": (0, [None, 2], False, 0),
+            "negative": (0, [-1], False, 0),
+            "fraction": (0, [1.5], False, 0),
+            "infinite": (0, [float("inf")], False, 0),
+            "boolean": (0, [True], False, 0),
+            "malformed": (0, ["invalid"], False, 0),
+        }
+        for i, (event, (wide, observations, _, _)) in enumerate(cases.items(), 1):
+            base = dict(player(f"2026-06-{i:02d}", event), source="fotmob",
+                        corners=wide)
+            rows.append(dict(base, stat_name="shots", stat_value=2))
+            rows.extend(dict(base, stat_name="corners", stat_value=value)
+                        for value in observations)
+        with patch.object(mod, "_safe_rest_get", side_effect=lambda table, *a, **kw:
+                          copy.deepcopy(rows) if table == "player_match_stats" else []) as get:
+            frame = mod.load_player_prop_training_frame().set_index("event_id")
+        self.assertEqual([c.args[0] for c in get.call_args_list],
+                         ["player_game_log", "player_match_stats", "team_elo_history"])
+        for event, (_, _, reported, actual) in cases.items():
+            with self.subTest(event=event):
+                self.assertEqual(bool(frame.loc[event, "corners__reported"]), reported)
+                self.assertEqual(frame.loc[event, "corners"], actual)
+                self.assertEqual(frame.loc[event, "shots"], 2)
+        self.assertEqual(frame.loc["measured_positive", "avg_corners"], 0)
+        self.assertEqual(frame.loc["duplicate", "avg_corners"], 1.5)
+
+    def test_primary_player_game_log_has_no_synthetic_corners(self):
+        frame = self.frame([player("2026-06-01", "a"), player("2026-06-02", "b")], [])
+        self.assertFalse(frame["corners__reported"].any())
+        self.assertEqual(list(frame["avg_corners"]), [0, 0])
+
     def test_primary_paging_failure_is_not_legacy_empty_fallback(self):
         with patch.object(mod,"_safe_rest_get", return_value=None) as get:
             self.assertTrue(mod.load_player_prop_training_frame().empty)

@@ -266,5 +266,76 @@ class SettlementReadFailure(unittest.TestCase):
             get.assert_called_once()
             sleep.assert_not_called()
 
+class CornerScopeIntegrity(unittest.TestCase):
+    def test_corner_totals_never_settle_a_player_or_unknown_scope(self):
+        base = {"match": "Home QA vs Away QA", "market": "Corners", "line": 5,
+                "match_date": "2026-12-28"}
+        result = {"home_team": "Home QA", "away_team": "Away QA",
+                  "home_score": 2, "away_score": 1, "match_date": "2026-12-28",
+                  "raw": {"home_corners": 7, "away_corners": 4}}
+        valid = [
+            ({"market": "corners", "tip": "Over 9.5 Ecken",
+              "selection": "Over 9.5 Ecken", "line": 9.5}, ("win", "Corners 11 · ≥ 9.5")),
+            ({"category": "team_corners", "player": "Home QA",
+              "market": "Team Corners 5+"}, ("win", "Corners 7 · ≥ 5")),
+            ({"category": "team_corners", "team": "Away QA",
+              "market": "Team Corners 5+"}, ("loss", "Corners 4 · ≥ 5")),
+            ({"category": "match_corners", "player": "Total",
+              "market": "Match Corners 10+", "line": 10}, ("win", "Corners 11 · ≥ 10")),
+            ({"selection": "Away QA", "category": "corners",
+              "market": "Away QA Corners 5+"}, ("loss", "Corners 4 · ≥ 5")),
+        ]
+        for fields, expected in valid:
+            with self.subTest(valid=fields):
+                self.assertEqual(mod.settle_player_market(dict(base, **fields), [], result), expected)
+        invalid = [
+            {"player": "John Example"}, {"player": "John Example", "team": "Home QA"},
+            {"player_name": "John Example"}, {"player_id": "123"}, {"player_team_id": "44"},
+            {"athlete": "John Example"}, {"selection": "John Example over 0.5 corners"},
+            {"market": "John Example Corners Over 0.5"}, {"market_scope": "player"},
+            {"category": "team_corners", "player": "John Example", "team": "Home QA"},
+            {"category": "match_corners", "player": "John Example"},
+            {"category": "team_corners", "market": "Team Corners 5+"},
+            {"market": "Team Corners 5+"}, {"category": "match_corners", "player": "Home QA"},
+            {"team": "Home QA", "selection_team": "Away QA"},
+            {"category": "player_corners", "player": "John Example"},
+            {"market_group": "props"}, {"team": "Home QA", "market": "Match Corners 5+"},
+            {"category": "team_corners", "team": "Home QA", "market": "Match Corners 5+"},
+            {"team": "Over 5.5"}, {"category": "corners", "market": ""},
+        ]
+        # Even an existing unverified player wide-corner zero may not
+        # authorise this unsupported contract or a DNP inference.
+        stats = [{"player_name": "John Example", "minutes": 90, "corners": 0}]
+        for fields in invalid:
+            with self.subTest(invalid=fields):
+                self.assertEqual(mod.settle_player_market(dict(base, **fields), stats, result)[0], "pending")
+
+        leg = dict(base, player="John Example", category="corners", line=1)
+        for group in ("props", "builder", "combo_multi"):
+            with self.subTest(group=group):
+                tip = dict(leg, id=group, market_group=group, odds=1.8)
+                if group != "props":
+                    tip = dict(base, id=group, market_group=group, odds=2.0,
+                               legs=[leg, {"match": base["match"], "market": "BTTS", "category": "btts"}])
+                row = mod.settle_tip(tip, [result], [])
+                self.assertEqual(row["status"], "pending")
+                if group != "props":
+                    self.assertEqual([x["status"] for x in row["legs_payload"]], ["pending", "win"])
+        self.assertFalse(mod._player_requirements([dict(leg, market_group="props")]))
+        self.assertFalse(mod._player_requirements([dict(leg, category="player_corners", market_group="props")]))
+
+    def test_native_closed_corner_contract_rejects_player_identity(self):
+        leg = {"match": "Home QA vs Away QA", "market": "corners",
+               "tip": "Over 9.5 Ecken", "selection": "Over 9.5 Ecken", "side": "over",
+               "line": 9.5, "fixture_id": "1234", "fixture_provider": "api-football",
+               "home_id": "41", "away_id": "42", "kickoff": "2026-12-28T18:00:00+00:00",
+               "quote_id": "1234:11:45:over:9.5"}
+        self.assertIsNotNone(mod._native_corner_leg_identity(leg))
+        for key in ("player_name", "player_id", "athlete_name", "player_team_id"):
+            with self.subTest(key=key):
+                self.assertIsNone(mod._native_corner_leg_identity(dict(leg, **{key: "unknown"})))
+
+
+
 if __name__ == "__main__":
     unittest.main()
