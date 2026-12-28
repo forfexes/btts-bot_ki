@@ -35,6 +35,8 @@ FIELDS = {
     "needs.owner-card-preflight.result": "result",
     "needs.owner-card-preflight.outputs.explicit_send": "explicit",
     "inputs.publish_telegram": "publish",
+    "vars.NETRATTLER_PRIVATE_REPAIR_WINDOW": "repair_window",
+    "inputs.mode": "mode",
 }
 
 
@@ -56,7 +58,7 @@ def evaluate(expression, values):
 
 
 def test_every_event_and_owner_gate_combination():
-    for event, ref, ready, override, approved, result, publish, explicit in product(
+    for event, ref, ready, override, approved, result, publish, explicit, repair_window in product(
         ("schedule", "push", "workflow_dispatch", "pull_request"),
         ("refs/heads/main", "refs/heads/topic"),
         ("true", "false", ""),
@@ -65,9 +67,10 @@ def test_every_event_and_owner_gate_combination():
         ("success", "failure", "cancelled", "skipped"),
         (False, True),
         ("true", "false", ""),
+        ("", "false"),
     ):
         values = dict(event=event, ref=ref, ready=ready, override=override, approved=approved,
-                      result=result, publish=publish, explicit=explicit)
+                      result=result, publish=publish, explicit=explicit, repair_window=repair_window, mode="settlement")
         owner_allows = override == "true" or (override == "" and approved == "true")
         common = ref == "refs/heads/main" and ready == "true" and owner_allows
         upstream = evaluate(UPSTREAM_TEST["if"], values)
@@ -148,4 +151,8 @@ def test_only_eligible_production_job_owns_delivery_queue():
         ("push", False, "false", False),
         ("pull_request", False, "true", False),
     ):
-        assert evaluate(gate, dict(common, event=event, publish=publish, explicit=explicit)) == expected
+        for window, mode in product(("", "false", "true"), ("", "tips", "settlement", "both")):
+            frozen_legacy_write = window == "true" and event == "workflow_dispatch" and mode in ("settlement", "both")
+            values = dict(common, event=event, publish=publish, explicit=explicit,
+                          repair_window=window, mode=mode)
+            assert evaluate(gate, values) == (expected and not frozen_legacy_write), values
