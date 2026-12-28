@@ -1,0 +1,80 @@
+name: NETRATTLER reviewed original card repair (draft)
+on:
+  pull_request:
+    paths:
+      - 'netrattler_private_*draft.py'
+      - 'netrattler_reviewed_result_strip_draft.py'
+      - 'netrattler_private_storage_repair_worker.py'
+      - 'test_netrattler_private_*draft.py'
+      - 'test_netrattler_reviewed_result_strip_draft.py'
+      - 'test_netrattler_private_storage_repair_worker.py'
+      - '.github/workflows/netrattler_private_storage_repair.yml'
+      - '.github/workflows/btts_tips.yml'
+      - '.github/workflows/netrattler_clv.yml'
+      - '.github/workflows/netrattler_ai_master_v35.yml'
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: Explicit one-shot original media edit after independent private review
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: read
+jobs:
+  offline-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Offline dependencies
+        run: |
+          python -m pip install --disable-pip-version-check Pillow==13.0.0 requests==2.34.2
+          python -c "from PIL import ImageFont; ImageFont.truetype('DejaVuSans-Bold.ttf',19)"
+      - name: No-credentials synthetic exact repair regression
+        run: |
+          python test_netrattler_reviewed_result_strip_draft.py
+          python test_netrattler_private_oneshot_draft.py
+          python test_netrattler_private_storage_repair_worker.py
+  exact-one:
+    needs: offline-check
+    concurrency:
+      group: netrattler-prod-settlement
+      cancel-in-progress: false
+    # No schedule, push trigger, public target input, artifact or retry.
+    if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.run_attempt == 1 && (!inputs.apply || vars.NETRATTLER_PRIVATE_REPAIR_WINDOW == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Offline dependencies
+        run: |
+          python -m pip install --disable-pip-version-check Pillow==13.0.0 requests==2.34.2
+          python -c "from PIL import ImageFont; ImageFont.truetype('DejaVuSans-Bold.ttf',19)"
+      - name: One reviewed private plan (redacted status only)
+        env:
+          NR_REPAIR_APPLY: ${{ inputs.apply && 'true' || 'false' }}
+          NETRATTLER_PRIVATE_REPAIR_WINDOW: ${{ vars.NETRATTLER_PRIVATE_REPAIR_WINDOW }}
+          NETRATTLER_PRIVATE_REPAIR_PLAN: ${{ secrets.NETRATTLER_PRIVATE_REPAIR_PLAN }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          TELEGRAM_GROUP_BTTS: ${{ secrets.TELEGRAM_GROUP_BTTS }}
+          TELEGRAM_GROUP_CORNERS: ${{ secrets.TELEGRAM_GROUP_CORNERS }}
+          TELEGRAM_GROUP_HZ_LIVE: ${{ secrets.TELEGRAM_GROUP_HZ_LIVE }}
+          TELEGRAM_GROUP_LATE_GOALS: ${{ secrets.TELEGRAM_GROUP_LATE_GOALS }}
+          TELEGRAM_TOKEN: ${{ inputs.apply && secrets.TELEGRAM_TOKEN || '' }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python netrattler_private_storage_repair_worker.py

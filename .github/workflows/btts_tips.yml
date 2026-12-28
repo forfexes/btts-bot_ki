@@ -141,7 +141,7 @@ jobs:
     # other than true overrides the record and prevents all sends.
     # Ordinary pushes never publish; only an explicit changed release request does.
     needs: [owner-card-preflight]
-    if: ${{ github.ref == 'refs/heads/main' && needs.owner-card-preflight.result == 'success' && needs.owner-card-preflight.outputs.stadium_ready == 'true' && (vars.NETRATTLER_TG_PRODUCTION_APPROVED == 'true' || (vars.NETRATTLER_TG_PRODUCTION_APPROVED == '' && needs.owner-card-preflight.outputs.repository_approved == 'true')) && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish_telegram == true) || (github.event_name == 'push' && needs.owner-card-preflight.outputs.explicit_send == 'true')) }}
+    if: ${{ github.ref == 'refs/heads/main' && needs.owner-card-preflight.result == 'success' && needs.owner-card-preflight.outputs.stadium_ready == 'true' && (vars.NETRATTLER_TG_PRODUCTION_APPROVED == 'true' || (vars.NETRATTLER_TG_PRODUCTION_APPROVED == '' && needs.owner-card-preflight.outputs.repository_approved == 'true')) && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish_telegram == true) || (github.event_name == 'push' && needs.owner-card-preflight.outputs.explicit_send == 'true')) && !(vars.NETRATTLER_PRIVATE_REPAIR_WINDOW == 'true' && github.event_name == 'workflow_dispatch' && (inputs.mode == 'settlement' || inputs.mode == 'both')) }}
     runs-on: ubuntu-latest
     # ~10 min setup/tests + 38 min bot watchdog, with reserve before the GitHub kill.
     timeout-minutes: 60
