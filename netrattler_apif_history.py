@@ -692,6 +692,9 @@ class HistoryQuotaGuard:
         self.last_was_status = False
         self.pause_after_status_increase = False
         self.pause_after_data_nonmonotonic = False
+        # Counters used for diagnostics only; never participate in quota admission.
+        self._diag_last_status_remaining = None
+        self._diag_accepted_data_since_status = 0
 
     def stop(self, reason):
         self.stopped = reason
@@ -704,6 +707,29 @@ class HistoryQuotaGuard:
         if isinstance(value, str) and re.fullmatch(r"[0-9]+", value):
             return int(value)
         return None
+
+    def _counter_context(self, started, *, status, header_left, status_left, minute_left):
+        """Numeric provider-counter evidence only; no body, identity or key logging."""
+        old = self.snapshot
+        elapsed = "n/a"
+        if old is not None:
+            try:
+                delta = started-old[4]
+                if math.isfinite(delta):
+                    elapsed = f"{delta:.3f}"
+            except (TypeError, ValueError, OverflowError):
+                pass
+        print("APIF quota context: "
+              f"response={'status' if status else 'data'} "
+              f"header_daily_remaining={header_left} "
+              f"body_daily_remaining={status_left if status_left is not None else 'n/a'} "
+              f"previous_daily_remaining={old[1] if old is not None else 'n/a'} "
+              f"previous_minute_remaining={old[3] if old is not None else 'n/a'} "
+              f"observed_minute_remaining={minute_left} "
+              f"elapsed_since_previous_request_start_s={elapsed} "
+              f"last_status_remaining={self._diag_last_status_remaining if self._diag_last_status_remaining is not None else 'n/a'} "
+              f"accepted_data_quota_responses_since_status={self._diag_accepted_data_since_status}",
+              flush=True)
 
     def observe(self, response, started, *, status=False):
         if not 200 <= response.status_code < 300:
@@ -737,7 +763,9 @@ class HistoryQuotaGuard:
                 if self.snapshot is None and header_left != status_left:
                     kind = ("initial_header_above_body" if header_left > status_left
                             else "initial_header_below_body")
-                    print(f"APIF quota anomaly: response=status kind={kind}")
+                    print(f"APIF quota anomaly: response=status kind={kind}", flush=True)
+                    self._counter_context(started, status=True, header_left=header_left,
+                                          status_left=status_left, minute_left=minute_left)
                 left = min(left, status_left)
             except (ValueError, KeyError, TypeError, AttributeError):
                 self.stop("invalid_status_envelope")
@@ -746,30 +774,45 @@ class HistoryQuotaGuard:
             if daily != old_daily or minute != old_minute:
                 kind = ("daily_and_minute_limit_changed" if daily != old_daily and minute != old_minute
                         else "daily_limit_changed" if daily != old_daily else "minute_limit_changed")
-                print(f"APIF quota anomaly: response={'status' if status else 'data'} kind={kind}")
+                print(f"APIF quota anomaly: response={'status' if status else 'data'} kind={kind}", flush=True)
+                self._counter_context(started, status=status, header_left=header_left,
+                                      status_left=status_left, minute_left=minute_left)
                 self.stop("quota_changed_reset_or_stale")
             if status:
                 # The documented status endpoint does not consume daily quota.
                 # Equal remaining may therefore be fresh; require BOTH account
                 # usage and headers to be non-increasing, not just their min.
                 if header_left != status_left:
+                    kind = ("refresh_header_above_body" if header_left > status_left
+                            else "refresh_header_below_body")
+                    print(f"APIF quota anomaly: response=status kind={kind}", flush=True)
+                    self._counter_context(started, status=True, header_left=header_left,
+                                          status_left=status_left, minute_left=minute_left)
                     self.stop("inconsistent_refresh_quota")
                 if (header_left > old_left or status_left > old_left
                         or left > old_left):
-                    print(f"APIF quota anomaly: response=status kind=remaining_increased previous_daily_remaining={old_left} observed_daily_remaining={left}")
+                    print(f"APIF quota anomaly: response=status kind=remaining_increased previous_daily_remaining={old_left} observed_daily_remaining={left}", flush=True)
+                    self._counter_context(started, status=True, header_left=header_left,
+                                          status_left=status_left, minute_left=minute_left)
                     self.pause_after_status_increase = True
                     self.stop("quota_changed_reset_or_stale")
             elif left >= old_left:
                 # A data request is charged. Equality is stale or unobserved.
                 kind = "remaining_equal" if left == old_left else "remaining_increased"
-                print(f"APIF quota anomaly: response=data kind={kind} previous_daily_remaining={old_left} observed_daily_remaining={left}")
+                print(f"APIF quota anomaly: response=data kind={kind} previous_daily_remaining={old_left} observed_daily_remaining={left}", flush=True)
+                self._counter_context(started, status=False, header_left=header_left,
+                                      status_left=status_left, minute_left=minute_left)
                 self.pause_after_data_nonmonotonic = True
                 self.stop("quota_changed_reset_or_stale")
         self.snapshot = (daily, left, minute, minute_left, started)
         self.last_was_status = status
         if status:
+            self._diag_last_status_remaining = left
+            self._diag_accepted_data_since_status = 0
             print(f"APIF quota observed: daily_limit={daily} daily_remaining={left} "
-                  f"minute_limit={minute} minute_remaining={minute_left}")
+                  f"minute_limit={minute} minute_remaining={minute_left}", flush=True)
+        else:
+            self._diag_accepted_data_since_status += 1
 
     def refresh_needed(self):
         if self.stopped:
@@ -1028,7 +1071,7 @@ class Importer:
                 daily, left, minute, minute_left, _ = guard.snapshot
                 print(f"APIF last observed quota: daily_limit={daily} daily_remaining={left} "
                       f"minute_limit={minute} minute_remaining={minute_left} local_attempts={self.calls} "
-                      f"status_refresh_attempts={guard.refresh_attempts}")
+                      f"status_refresh_attempts={guard.refresh_attempts}", flush=True)
             self._close_api_session()
 
     def _run(self):
