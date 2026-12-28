@@ -117,6 +117,16 @@ def validate_release_and_data(family,record,*,now=None,settlement=None):
                         if not row.get(k)]
                 raise ValueError("Verified player identity, photo provenance and starting XI required"
                                  + (" · fehlt: " + ",".join(gaps) if gaps else ""))
+            # A supplied club label and native player-team ID must identify the same side.
+            # The player portrait is loaded by name/club; the renderer selects the crest by ID.
+            team = row.get("player_team")
+            if team is not None and team != "":
+                home_side = same_club(team, row["home"])
+                away_side = same_club(team, row["away"])
+                expected_id = row["home_id"] if home_side else row["away_id"]
+                if (not isinstance(team, str) or home_side == away_side
+                        or str(row["player_team_id"]) != str(expected_id)):
+                    raise ValueError("Player club label contradicts native fixture side")
             if row.get("names_only_player_photo") is True:
                 if not is_names_only(row, "player_photo"):
                     raise ValueError("Invalid original names-only player evidence")
