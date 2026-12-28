@@ -1324,6 +1324,104 @@ def test_history_status_increase_still_stops_with_one_distinct_diagnostic(capsys
     assert session.get.call_args.args[0]==h.BASE+"/status"
     assert capsys.readouterr().out.count("APIF quota anomaly: response=status kind=remaining_increased")==1
 
+def test_history_status_counter_context_replays_35_accepted_data_responses(capsys):
+    import netrattler_apif_history as h
+    imp, now = _quota_importer(cap=100)
+    # Synthetic monotone data headers until a status reports +1. A status
+    # may be free, but no normalization of contradictory counters is allowed.
+    replies = [_refresh_reply(70000, 449)]
+    replies.extend(_refresh_data(70000-i-1, 449-i) for i in range(1, 36))
+    replies.append(_refresh_reply(69965, 449))
+    session = Mock()
+    session.get.side_effect = replies
+    with patch.object(h.requests, "Session", return_value=session), patch("builtins.print", wraps=print) as printed:
+        for fixture in range(1, 36):
+            assert imp.api("/fixtures/players", {"fixture":fixture}) == []
+        prior = imp.quota_guard.snapshot
+        assert prior[1:4] == (69964, 450, 414)
+        now[0] += 61.0
+        for _ in range(2):
+            with pytest.raises(h.HistoryQuotaPaused, match="quota_changed_reset_or_stale"):
+                imp.api("/fixtures/players", {"fixture":36})
+        diagnostic = [c for c in printed.call_args_list if c.args and
+                      str(c.args[0]).startswith("APIF quota ")]
+        assert diagnostic and all(c.kwargs.get("flush") is True for c in diagnostic)
+    assert imp.calls == session.get.call_count == 37
+    assert imp.quota_guard.snapshot == prior
+    assert imp.quota_guard.refresh_attempts == 1
+    assert imp._last_api_outcome is None and not imp.quota_guard.last_was_status
+    assert session.get.call_args.args[0] == h.BASE+"/status"
+    out = capsys.readouterr().out
+    expected = ("APIF quota context: response=status header_daily_remaining=69965 "
+                "body_daily_remaining=69965 previous_daily_remaining=69964 "
+                "previous_minute_remaining=414 observed_minute_remaining=449 "
+                "elapsed_since_previous_request_start_s=61.000 last_status_remaining=70000 "
+                "accepted_data_quota_responses_since_status=35")
+    assert out.count(expected) == 1
+    assert out.count("APIF quota anomaly: response=status kind=remaining_increased") == 1
+    assert "fake-key" not in out and "never-log@example.invalid" not in out
+
+
+@pytest.mark.parametrize("header_left,body_left,kind", [
+    (69999, 69998, "refresh_header_above_body"),
+    (69998, 69999, "refresh_header_below_body"),
+])
+def test_history_status_refresh_mismatch_logs_both_counters_without_relaxing_guard(
+        header_left, body_left, kind, capsys):
+    import netrattler_apif_history as h
+    imp, now = _quota_importer()
+    bad = _quota_status(headers=_quota_headers(left=header_left, minute_left=449),
+                        current=75000-body_left)
+    session = Mock()
+    session.get.side_effect = [_quota_status(), _refresh_data(69999, 399), bad]
+    with patch.object(h.requests, "Session", return_value=session):
+        imp.api("/fixtures/players", {"fixture":1})
+        prior = imp.quota_guard.snapshot
+        now[0] += 61.0
+        for _ in range(2):
+            with pytest.raises(h.HistoryQuotaPaused, match="inconsistent_refresh_quota"):
+                imp.api("/fixtures/players", {"fixture":2})
+    assert imp.calls == session.get.call_count == 3
+    assert imp.quota_guard.snapshot == prior
+    assert imp.quota_guard.refresh_attempts == 1
+    assert not imp.quota_guard.pause_after_status_increase
+    out = capsys.readouterr().out
+    assert out.count(f"APIF quota anomaly: response=status kind={kind}") == 1
+    expected = (f"APIF quota context: response=status header_daily_remaining={header_left} "
+                f"body_daily_remaining={body_left} previous_daily_remaining=69999 "
+                "previous_minute_remaining=399 observed_minute_remaining=449 "
+                "elapsed_since_previous_request_start_s=61.000 last_status_remaining=70000 "
+                "accepted_data_quota_responses_since_status=1")
+    assert out.count(expected) == 1
+    assert "fake-key" not in out and "never-log@example.invalid" not in out
+
+
+def test_history_data_counter_context_does_not_parse_anomalous_payload(capsys):
+    import netrattler_apif_history as h
+    imp, _ = _quota_importer()
+    anomaly = _refresh_data(69999, 398)
+    anomaly.json = Mock(side_effect=AssertionError("anomalous data parsed"))
+    session = Mock()
+    session.get.side_effect = [_quota_status(), _refresh_data(69999, 399), anomaly]
+    with patch.object(h.requests, "Session", return_value=session):
+        imp.api("/fixtures/players", {"fixture":1})
+        prior = imp.quota_guard.snapshot
+        for _ in range(2):
+            with pytest.raises(h.HistoryQuotaPaused, match="quota_changed_reset_or_stale"):
+                imp.api("/fixtures/players", {"fixture":2})
+    assert imp.calls == session.get.call_count == 3
+    assert imp.quota_guard.snapshot == prior
+    assert imp._last_api_outcome is None and imp.quota_guard.refresh_attempts == 0
+    anomaly.json.assert_not_called()
+    out = capsys.readouterr().out
+    expected = ("APIF quota context: response=data header_daily_remaining=69999 "
+                "body_daily_remaining=n/a previous_daily_remaining=69999 "
+                "previous_minute_remaining=399 observed_minute_remaining=398 "
+                "elapsed_since_previous_request_start_s=0.200 last_status_remaining=70000 "
+                "accepted_data_quota_responses_since_status=1")
+    assert out.count(expected) == 1
+
+
 @pytest.mark.parametrize("header_left,body_left,kind",[
     (70001,70000,"initial_header_above_body"),
     (70000,70001,"initial_header_below_body"),
