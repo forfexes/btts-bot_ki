@@ -1868,7 +1868,7 @@ def _player_requirements(tips: Sequence[Dict[str, Any]]) -> Dict[str, set]:
         for leg in candidates or [tip]:
             merged = dict(tip); merged.update(leg if isinstance(leg, dict) else {})
             category = category_of(merged)
-            if category in {"", "corners", "team_corners", "btts", "over_goals"}:
+            if category in {"", "btts", "over_goals"} | _CORNER_RESULT_CATEGORIES | _PLAYER_CORNER_CATEGORIES:
                 continue
             player = str(anyv(unpack(merged), ["player", "player_name", "selection"], "")).strip()
             if player:
@@ -2844,6 +2844,107 @@ def _leg_team_value(leg: Dict[str, Any], home_value: float, away_value: float, t
     return home_value + away_value if total_if_unknown else None
 
 
+_CORNER_RESULT_CATEGORIES = {"corners", "team_corners", "match_corners"}
+_PLAYER_CORNER_CATEGORIES = {"player_corner", "player_corners", "player_corner_kick", "player_corner_kicks", "corner_player", "corners_player"}
+_CORNER_COUNT_LABEL = r"(?:(?:full match total|full match|match total|match|total|number of|team) )?(?:corners?|corner kicks?|ecken|eckbälle)"
+_CORNER_NUMBER = r"\d+(?:[.,]\d+)?\+?"
+_CORNER_DIRECTION = r"(?:over|under|über|unter|o|u)"
+_CORNER_GENERIC_SELECTION = re.compile(
+    rf"(?:{_CORNER_COUNT_LABEL}(?: (?:{_CORNER_DIRECTION} )?{_CORNER_NUMBER})?"
+    rf"|{_CORNER_DIRECTION}(?: {_CORNER_NUMBER})?(?: {_CORNER_COUNT_LABEL})?"
+    rf"|{_CORNER_NUMBER} {_CORNER_COUNT_LABEL}|total|match)\Z"
+)
+
+
+def _corner_result_scope(leg: Dict[str, Any], category: str) -> Optional[str]:
+    """Only existing, explicit team/match corner contracts can use team totals.
+
+    Individual-player corner measurements are not supported by this path.
+    Builder team legs historically overload the player field with a club or
+    generic total selection; permit those, never an unmatched player name.
+    """
+    if category not in _CORNER_RESULT_CATEGORIES:
+        return None
+    data = unpack(leg)
+    if any(data.get(key) not in (None, "") for key in (
+            "player_id", "player_name", "player_team_id", "athlete_id", "athlete", "athlete_name")):
+        return None
+    if any(re.search(r"\b(?:player|spieler|athlete)\b", str(data.get(key) or "").casefold().replace("_", " "))
+           for key in ("type", "bet_type", "market_scope", "scope", "participant_type")):
+        return None
+    home, away, _ = match_parts(leg)
+    named = set()
+
+    def label(value):
+        return re.sub(r"\s+", " ", str(value).strip().casefold().replace("_", " ").replace(" - ", " "))
+
+    def exact_side(value):
+        sides = [side for side, club in (("home", home), ("away", away))
+                 if club and _strict_team_match(value, club)]
+        return sides[0] if len(sides) == 1 else None
+
+    for key in ("team", "selection_team", "player", "selection"):
+        value = data.get(key)
+        if value in (None, ""):
+            continue
+        side = exact_side(value)
+        if side:
+            named.add(side)
+        elif key in ("team", "selection_team") and label(value) not in {"total", "match"}:
+            return None
+        elif not _CORNER_GENERIC_SELECTION.fullmatch(label(value)):
+            return None
+    if len(named) > 1 or (category == "team_corners" and not named):
+        return None
+    if category == "match_corners" and named:
+        return None
+
+    # Do not introduce a new team grading route. If the historical resolver's
+    # side disagrees with the proven exact identity, defer instead.
+    if category != "match_corners":
+        legacy_team = str(anyv(data, ["team", "selection_team"], ""))
+        if not legacy_team:
+            candidate = str(anyv(data, ["player", "selection"], ""))
+            if candidate and candidate.lower() not in {"yes", "no", "over", "under", "1", "x", "2"}:
+                legacy_team = candidate
+        legacy_side = ("home" if legacy_team and similarity(legacy_team, home) >= .75
+                       else "away" if legacy_team and similarity(legacy_team, away) >= .75
+                       else None)
+        if named != ({legacy_side} if legacy_side else set()):
+            return None
+
+    # A player name may appear only in a free-text selection/market field.
+    # Do not interpret arbitrary text as a full-match market. If the exact
+    # side is already proven, the club may also prefix the market label.
+    club = home if named == {"home"} else away if named == {"away"} else ""
+    for key in ("market", "market_name", "selection", "pick", "bet", "tip"):
+        value = data.get(key)
+        if value in (None, ""):
+            continue
+        text = label(value)
+        if _CORNER_GENERIC_SELECTION.fullmatch(text):
+            continue
+        if club:
+            if exact_side(value) in named:
+                continue
+            prefix = label(club) + " "
+            if text.startswith(prefix) and _CORNER_GENERIC_SELECTION.fullmatch(text[len(prefix):]):
+                continue
+        return None
+    # An explicit team/match label cannot contradict the proven scope.
+    labels = [label(data.get(key) or "") for key in
+              ("market", "market_name", "selection", "pick", "bet", "tip")]
+    if category == "corners" and not any(labels):
+        return None
+    match_wording = any(re.search(r"\bmatch (?:total )?(?:corners?|corner kicks?|ecken)\b", t) for t in labels)
+    team_wording = any(re.search(r"\bteam (?:corners?|corner kicks?|ecken)\b", t) for t in labels)
+    if (named and match_wording) or (not named and team_wording):
+        return None
+    if category == "corners" and not named and not match_wording and group_of(leg) == "props":
+        return None
+    return next(iter(named)) if named else "match"
+
+
 def team_corner_value(leg: Dict[str, Any], result: Dict[str, Any]) -> Optional[float]:
     home_v, away_v = _result_team_pair(
         result,
@@ -2852,7 +2953,8 @@ def team_corner_value(leg: Dict[str, Any], result: Dict[str, Any]) -> Optional[f
     )
     if home_v is None or away_v is None:
         return None
-    return _leg_team_value(leg, home_v, away_v, total_if_unknown=True)
+    scope = _corner_result_scope(leg, category_of(leg))
+    return {"home": home_v, "away": away_v, "match": home_v + away_v}.get(scope)
 
 
 def _settle_result_stat_market(leg: Dict[str, Any], result: Dict[str, Any], category: str, line: float, text: str) -> Tuple[str, str]:
@@ -2879,7 +2981,13 @@ def _settle_result_stat_market(leg: Dict[str, Any], result: Dict[str, Any], cate
         status = "win" if home_v >= threshold and away_v >= threshold else "loss"
         return status, f"Cards Heim {home_v:g} · Auswärts {away_v:g} · beide ≥ {threshold:g}"
 
-    value = home_v + away_v if category.startswith("match_") else _leg_team_value(leg, home_v, away_v, total_if_unknown=total_if_unknown)
+    if category in _CORNER_RESULT_CATEGORIES:
+        scope = _corner_result_scope(leg, category)
+        if scope is None:
+            return "pending", "Ecken-Markt nicht als Team/Match belegt"
+        value = {"home": home_v, "away": away_v, "match": home_v + away_v}[scope]
+    else:
+        value = home_v + away_v if category.startswith("match_") else _leg_team_value(leg, home_v, away_v, total_if_unknown=total_if_unknown)
     if value is None:
         return "pending", f"{label}-Team nicht erkannt"
     if "under" in low:
@@ -2996,6 +3104,8 @@ def settle_player_market(leg: Dict[str, Any], stats: Sequence[Dict[str, Any]], r
     text = market_text(leg)
     line = as_float(anyv(unpack(leg), ["line"], 0), 0) or market_line(text, 1.0)
 
+    if category in _PLAYER_CORNER_CATEGORIES:
+        return "pending", "Spieler-Ecken nicht belegt"
     if category in {"corners", "team_corners", "match_corners", "team_cards", "match_cards", "team_shots", "match_sot"}:
         if not result:
             return "pending", "Match-Resultat/Stats fehlen"
@@ -4016,7 +4126,8 @@ def _native_corner_leg_identity(leg: Dict[str, Any]) -> Optional[Tuple[str, floa
     expected = f"over {float(line):g} ecken"
     if (str(leg.get("market") or "") != "corners" or str(leg.get("side") or "").strip().casefold() != "over"
             or any(str(leg.get(k) or "").strip().casefold() != expected for k in ("tip", "selection"))
-            or any(str(leg.get(k) or "").strip() for k in ("team", "player", "selection_team"))):
+            or any(str(leg.get(k) or "").strip() for k in ("team", "player", "selection_team"))
+            or _corner_result_scope(leg, "corners") != "match"):
         return None
     if not all(str(leg.get(k) or "").isdigit() for k in ("home_id", "away_id")) or leg["home_id"] == leg["away_id"]:
         return None

@@ -1697,13 +1697,37 @@ def load_player_prop_training_frame():
         if c not in dfp.columns:
             dfp[c] = np.nan
         dfp[c] = pd.to_numeric(dfp[c], errors="coerce")
+    if _src_table == "player_match_stats":
+        # Historical wide rows defaulted omitted corners to 0. A wide
+        # value alone cannot prove this statistic was actually observed.
+        dfp["corners"] = np.nan
 
     # stat_name/stat_value rows in wide cols mappen
     if "stat_name" in dfp.columns and "stat_value" in dfp.columns:
         tmp = dfp[["event_id", "match_date", "league", "team", "player_key", "player_name", "stat_name", "stat_value"]].copy()
         tmp["stat_norm"] = tmp["stat_name"].astype(str).str.lower().map(PLAYER_STAT_ALIASES)
+        # Preserve explicit corner observations (including measured zero),
+        # but never turn a malformed value or a conflicting count into one.
+        corner_bool = tmp["stat_norm"].eq("corners") & tmp["stat_value"].map(
+            lambda value: isinstance(value, (bool, np.bool_)))
         tmp["stat_value"] = pd.to_numeric(tmp["stat_value"], errors="coerce")
+        tmp.loc[corner_bool, "stat_value"] = np.nan
         tmp = tmp[tmp["stat_norm"].notna()]
+        corner_mask = tmp["stat_norm"].eq("corners")
+        if corner_mask.any():
+            corners = tmp[corner_mask].copy()
+            valid = (corners["stat_value"].notna() & np.isfinite(corners["stat_value"])
+                     & (corners["stat_value"] >= 0) & (corners["stat_value"] % 1 == 0))
+            corners.loc[~valid, "stat_value"] = np.nan
+            corner_keys = ["event_id", "match_date", "league", "team", "player_key",
+                           "player_name", "stat_norm"]
+            corners = corners.groupby(corner_keys, dropna=False)["stat_value"].agg(
+                ["min", "max", "count", "size"]).reset_index()
+            corners = corners[(corners["min"] == corners["max"])
+                              & (corners["count"] == corners["size"])]
+            corners = corners.rename(columns={"min": "stat_value"}).drop(
+                columns=["max", "count", "size"])
+            tmp = pd.concat([tmp[~corner_mask], corners], ignore_index=True)
         if not tmp.empty:
             piv = tmp.pivot_table(
                 index=["event_id", "match_date", "league", "team", "player_key", "player_name"],
