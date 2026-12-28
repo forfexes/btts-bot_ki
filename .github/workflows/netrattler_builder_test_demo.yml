@@ -1,0 +1,67 @@
+name: NETRATTLER PROP BUILDER Transporttest
+"on":
+  pull_request:
+    paths:
+      - '.github/workflows/netrattler_builder_test_demo.yml'
+      - 'netrattler_builder_test_demo.py'
+      - 'test_netrattler_builder_test_demo.py'
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: "Genau eine klar markierte TEST-Karte an PROP BUILDER senden"
+        type: boolean
+        required: false
+        default: false
+      preview_digest:
+        description: "VORSCHAU_SHA256 aus demselben Code-Stand"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: netrattler-builder-transport-test
+  cancel-in-progress: false
+
+jobs:
+  offline:
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install Pillow==11.3.0 requests==2.32.5
+      - run: python -m unittest -v test_netrattler_telegram_demo test_netrattler_builder_test_demo
+  test-card:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (!inputs.apply || (github.actor == 'forfexes' && github.triggering_actor == 'forfexes' && github.run_attempt == '1')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Offline safety regressions
+        run: |
+          python -m pip install Pillow==11.3.0 requests==2.32.5
+          python -m unittest -v test_netrattler_telegram_demo test_netrattler_builder_test_demo
+      - name: Preview or send one approved card
+        env:
+          NETRATTLER_DEMO_APPLY: ${{ inputs.apply }}
+          NETRATTLER_DEMO_DIGEST: ${{ inputs.preview_digest }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_GROUP_BUILDER: ${{ secrets.TELEGRAM_GROUP_BUILDER }}
+        run: python netrattler_builder_test_demo.py --directory "$RUNNER_TEMP/netrattler_builder_test"
+      - name: Publish offline visual preview
+        if: ${{ !inputs.apply }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: netrattler-builder-test
+          path: ${{ runner.temp }}/netrattler_builder_test/
+          if-no-files-found: error
+          retention-days: 1
