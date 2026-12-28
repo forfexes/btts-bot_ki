@@ -1,0 +1,27 @@
+name: NETRATTLER Calibration Read Integrity QA
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'netrattler_calibration_report.py'
+      - 'test_calibration_report.py'
+      - '.github/workflows/netrattler_calibration_integrity_qa.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  calibration-offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install test dependencies
+        run: python -m pip install requests pytest
+      - name: Verify calibration report with mocked pages
+        run: python -m pytest -q test_calibration_report.py
