@@ -146,7 +146,14 @@ class CornerMeasured(unittest.TestCase):
                                  home_id=str(match["home_id"]), away_id=str(match["away_id"]),
                                  missing=missing))
             self.assertIsNone(scope["analyze_corners_tip"](match,"L"))
-        self.assertEqual(scope["analyze_corners_tip"].diagnostics, {"missing_team_history":13})
+        self.assertEqual(scope["analyze_corners_tip"].diagnostics, {
+            "missing_team_history": 13,
+            "measured_history_cohorts": 13,
+            "measured_history_candidate_keys": 156,
+            "measured_history_conflict_keys": 0,
+            "measured_history_ambiguous_keys": 0,
+            "measured_history_accepted_keys": 156,
+        })
         self.assertEqual(scope["log"].call_count,12)
         self.assertEqual([json.loads(call.args[0].split(": ",1)[1])
                           for call in scope["log"].call_args_list], examples[:12])

@@ -21001,9 +21001,14 @@ def analyze_corners_tip(fixture, league, target_date=None):
     from netrattler_corner_history import team_corner_profile
     history = list((_ntr_corner_history(league) if "_ntr_corner_history" in globals() else _fd_co_uk_load_csv(league)) or [])
     names = (fixture.get("home", ""), fixture.get("away", ""))
-    def profiles():
-        return tuple(team_corner_profile(history, name, target_date, context_teams=names) for name in names)
-    home_stats, away_stats = profiles()
+    diag = getattr(analyze_corners_tip, "diagnostics", {})
+    analyze_corners_tip.diagnostics = diag
+    def profiles(profile_diag=None):
+        return tuple(team_corner_profile(history, name, target_date, context_teams=names,
+                                         diagnostics=profile_diag if i == 0 else None)
+                     for i, name in enumerate(names))
+    # Count the final shared history cohort once, not once per side.
+    home_stats, away_stats = profiles(diag if not league_id else None)
     now_utc = datetime.now(timezone.utc)
     season = now_utc.year if now_utc.month > 6 else now_utc.year - 1
     if league_id:
@@ -21020,7 +21025,7 @@ def analyze_corners_tip(fixture, league, target_date=None):
             add_verified(get_team_corner_history(home_id, league_id, season))
         if away_id and not away_stats:
             add_verified(get_team_corner_history(away_id, league_id, season))
-        home_stats, away_stats = profiles()
+        home_stats, away_stats = profiles(diag)
     if not (home_stats and away_stats):
         diag = getattr(analyze_corners_tip, "diagnostics", {})
         diag["missing_team_history"] = diag.get("missing_team_history", 0) + 1

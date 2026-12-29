@@ -30,7 +30,7 @@ def _measured(row, first_key, second_key):
     return _unsigned(row.get(second_key) if raw is None else raw)
 
 
-def _measured_games(rows, teams, cutoff):
+def _measured_games(rows, teams, cutoff, diagnostics=None):
     """One unambiguous exact canonical fixture, with paired full-time evidence."""
     fixtures, conflicts = {}, set()
     for row in rows or ():
@@ -68,11 +68,22 @@ def _measured_games(rows, teams, cutoff):
     for day, h, a in fixtures:
         for team in (h, a):
             ambiguous[(day, team)] = ambiguous.get((day, team), 0) + 1
-    return [(key, result, source) for key, (result, source) in sorted(fixtures.items(), reverse=True)
-            if key not in conflicts and all(ambiguous[(key[0], team)] == 1 for team in key[1:])]
+    accepted = [(key, result, source) for key, (result, source) in sorted(fixtures.items(), reverse=True)
+                if key not in conflicts and all(ambiguous[(key[0], team)] == 1 for team in key[1:])]
+    if diagnostics is not None:
+        # Cohort counters, not distinct database rows; conflict takes precedence.
+        for field, count in (
+            ("measured_history_cohorts", 1),
+            ("measured_history_candidate_keys", len(fixtures)),
+            ("measured_history_conflict_keys", len(conflicts)),
+            ("measured_history_ambiguous_keys", len(fixtures) - len(conflicts) - len(accepted)),
+            ("measured_history_accepted_keys", len(accepted)),
+        ):
+            diagnostics[field] = diagnostics.get(field, 0) + count
+    return accepted
 
 
-def team_corner_profile(rows, team, target_date=None, window=15, min_games=5, context_teams=()):
+def team_corner_profile(rows, team, target_date=None, window=15, min_games=5, context_teams=(), diagnostics=None):
     cutoff = min(date.fromisoformat(str(target_date or date.today())[:10]), date.today())
     name = normalize_team_name(team)
     if not name:
@@ -80,7 +91,7 @@ def team_corner_profile(rows, team, target_date=None, window=15, min_games=5, co
     selected = []
     names = {name} | {normalize_team_name(x) for x in context_teams}
     names.discard("")
-    for key, values, source in _measured_games(rows, names, cutoff):
+    for key, values, source in _measured_games(rows, names, cutoff, diagnostics=diagnostics):
         if name not in key[1:]:
             continue
         index = 0 if key[1] == name else 1
