@@ -97,6 +97,9 @@ def test_builder_keeps_verified_player_identity_and_receipt():
 
 def test_builder_photo_callback_persists_original_message_id():
     p=pick();send_text=Mock()
+    from dataclasses import replace
+    p.legs.append(replace(p.legs[0], player="Player B"))
+    p.total_odds=round(p.legs[0].odds*p.legs[1].odds, 2)
     with patch.object(engine,'deduplicate_props',return_value=[]), \
          patch.object(engine,'build_builder_picks',return_value=[p]), \
          patch.object(engine,'builder_pick_exists',return_value=False), \
