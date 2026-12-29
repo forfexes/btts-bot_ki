@@ -228,7 +228,8 @@ def test_group_performance_report_never_claims_unverified_fixture_pause():
                     return cls(2026,month,day,14,47,tzinfo=timezone.utc)
             receipt = {}
             delivered = []
-            def sender(msg, chat):
+            def sender(msg, chat, *, exact_target):
+                assert exact_target is True
                 delivered.append((msg, chat))
                 receipt.update(message_id=7, receipt_chat_id=chat)
                 return 7
@@ -241,7 +242,7 @@ def test_group_performance_report_never_claims_unverified_fixture_pause():
                 "TELEGRAM_GROUPS":{"corners":"corner-test"},
                 "_get_market_stats_from_supabase":read,
                 "_LAST_TELEGRAM_SEND":receipt,
-                "send_telegram":sender, "log":logger,
+                "_ntr_send_telegram_impl":sender, "log":logger,
                 "env":lambda key, default="":"true" if key=="SEND_EMPTY_PERFORMANCE_CARDS" else default,
             }
             with patch("datetime.datetime",Clock):
@@ -258,4 +259,5 @@ def test_group_performance_report_never_claims_unverified_fixture_pause():
                 assert "67%" in msg and "+1.25 Units" in msg and "3 ausgewertete Tipps" in msg
             else:
                 assert "Mindestens 3 ausgewertete Tipps nötig." in msg
-            logger.assert_called_once_with("Gruppen-Auswertung bestätigt: 1/1 Gruppen", "INFO")
+            logger.assert_any_call("Gruppen-Auswertung route=corners status=confirmed", "INFO")
+            assert logger.call_args.args == ("Gruppen-Auswertung bestätigt: 1/1 Gruppen", "INFO")

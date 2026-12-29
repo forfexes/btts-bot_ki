@@ -7853,7 +7853,11 @@ def _send_daily_auswertung_to_all_groups(stats=None):
     confirmed = set()
 
     for market_id, chat_id, title in market_groups:
-        if not chat_id or str(chat_id) in attempted:
+        if not chat_id:
+            log(f"Gruppen-Auswertung route={market_id} status=skipped_missing", "INFO")
+            continue
+        if str(chat_id) in attempted:
+            log(f"Gruppen-Auswertung route={market_id} status=skipped_alias", "INFO")
             continue
 
         ms = _get_market_stats_from_supabase(market_id)
@@ -7901,6 +7905,7 @@ def _send_daily_auswertung_to_all_groups(stats=None):
                     msg += f"{medal} {lg}: {w}/{tot} ({pct_lg}%) · {roi_s_lg}U{nl}"
         else:
             if str(env("SEND_EMPTY_PERFORMANCE_CARDS", "false")).lower() not in ("1", "true", "yes", "on"):
+                log(f"Gruppen-Auswertung route={market_id} status=skipped_insufficient_stats", "INFO")
                 continue
             msg += f"📊 Daten werden gesammelt...{nl}"
             msg += f"<i>Mindestens 3 ausgewertete Tipps nötig.</i>{nl}"
@@ -7909,13 +7914,17 @@ def _send_daily_auswertung_to_all_groups(stats=None):
 
         # Keep the existing one attempt per group. A missing receipt can mean
         # a rejected or ambiguous response, not permission for another report.
+        # Do not redirect private market reports to the main chat, even on HTTP 400.
         key = str(chat_id)
         attempted.add(key)
-        mid = send_telegram(msg, chat_id)
+        mid = _ntr_send_telegram_impl(msg, chat_id, exact_target=True)
         receipt = _LAST_TELEGRAM_SEND
         if (type(mid) is int and mid > 0 and receipt.get("message_id") == mid
                 and receipt.get("receipt_chat_id") == key):
             confirmed.add(key)
+            log(f"Gruppen-Auswertung route={market_id} status=confirmed", "INFO")
+        else:
+            log(f"Gruppen-Auswertung route={market_id} status=unconfirmed", "WARN")
 
     if attempted:
         log(f"Gruppen-Auswertung bestätigt: {len(confirmed)}/{len(attempted)} Gruppen",

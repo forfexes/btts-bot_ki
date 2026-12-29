@@ -19,13 +19,19 @@ def _defs(name):
 def _load(stats_by_market, sent):
     names = {"_send_daily_auswertung_to_all_groups"}
     nodes = [n for n in TREE.body if isinstance(n, ast.FunctionDef) and n.name in names]
+    receipt = {}
+    def exact_sender(msg, chat, *, exact_target):
+        assert exact_target is True
+        sent.append((chat, msg))
+        receipt.update(message_id=1, receipt_chat_id=str(chat))
+        return 1
     g = {
         "TELEGRAM_GROUPS": {"over25": "c_o25", "builder": "c_b", "btts": "c_btts"},
         "_get_market_stats_from_supabase": lambda m: stats_by_market.get(m),
-        "send_telegram": lambda msg, chat: sent.append((chat, msg)),
+        "_ntr_send_telegram_impl": exact_sender,
         "log": lambda *a, **k: None,
         "env": lambda k, d=None: d,
-        "_LAST_TELEGRAM_SEND": {},
+        "_LAST_TELEGRAM_SEND": receipt,
     }
     exec(compile(ast.Module(nodes, []), "grp", "exec"), g)
     return g
