@@ -377,12 +377,58 @@ def _long_to_wide(rows: list) -> list:
     return out
 
 
+def _game_log_diagnostics(rows: list) -> dict:
+    """Aggregate-only mirror of the existing wide writer decisions."""
+    by_source = {}
+    reasons = {}
+    rejected_leagues = {}
+    keys = set()
+    for row in rows:
+        if row.get("stat_name") in _WIDE_STATS and row.get("stat_value") is not None:
+            src = str(row.get("source"))
+            by_source[src] = by_source.get(src, 0) + 1
+    chosen = "fotmob" if by_source.get("fotmob") else next(iter(by_source), None)
+    for row in rows:
+        if row.get("stat_name") not in _WIDE_STATS:
+            reason = "not_wide_stat"
+        elif row.get("stat_value") is None:
+            reason = "null_value"
+        elif str(row.get("source")) != chosen:
+            reason = "other_source"
+        else:
+            name = str(row.get("player_name") or "").strip()
+            if not name:
+                reason = "missing_name"
+            elif name == "Unknown":
+                reason = "unknown_name"
+            elif not _league_wanted(row.get("league")):
+                reason = "league_not_wanted"
+                league = str(row.get("league") or "").strip()[:60] or "(empty)"
+                rejected_leagues[league] = rejected_leagues.get(league, 0) + 1
+            elif str(row.get("event_id")) in _REJECTED_EVENTS:
+                reason = "rejected_event"
+            else:
+                reason = "accepted"
+                keys.add((f"{_norm_entity_name(name)}|{_norm_entity_name(row.get('team') or '')}", str(row.get("event_id"))))
+        reasons[reason] = reasons.get(reason, 0) + 1
+    return {"observed": len(rows), "sources": dict(sorted(by_source.items())),
+            "chosen": chosen or "none", "reasons": dict(sorted(reasons.items())),
+            "wide_candidates": len(keys),
+            "rejected_leagues": dict(sorted(rejected_leagues.items(), key=lambda item: (-item[1], item[0]))[:10])}
+
+
 def write_player_game_log(rows: list) -> int:
     """Schreibt breite Spieler-Spiel-Zeilen in die zweite DB ohne alte Zeilen zu löschen."""
     if not PLAYERS_DB_URL or not PLAYERS_DB_KEY:
         print("  ℹ️  Zweite DB (SUPABASE_PLAYERS_URL/_SERVICE_KEY) nicht gesetzt — übersprungen")
         return 0
     wide = _long_to_wide(rows)
+    diag = _game_log_diagnostics(rows)
+    print(f"  ℹ️  player_game_log Diagnose: EAV-Rows={diag['observed']} Quellen={diag['sources']} "
+          f"gewählt={diag['chosen']} Gründe={diag['reasons']} Wide-Kandidaten={diag['wide_candidates']}"
+          f"{'' if diag['wide_candidates'] == len(wide) else ' (Diagnose weicht ab)'}")
+    if diag["rejected_leagues"]:
+        print(f"  ℹ️  player_game_log abgelehnte Ligen: {diag['rejected_leagues']}")
     # Existing keys are immutable: later partial sources must not erase measurements.
     saved = _sb_post("player_game_log", wide, conflict="player_key,event_id",
                      base_url=PLAYERS_DB_URL, api_key=PLAYERS_DB_KEY, ignore_duplicates=True)
@@ -2478,7 +2524,7 @@ def scrape_player_stats(date_str: str) -> int:
             conflict="source,event_id,player_id,stat_name",
         )
 
-    write_player_game_log(clean)
+    game_log_confirmed = write_player_game_log(clean)
 
     print("  ── Quellenübersicht ──")
     for name, count in source_counts.items():
@@ -2495,8 +2541,10 @@ def scrape_player_stats(date_str: str) -> int:
     except Exception:
         pass
     print(f"  🧹 {len(all_rows)} Roh-Rows → {len(clean)} eindeutige Rows")
-    print(f"  💾 {saved} Player-Stat-Rows gespeichert/aktualisiert")
-    return saved
+    eav_active = not BACKFILL_ONLY_PLAYERS_DB and os.getenv("PLAYER_EAV_WRITE", "0") == "1"
+    print(f"  💾 EAV player_match_stats: {saved} ({'aktiv' if eav_active else 'deaktiviert'})")
+    print(f"  💾 player_game_log: {game_log_confirmed} Insert-Versuche bestätigt")
+    return game_log_confirmed
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -2562,11 +2610,12 @@ def main():
         f"📊 <b>NETRATTLER Scraper</b>\n\n"
         f"Datum: <b>{date_str}</b>\n"
         f"Ergebnisse: <b>{results_saved}</b>\n"
-        f"Player Stats: <b>{stats_saved}</b>"
+        f"player_game_log Insert-Versuche bestätigt: <b>{stats_saved}</b>"
     )
     send_telegram(report)
-    print(f"\n✅ Fertig — {results_saved} Ergebnisse, {stats_saved} Stats")
+    print(f"\n✅ Fertig — {results_saved} Ergebnisse, {stats_saved} player_game_log Insert-Versuche bestätigt")
 
 
 if __name__ == "__main__":
     main()
+
