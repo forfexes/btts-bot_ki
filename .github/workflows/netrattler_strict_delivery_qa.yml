@@ -80,6 +80,8 @@ jobs:
       - run: pip install pillow pytest requests cairosvg numpy beautifulsoup4 python-dotenv pyyaml
       - name: Asset inventory and visible-alpha audit regression offline
         run: python -m unittest -v test_asset_coverage_rotation
+      - name: Correct Score snapshot reconciliation offline
+        run: python -m pytest -q test_netrattler_cs_odds_collector.py
       - name: Player club label and native ID consistency offline
         run: python -m unittest -v test_netrattler_player_club_side
       - name: Verify scheduled preflight and mandatory runtime test gates
