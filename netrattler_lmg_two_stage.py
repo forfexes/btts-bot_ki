@@ -134,7 +134,7 @@ def poll_once(candidates: list[dict], *, first_pass: bool, send: bool,
         if key is None:
             report["already_alerted"]+=1
             continue
-        message_id=common.send_alert(fx,metrics)
+        message_id=common.send_alert(fx,metrics,reservation_key=key)
         common.mark_sent(key,message_id)
         report["sent"]+=1
     if shadow and snapshots:

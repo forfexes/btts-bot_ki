@@ -299,5 +299,191 @@ class GoalHunterFreeTests(unittest.TestCase):
         send.assert_not_called()
 
 
+class GoalHunterReservationOutcomeTests(unittest.TestCase):
+    """Actual entrypoints and SQLite state; every external request mocked."""
+    def setUp(self):
+        import os
+        import tempfile
+        import netrattler_lmg_store as store
+        self.store=store
+        self.temp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.env=patch.dict(os.environ,{
+            "LMG_SEND":"true","LMG_SHADOW_ENABLED":"false",
+            "LMG_SQLITE_PATH":os.path.join(self.temp.name,"goal_hunter.sqlite3"),
+            "LMG_SQLITE_SYNC":"false","LMG_OWNER_CLEAN_RELEASED":"1",
+            "TELEGRAM_TOKEN":"OFFLINE_TEST","TELEGRAM_GROUP_LATE_GOALS":"12345",
+            "API_FOOTBALL_KEYS":"","API_FOOTBALL_KEY":"","PULSESCORE_API_KEY":"",
+        })
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.release=patch("netrattler_lmg_owner_release.check_release",return_value=True)
+        self.release.start()
+        self.addCleanup(self.release.stop)
+        self.provider=patch("requests.get",side_effect=AssertionError("no real provider requests"))
+        self.provider.start()
+        self.addCleanup(self.provider.stop)
+        self.store.init()
+
+    def row(self,key):
+        conn=self.store._connect()
+        try:
+            row=conn.execute("SELECT * FROM alerts WHERE alert_key=?",(str(key),)).fetchone()
+            return dict(row) if row else None
+        finally:
+            conn.close()
+
+    def run_espn(self):
+        with patch.object(lmg,"_get",side_effect=[board(),stats()]):
+            return lmg.main(now=dt.datetime(2026,11,18,12,tzinfo=UTC))
+
+    def run_fotmob(self):
+        import netrattler_lmg_fotmob as fm
+        from test_netrattler_lmg_fotmob import daily,detail
+        with patch.object(fm,"fetch_fotmob",return_value=daily()),              patch.object(lmg,"_get",return_value=detail()):
+            return fm.run()
+
+    def run_two_stage(self):
+        import netrattler_lmg_two_stage as stage
+        from test_netrattler_lmg_fotmob import daily,detail
+        return stage.poll_once(stage.discover(daily()),first_pass=True,
+                  send=True,shadow=False,fetch=lambda *a,**k:detail())
+
+    def test_real_espn_crest_preflight_failure_blocks_fixture_without_post(self):
+        with patch("netrattler_lmg_card.crest",return_value=None),              patch.object(lmg,"_master_live_png",side_effect=lambda fx,m,fetch_crest:fetch_crest(fx.get("home_logo_id"))),              patch("requests.post") as post:
+            first=self.run_espn()
+            second=self.run_espn()
+        self.assertEqual((first["qualified"],first["sent"],second["sent"]),(1,0,0))
+        post.assert_not_called()
+        self.assertEqual(self.row(1234)["status"],"not_attempted")
+        self.assertIsNone(self.row(1234)["telegram_message_id"])
+        self.assertIsNone(self.row(1234)["sent_at"])
+        self.assertEqual(self.store.pending(),[])
+        self.assertIsNone(self.store.reserve_alert(fixture()))
+
+    def test_real_fotmob_crest_failure_and_repeat_remain_no_post(self):
+        with patch("netrattler_lmg_card.crest",return_value=None),              patch.object(lmg,"_master_live_png",side_effect=lambda fx,m,fetch_crest:fetch_crest(fx.get("home_logo_id"))),              patch("requests.post") as post:
+            first=self.run_fotmob()
+            second=self.run_fotmob()
+        self.assertEqual((first["qualified"],first["sent"],second["already_alerted"]),(1,0,1))
+        post.assert_not_called()
+        self.assertEqual(self.row(1000014437)["status"],"not_attempted")
+        self.assertEqual(self.store.pending(),[])
+
+    def test_two_stage_render_failure_is_proven_not_attempted_and_propagates(self):
+        with patch.object(lmg,"_master_live_png",side_effect=ValueError("offline render failure")),              patch("requests.post") as post:
+            with self.assertRaisesRegex(ValueError,"offline render failure"):
+                self.run_two_stage()
+            second=self.run_two_stage()
+        self.assertEqual((second["sent"],second["already_alerted"]),(0,1))
+        post.assert_not_called()
+        self.assertEqual(self.row(1000014437)["status"],"not_attempted")
+
+    def test_post_timeout_and_other_ambiguous_outcomes_never_mark_not_attempted(self):
+        from unittest.mock import Mock
+        import requests
+        good=Mock()
+        good.json.return_value={"ok":True,"result":{"message_id":765,"chat":{"id":12345}}}
+        bad_json=Mock()
+        bad_json.json.side_effect=ValueError("bad Telegram JSON")
+        bad_ack=Mock()
+        bad_ack.json.return_value={"ok":False}
+        wrong_chat=Mock()
+        wrong_chat.json.return_value={"ok":True,"result":{"message_id":766,"chat":{"id":99999}}}
+        failed_http=Mock()
+        failed_http.raise_for_status.side_effect=requests.HTTPError("offline 500")
+        cases=[
+            (requests.Timeout("offline timeout"),None,requests.Timeout),
+            (None,bad_json,ValueError),(None,bad_ack,RuntimeError),
+            (None,wrong_chat,RuntimeError),(None,failed_http,requests.HTTPError),
+            # Even this exception type cannot imply pre-HTTP failure after POST starts.
+            (lmg.CrestUnavailable("post mocked exception"),None,lmg.CrestUnavailable),
+        ]
+        for i,(error,response,error_type) in enumerate(cases):
+            with self.subTest(error=error_type.__name__):
+                fx={**fixture(),"fixture_id":2000+i}
+                key=self.store.reserve_alert(fx)
+                with patch.object(lmg,"_master_live_png",return_value=b"offline-png"),                      patch("requests.post",side_effect=error,return_value=response) as post:
+                    with self.assertRaises(error_type):
+                        lmg.send_alert(fx,{},reservation_key=key)
+                post.assert_called_once()
+                self.assertEqual(self.row(key)["status"],"reserved")
+                self.assertIsNone(self.store.reserve_alert(fx))
+        self.assertEqual(self.store.pending(),[])
+        self.assertEqual(self.store.status()["alerts"],{"reserved":len(cases)})
+
+    def test_valid_ack_marks_sent_and_duplicate_never_posts(self):
+        from unittest.mock import Mock
+        reply=Mock()
+        reply.json.return_value={"ok":True,"result":{"message_id":765,"chat":{"id":12345}}}
+        with patch.object(lmg,"_master_live_png",return_value=b"offline-png"),              patch("requests.post",return_value=reply) as post:
+            first=self.run_espn()
+            second=self.run_espn()
+        self.assertEqual((first["sent"],second["sent"]),(1,0))
+        post.assert_called_once()
+        self.assertEqual(self.row(1234)["status"],"sent")
+        self.assertEqual(self.row(1234)["telegram_message_id"],765)
+        with self.assertRaisesRegex(RuntimeError,"not_reserved"):
+            self.store.mark_not_attempted("1234")
+        self.assertEqual(self.row(1234)["status"],"sent")
+        self.assertEqual(len(self.store.pending()),1)
+
+    def test_old_unknown_and_unreserved_direct_call_never_reclassified(self):
+        stale={**fixture(),"fixture_id":2222}
+        key=self.store.reserve_alert(stale)
+        with patch.object(lmg,"_master_live_png",side_effect=ValueError("offline direct preflight")),              patch("requests.post") as post:
+            with self.assertRaisesRegex(ValueError,"offline direct"):
+                lmg.send_alert(stale,{})  # old public signature, no state transition
+            with self.assertRaisesRegex(RuntimeError,"fixture_mismatch"):
+                lmg.send_alert(fixture(),{},reservation_key=key)
+        self.assertEqual(self.row(key)["status"],"reserved")
+        post.assert_not_called()
+        self.assertIsNone(self.store.reserve_alert(stale))
+
+    def test_preflight_transition_persist_error_is_fail_closed_and_chained(self):
+        fx=fixture()
+        key=self.store.reserve_alert(fx)
+        with patch.object(lmg,"_master_live_png",side_effect=ValueError("offline image preflight")),              patch.object(self.store,"persist",side_effect=RuntimeError("offline durable persist failed")),              patch("requests.post") as post:
+            with self.assertRaisesRegex(RuntimeError,"durable persist") as cm:
+                lmg.send_alert(fx,{},reservation_key=key)
+        self.assertIsInstance(cm.exception.__cause__,ValueError)
+        post.assert_not_called()
+        # Local state blocks re-reserve even if publishing the classification failed.
+        self.assertEqual(self.row(key)["status"],"not_attempted")
+        self.assertIsNone(self.store.reserve_alert(fx))
+
+    def test_only_one_competing_reservation_and_only_one_terminal_transition(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        fx=fixture()
+        start=Barrier(2)
+        def reserve():
+            start.wait()
+            return self.store.reserve_alert(fx)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results=list(pool.map(lambda _:reserve(),range(2)))
+        self.assertEqual(results.count("1234"),1)
+        self.assertEqual(results.count(None),1)
+        transition=Barrier(2)
+        def finish(send):
+            transition.wait()
+            try:
+                if send:
+                    self.store.mark_sent("1234",765)
+                else:
+                    self.store.mark_not_attempted("1234")
+                return "sent" if send else "not_attempted"
+            except RuntimeError as exc:
+                self.assertIn("not_reserved",str(exc))
+                return "rejected"
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results=list(pool.map(finish,(True,False)))
+        self.assertEqual(results.count("rejected"),1)
+        winner=next(r for r in results if r!="rejected")
+        self.assertEqual(self.row("1234")["status"],winner)
+        self.assertEqual(self.row("1234")["telegram_message_id"],765 if winner=="sent" else None)
+        self.assertIsNone(self.store.reserve_alert(fx))
+
+
 if __name__ == "__main__":
     unittest.main()

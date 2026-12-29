@@ -298,6 +298,27 @@ def reserve_alert(fixture: dict, metrics: dict | None = None) -> str | None:
     return None
 
 
+def mark_not_attempted(key: str) -> None:
+    """Keep a new fixture reservation blocked after proved local preflight failure.
+
+    Only a caller that just won reserve_alert may invoke this transition.
+    An existing unknown delivery or an acknowledged message is never reopened.
+    """
+    conn = _connect()
+    try:
+        cursor = conn.execute("""
+            UPDATE alerts SET status='not_attempted'
+            WHERE alert_key=? AND status='reserved'
+              AND telegram_message_id IS NULL AND sent_at IS NULL
+        """, (str(key),))
+        conn.commit()
+        if cursor.rowcount != 1:
+            raise RuntimeError("goal_hunter_not_attempted_state_not_reserved")
+    finally:
+        conn.close()
+    persist("Telegram not attempted fixture " + str(key))
+
+
 def mark_sent(key: str, message_id: int) -> None:
     conn = _connect()
     try:
