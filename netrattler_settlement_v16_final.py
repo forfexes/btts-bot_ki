@@ -27,6 +27,7 @@ import time
 import re
 import unicodedata
 from collections import Counter, defaultdict
+from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
@@ -1778,7 +1779,7 @@ def _adjacent_db_results(dates: Sequence[str], wanted: Dict[str, List[Tuple[str,
 PRE_DEDUP_RESULTS: List[Dict[str, Any]] = []
 
 
-def load_results(dates: Sequence[str], tips: Optional[Sequence[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+def load_results(dates: Sequence[str], tips: Optional[Sequence[Dict[str, Any]]] = None, *, corner_origins=None, corner_observations=None) -> List[Dict[str, Any]]:
     output: List[Dict[str, Any]] = []
     min_db_rows = int(os.getenv("RESULT_PUBLIC_FALLBACK_IF_DB_ROWS_LT", "5"))
     # A handful of DB rows used to suppress the public fallback for the whole
@@ -1827,6 +1828,10 @@ def load_results(dates: Sequence[str], tips: Optional[Sequence[Dict[str, Any]]] 
     output.extend(_adjacent_db_results(dates, wanted))
     # Pure snapshot of this run's loaded rows before name/score dedup; no extra reads.
     PRE_DEDUP_RESULTS[:] = [dict(row) for row in output]
+    if corner_observations is not None:
+        # Explicit isolated same-run snapshot; retain only measured corner rows.
+        corner_observations.extend(deepcopy(row) for row in output
+                                   if _strict_corner_pair(row) is not None)
     seen: Dict[Any, Dict[str, Any]] = {}
     clean = []
     for row in output:
@@ -1838,8 +1843,16 @@ def load_results(dates: Sequence[str], tips: Optional[Sequence[Dict[str, Any]]] 
             seen[key] = row
             clean.append(row)
         else:
-            _merge_corners(seen[key], row)
-            _merge_halftime(seen[key], row)
+            keeper = seen[key]
+            # Only track the measurement actually copied by the existing merger.
+            # This run-local identity is not a cross-provider fixture crosswalk.
+            had_corners = _has_corners(keeper) if corner_origins is not None else True
+            _merge_corners(keeper, row)
+            if corner_origins is not None and not had_corners and _has_corners(keeper):
+                observed = _strict_corner_pair(row)
+                if observed is not None and _strict_corner_pair(keeper) == observed:
+                    corner_origins[id(keeper)] = (keeper, deepcopy(row))
+            _merge_halftime(keeper, row)
     log(f"Result candidates mit Score: {len(clean)}")
     return clean
 
@@ -3221,7 +3234,153 @@ def stake_of(row: Dict[str, Any]) -> float:
     return max(0.01, as_float(anyv(unpack(row), ["stake", "units", "unit", "stake_units"], 1.0), 1.0))
 
 
-def settle_tip(tip: Dict[str, Any], results: Sequence[Dict[str, Any]], player_stats: Sequence[Dict[str, Any]], *, scorer_observations=None, scorer_conflicts=None) -> Dict[str, Any]:
+_CORNER_PAIR_KEYS = (("home_corners", "corners_home", "HC", "homeCorners"),
+                     ("away_corners", "corners_away", "AC", "awayCorners"))
+_CORNER_CONFLICT_REASON = "Ecken-Quellen widersprechen sich"
+_CORNER_INVALID_REASON = "Ecken-Messwerte ungültig"
+
+
+def _strict_corner_pair(row):
+    """An explicit pair from one retained result mapping; never turn an invalid value into zero."""
+    values = [set(), set()]
+    complete = False
+    layers = [row]
+    for _ in range(3):
+        children = []
+        for current in layers:
+            if not isinstance(current, dict):
+                continue
+            counts = []
+            for keyset, seen in zip(_CORNER_PAIR_KEYS, values):
+                counts.append(False)
+                for key in keyset:
+                    if current.get(key) in (None, ""):
+                        continue
+                    n = _observed_count(current[key])
+                    if n is None:
+                        return None
+                    seen.add(n)
+                    counts[-1] = True
+            complete = complete or all(counts)
+            children.extend(current[k] for k in ("raw", "payload", "data", "tip_payload")
+                            if isinstance(current.get(k), dict))
+        layers = children
+    return tuple(next(iter(v)) for v in values) if complete and all(len(v) == 1 for v in values) else None
+
+
+def _corner_observation_key(row):
+    """Exact same-provider event, league, ordered teams, native date and integral FT."""
+    raw = row if isinstance(row, dict) else {}
+    table = raw.get("_result_table")
+    source = str(raw.get("source") or "").strip().casefold()
+    if table == "netrattler_api_corner_history":
+        # This compact table also contains namespace-offset ESPN fixture ids.
+        # Keep the full stored id; never cross-match it to a provider id.
+        source, event = table, raw.get("fixture_id")
+        if raw.get("status") not in (None, "", "FT", "ft", "finished"):
+            return None
+    elif table == "match_results" and source:
+        event = raw.get("event_id")
+        if str(raw.get("status") or "").strip().casefold() not in {"ft", "finished"}:
+            return None
+    else:
+        return None
+    event = str(event or "").strip()
+    if not re.fullmatch(r"[1-9][0-9]*", event):
+        return None
+    if table == "netrattler_api_corner_history" and int(event) < 9_000_000_000:
+        source = "native-apif"
+    elif table == "match_results":
+        if source == "apifootball" and int(event) < 9_000_000_000:
+            source = "native-apif"
+        else:
+            source = "match_results:" + source
+    league_id = str(raw.get("league_id") or "").strip()
+    league = str(raw.get("league") or "").strip().casefold()
+    if league_id and not re.fullmatch(r"[1-9][0-9]*", league_id):
+        return None
+    competition = (league_id, league)
+    if not any(competition):
+        return None
+    day = str(raw.get("match_date") or "").strip()
+    try:
+        valid_day = date.fromisoformat(day).isoformat()
+    except ValueError:
+        return None
+    if day != valid_day:
+        return None
+    pair = tuple(str(raw.get(k) or "").strip().casefold() for k in ("home_team", "away_team"))
+    if not all(pair) or pair[0] == pair[1]:
+        return None
+    def ft_side(keys):
+        values = {_observed_count(raw[k]) for k in keys if raw.get(k) not in (None, "")}
+        return next(iter(values)) if len(values) == 1 and None not in values else None
+    ft = tuple(ft_side(keys) for keys in (("home_score", "home_goals", "FTHG"),
+                                          ("away_score", "away_goals", "FTAG")))
+    if None in ft:
+        return None
+    if score_row(row)[2:] != ft:
+        return None
+    return source, event, competition, day, pair, ft
+
+
+def _corner_keys_same_anchor(left, right):
+    if left is None or right is None or left[:2] != right[:2] or left[3:] != right[3:]:
+        return False
+    common = [(a, b) for a, b in zip(left[2], right[2]) if a and b]
+    return bool(common) and all(a == b for a, b in common)
+
+
+def _pending_corner_guard(tip, result, observations, corner_origins=None):
+    """Only prospective standalone team/match Corner Sniper, after result fallback."""
+    if (group_of(tip) != "corners" or _corner_result_scope(tip, category_of(tip)) is None
+            or not isinstance(result, dict)):
+        return None
+    selected_pair = _strict_corner_pair(result)
+    if selected_pair is None:
+        # Refuse an invalid complete pair, but preserve ordinary missing-stats handling.
+        return _CORNER_INVALID_REASON if _has_corners(result) else None
+    raw = result.get("raw")
+    if corner_origins is not None and isinstance(raw, dict):
+        origin = corner_origins.get(id(raw))
+        if origin is not None and origin[0] is raw:
+            # Exact measurement source row tracked at copy time, not a name join.
+            if _strict_corner_pair(origin[1]) == selected_pair:
+                raw = origin[1]
+    key = _corner_observation_key(raw) if isinstance(raw, dict) else None
+    if key is None:
+        return None  # no crosswalk or guessed result identity
+    _, _, _, day, _, ft = key
+    home, away, _ = match_parts(tip)
+    selected_home, selected_away, _, _ = score_row(raw)
+    if (day != row_date(tip) or not _strict_team_match(home, selected_home)
+            or not _strict_team_match(away, selected_away)
+            or _category_flags(unpack(tip).get("league"), home, away) !=
+               _category_flags(unpack(raw).get("league"), selected_home, selected_away)
+            or (result.get("home_score"), result.get("away_score")) != ft):
+        return None
+    measured = {}
+    for row in _results_by_day(observations).get(day, ()):
+        obs_key = _corner_observation_key(row)
+        if not _corner_keys_same_anchor(key, obs_key):
+            continue
+        if _category_flags(unpack(row).get("league"), selected_home, selected_away) != _category_flags(unpack(raw).get("league"), selected_home, selected_away):
+            continue
+        pair = _strict_corner_pair(row)
+        if pair is not None:
+            measured.setdefault(obs_key, set()).add(pair)
+    # Pairwise comparison retains exact shared competition identity while
+    # refusing two distinct explicit league IDs (even with the same name).
+    for left, pairs in measured.items():
+        if len(pairs) > 1:
+            return _CORNER_CONFLICT_REASON
+        for right, other_pairs in measured.items():
+            if _corner_keys_same_anchor(left, right) and len(pairs | other_pairs) > 1:
+                return _CORNER_CONFLICT_REASON
+    return None
+
+
+def settle_tip(tip: Dict[str, Any], results: Sequence[Dict[str, Any]], player_stats: Sequence[Dict[str, Any]], *, scorer_observations=None, scorer_conflicts=None, corner_observations=None, corner_origins=None, protect_pending_corner=True) -> Dict[str, Any]:
     group = group_of(tip)
     tid = tip_id(tip)
     result = find_result(tip, results)
@@ -3297,7 +3456,12 @@ def settle_tip(tip: Dict[str, Any], results: Sequence[Dict[str, Any]], player_st
                         status, proof = exact_pending_scorer
                         reason = f"{proof['player_name']} · score {proof['goals']} · Linie 1"
             else:
-                status, reason = settle_player_market(tip, player_stats, result)
+                corner_reason = (_pending_corner_guard(tip, result, results if corner_observations is None else corner_observations, corner_origins)
+                                 if protect_pending_corner else None)
+                if corner_reason:
+                    status, reason, result = "pending", corner_reason, None
+                else:
+                    status, reason = settle_player_market(tip, player_stats, result)
             if category in team_result_categories:
                 learning_single_kind = "team_stat"
             elif category in score_result_categories:
@@ -4412,7 +4576,7 @@ def rows_for_pending_ids(synced: Sequence[Dict[str, Any]], pending_ids: Dict[str
 
 
 def sync_final_source_tips(source_rows: Sequence[Dict[str, Any]], results: Sequence[Dict[str, Any]],
-                           player_stats: Sequence[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], Counter]:
+                           player_stats: Sequence[Dict[str, Any]], *, corner_observations=None, corner_origins=None) -> Tuple[List[Dict[str, Any]], Counter]:
     """Re-check tips that are already win/loss in `tips` but still pending in netrattler_settlements.
 
     load_tips() only loads open tips, so a tip closed by another path (in-bot settlement)
@@ -4432,7 +4596,7 @@ def sync_final_source_tips(source_rows: Sequence[Dict[str, Any]], results: Seque
         tip["_table"] = "tips"
         tip["status"] = "pending"
         tip["result"] = None
-        settled = settle_tip(tip, results, player_stats)
+        settled = settle_tip(tip, results, player_stats, corner_observations=corner_observations, corner_origins=corner_origins)
         if settled.get("status") == src_status:
             synced.append(settled)
             stats["synced"] += 1
@@ -4490,7 +4654,10 @@ def main() -> None:
     log(f"Reviewed player data: timeout-VOID candidates={len(recovered)}")
     dates = sorted({row_date(tip) for tip in tips})
     log(f"Dates: {dates}")
-    results = load_results(dates, tips)
+    corner_origins = {}
+    corner_observations = []
+    results = load_results(dates, tips, corner_origins=corner_origins,
+                           corner_observations=corner_observations)
     scorer_observations = []
     observation_read = {"complete": True}
     player_stats = load_player_stats(tips, scorer_observations=scorer_observations, observation_read=observation_read if _scorer_conflict_keys(tips)[0] else None)
@@ -4501,6 +4668,8 @@ def main() -> None:
         from netrattler_result_enrichment import collect_for_tips
         extra_results, extra_player_stats = collect_for_tips(tips, match_parts, row_date, log=lambda m: log(m, "INFO"), teams_match=_strict_team_match)
         if extra_results:
+            corner_observations.extend(deepcopy(row) for row in extra_results
+                                       if _strict_corner_pair(row) is not None)
             results.extend(extra_results)
         if extra_player_stats:
             collect_scorer_observations(extra_player_stats, _scorer_conflict_keys(tips), scorer_observations)
@@ -4511,9 +4680,12 @@ def main() -> None:
         observation_read["complete"] = False
         log(f"V25 enrichment fallback skipped: {str(exc)[:120]}", "WARN")
 
+    terminal_corner_ids = {str(row.get("tip_id")) for row in existing if normalized_status(row.get("status")) in {"win", "loss", "void"}}
     settled = [settle_tip(tip, results, player_stats,
                           scorer_observations=scorer_observations if observation_read["complete"] else None,
-                          scorer_conflicts=scorer_observations) for tip in tips]
+                          scorer_conflicts=scorer_observations,
+                          corner_observations=corner_observations, corner_origins=corner_origins,
+                          protect_pending_corner=str(tip_id(tip)) not in terminal_corner_ids) for tip in tips]
     # Never reopen a previously terminal scorer merely because sources conflict now.
     terminal_scorers = {str(row.get("tip_id")) for row in existing
                         if normalized_status(row.get("status")) in {"win", "loss", "void"}}
@@ -4610,8 +4782,15 @@ def main() -> None:
             if source_rows:
                 loaded_days = set(dates)
                 extra_days = _final_sync_extra_days(source_rows, loaded_days)
-                sync_results = list(results) + (load_results(extra_days) if extra_days else [])
-                synced_rows, sync_stats = sync_final_source_tips(source_rows, sync_results, player_stats)
+                sync_results = list(results)
+                sync_corner_observations = list(corner_observations)
+                sync_corner_origins = dict(corner_origins)
+                if extra_days:
+                    sync_results.extend(load_results(extra_days, corner_origins=sync_corner_origins,
+                                                     corner_observations=sync_corner_observations))
+                synced_rows, sync_stats = sync_final_source_tips(source_rows, sync_results, player_stats,
+                                                                corner_observations=sync_corner_observations,
+                                                                corner_origins=sync_corner_origins)
                 synced_rows = rows_for_pending_ids(synced_rows, pending_ids)
                 if synced_rows:
                     sb_upsert("netrattler_settlements", synced_rows, "settlement_id")
