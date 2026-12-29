@@ -296,45 +296,59 @@ def test_native_provider_halfpoint_round_trip_preserves_original_selection():
     event = {"id":101,"homeName":"Arsenal","awayName":"Chelsea","start":start,"state":"NOT_STARTED"}
     outcome = {"id":103,"betOfferId":102,"eventParticipantId":104,"participant":"Fixture Tester",
         "status":"OPEN","changedDate":seen,"label":"Over 1.5","type":"OT_OVER","line":1500,"odds":1800}
-    offer = {"id":102,"eventId":101,"criterion":{"label":"Player shots"},"outcomes":[outcome]}
-    args = dict(detail={"events":[event]},brand="ub",observed_at=seen,
-                category="shots",market="Player shots",player="Fixture Tester",line=1.5,odds=1.8)
-    native = native_quote(event,offer,outcome,**args)
-    assert native["_kambi_observation"]["line"] == 1.5
-    assert native_quote(event,offer,dict(outcome,line=2000,label="Over 2"),**dict(args,line=2)) == {}
-    row = dict(native,source="kambi_ub",match="Arsenal vs Chelsea",player="Fixture Tester",
-              line=1.5,odds=1.8,market="Player shots",category="shots")
-    fixture = {"fixture":{"id":801,"date":start,"status":{"short":"NS"}},
-               "teams":{"home":{"id":802,"name":"Arsenal"},"away":{"id":803,"name":"Chelsea"}}}
-    calls=[]
-    def get(path,params):
-        calls.append(path)
-        if path=="/fixtures": return [fixture]
-        tid=params["team"]
-        return [{"team":{"id":int(tid)},"players":[{"id":901,"name":"Fixture Tester"}]
-                 if tid=="802" else [{"id":902,"name":"Other Player"}]}]
-    assert attach_kambi_receipts([row],get=get,same_club=lambda a,b:a.casefold()==b.casefold(),
-                                  now=now)["resolved"]==1
-    assert len(calls)==3
-    tree=ast.parse(Path("btts_bot.py").read_text(encoding="utf-8"))
-    names={"_ntr_market_line","_ntr_collect_prop","_ntr_ingest_provider_prop","run_pinnacle_props_bot"}
-    defs={n.name:n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in names}
-    converter=next(n for n in ast.walk(defs.pop("run_pinnacle_props_bot"))
-                   if isinstance(n,ast.FunctionDef) and n.name=="_convert_extra_prop")
-    pool=[]
-    ns={"re":re,"receipt_fields":receipt_fields,"_NTR_BUILDER_PROP_POOL":pool,
-        "_ntr_pool_norm":str.lower}
-    exec(compile(ast.Module(body=[*defs.values(),converter],type_ignores=[]),"<actual pool>","exec"),ns)
-    converted=ns["_convert_extra_prop"](row)
-    converted["_cat"]="shots"
-    ns["_ntr_ingest_provider_prop"](converted)
-    assert len(pool)==1 and pool[0]["line"]==2
-    before=dict(pool[0])
-    lookup={}
-    select_player_enrichment_candidates(pool,1,str.lower,now=now,model_lines=lookup)
-    assert lookup=={id(pool[0]):1.5}
-    assert pool[0]==before and pool[0]["quote_id"]==row["quote_id"]
-    assert pool[0]["odds"]==row["odds"] and len(calls)==3
+    for market, expected in (
+        ("Player shots", True),
+        ("Player shots (Settled using Opta data)", True),
+        ("Player shots (Settled using another data)", False),
+        ("Player shots (Settled using Opta data) (Settled using Opta data)", False),
+        ("Player shots with left foot (Settled using Opta data)", False),
+    ):
+        offer = {"id":102,"eventId":101,"criterion":{"label":market},"outcomes":[outcome]}
+        args = dict(detail={"events":[event]},brand="ub",observed_at=seen,
+                    category="shots",market=market,player="Fixture Tester",line=1.5,odds=1.8)
+        native = native_quote(event,offer,outcome,**args)
+        assert native["_kambi_observation"]["line"] == 1.5
+        assert native_quote(event,offer,dict(outcome,line=2000,label="Over 2"),**dict(args,line=2)) == {}
+        row = dict(native,source="kambi_ub",match="Arsenal vs Chelsea",player="Fixture Tester",
+                  line=1.5,odds=1.8,market=market,category="shots")
+        fixture = {"fixture":{"id":801,"date":start,"status":{"short":"NS"}},
+                   "teams":{"home":{"id":802,"name":"Arsenal"},"away":{"id":803,"name":"Chelsea"}}}
+        calls=[]
+        def get(path,params):
+            calls.append(path)
+            if path=="/fixtures": return [fixture]
+            tid=params["team"]
+            return [{"team":{"id":int(tid)},"players":[{"id":901,"name":"Fixture Tester"}]
+                     if tid=="802" else [{"id":902,"name":"Other Player"}]}]
+        assert attach_kambi_receipts([row],get=get,same_club=lambda a,b:a.casefold()==b.casefold(),
+                                      now=now)["resolved"]==1
+        assert len(calls)==3
+        tree=ast.parse(Path("btts_bot.py").read_text(encoding="utf-8"))
+        names={"_ntr_market_line","_ntr_collect_prop","_ntr_ingest_provider_prop","run_pinnacle_props_bot"}
+        defs={n.name:n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in names}
+        converter=next(n for n in ast.walk(defs.pop("run_pinnacle_props_bot"))
+                       if isinstance(n,ast.FunctionDef) and n.name=="_convert_extra_prop")
+        pool=[]
+        ns={"re":re,"receipt_fields":receipt_fields,"_NTR_BUILDER_PROP_POOL":pool,
+            "_ntr_pool_norm":str.lower}
+        exec(compile(ast.Module(body=[*defs.values(),converter],type_ignores=[]),"<actual pool>","exec"),ns)
+        converted=ns["_convert_extra_prop"](row)
+        converted["_cat"]="shots"
+        ns["_ntr_ingest_provider_prop"](converted)
+        assert len(pool)==1 and pool[0]["line"]==2
+        before=dict(pool[0])
+        lookup={}
+        select_player_enrichment_candidates(pool,1,str.lower,now=now,model_lines=lookup)
+        assert lookup==({id(pool[0]):1.5} if expected else {}), market
+        assert pool[0]==before and pool[0]["quote_id"]==row["quote_id"]
+        assert pool[0]["odds"]==row["odds"] and len(calls)==3
+        assert pool[0]["market"]==f"Fixture Tester {market} Over 1.5"
+        for unsupported in ("Player shots outside the box (Settled using Opta data)",
+                            "Player shots including extra time (Settled using Opta data)"):
+            assert native_quote(event,dict(offer,criterion={"label":unsupported}),outcome,**dict(args,market=unsupported))=={}
+        for unsafe in (dict(pool[0],source="pinnacle"),dict(pool[0],quote_observed=False)):
+            select_player_enrichment_candidates([unsafe],1,str.lower,now=now,model_lines=lookup)
+            assert lookup=={}
 
 
 def _run_model_plan(monkeypatch, rows, *, model_for, line_models, loaded, cap):
@@ -447,3 +461,85 @@ def test_actual_enrichment_removes_ambiguous_rows_before_downstream_builder(monk
     assert report["eligible"] == report["enriched"] == 0
     for call in (load, predict, empirical, history):
         call.assert_not_called()
+
+
+def _fallback_prefix_rows(verified, legacy):
+    exact=[]
+    for i in range(verified):
+        player="Verified Player "+str(i)
+        suffix=" (Settled using Opta data)" if i%2==0 else ""
+        exact.append(_enrichment_receipt(player=player,player_id=str(100+i),
+            quote_id=f"kambi:ub:40:41:42:{1000+i}",
+            market=f"{player} Shots{suffix} Over 1.5"))
+    anonymous=[_legacy_enrichment("Anonymous Player "+str(i),line=1.5) for i in range(legacy)]
+    # Anonymous rows have larger histories and initially precede receipts.
+    return anonymous+exact,exact,anonymous
+
+
+def test_failed_load_keeps_all_preselected_verified_receipt_prefix(monkeypatch):
+    from unittest.mock import Mock
+    from netrattler_builder_engine import select_player_enrichment_candidates
+    rows,exact,anonymous=_fallback_prefix_rows(32,10)
+    stats={}
+    chosen=select_player_enrichment_candidates(rows,40,str.lower,stats=stats)
+    assert stats["receipt_selected"]==32 and len(chosen)==40
+    assert all(row in exact for row in chosen[:32])
+    assert all(row in anonymous for row in chosen[32:])
+    model_for=Mock(side_effect=lambda cat,line:"exact" if line==1.5 else None)
+    report,load,predict,empirical,history=_run_model_plan(monkeypatch,rows,
+        model_for=model_for,line_models={"shots":{1.5:"exact"}},loaded=0,cap=40)
+    load.assert_called_once()
+    assert load.call_args.kwargs["model_names"]==["exact"]
+    assert report["receipt_candidates"]==report["receipt_selected"]==32
+    assert report["eligible"]==report["enriched"]==32
+    assert empirical.call_count==predict.call_count==32
+    history.assert_called_once()
+    assert history.call_args.args[0]==[r["player"] for r in chosen[:32]]
+    assert all(row["probability_source"]=="player_history" for row in exact)
+    assert all("model_prob" not in row for row in anonymous)
+
+
+def test_failed_load_prefix_does_not_increase_anonymous_cap(monkeypatch):
+    from unittest.mock import Mock
+    rows,exact,anonymous=_fallback_prefix_rows(20,20)
+    model_for=Mock(side_effect=lambda cat,line:"exact" if line==1.5 else None)
+    report,load,predict,empirical,history=_run_model_plan(monkeypatch,rows,
+        model_for=model_for,line_models={"shots":{1.5:"exact"}},loaded=0,cap=40)
+    load.assert_called_once()
+    assert report["receipt_selected"]==20
+    assert report["eligible"]==report["enriched"]==24
+    assert empirical.call_count==24
+    assert len(history.call_args.args[0])==24
+    assert all(row["probability_source"]=="player_history" for row in exact)
+    assert sum("model_prob" in row for row in anonymous)==4
+
+
+def test_failed_legacy_only_load_preserves_original_24_cap(monkeypatch):
+    from unittest.mock import Mock
+    rows,exact,anonymous=_fallback_prefix_rows(0,40)
+    model_for=Mock(side_effect=lambda cat,line:"exact" if line==1.5 else None)
+    report,load,predict,empirical,history=_run_model_plan(monkeypatch,rows,
+        model_for=model_for,line_models={"shots":{1.5:"exact"}},loaded=0,cap=40)
+    load.assert_called_once()
+    assert report["receipt_selected"]==0 and report["eligible"]==report["enriched"]==24
+    assert empirical.call_count==24
+    assert len(history.call_args.args[0])==24
+    assert sum("model_prob" in row for row in anonymous)==24
+
+
+def test_successful_load_keeps_all_original_selected_candidates(monkeypatch):
+    from unittest.mock import Mock
+    rows,exact,anonymous=_fallback_prefix_rows(32,10)
+    before=[dict(r) for r in exact]
+    model_for=Mock(side_effect=lambda cat,line:"exact" if line==1.5 else None)
+    report,load,predict,empirical,history=_run_model_plan(monkeypatch,rows,
+        model_for=model_for,line_models={"shots":{1.5:"exact"}},loaded=1,cap=40)
+    load.assert_called_once()
+    assert report["receipt_selected"]==32
+    assert report["eligible"]==report["enriched"]==40
+    assert empirical.call_count==predict.call_count==40
+    history.assert_called_once()
+    assert len(history.call_args.args[0])==40
+    assert sum("model_prob" in row for row in anonymous)==8
+    assert all(row[k]==old[k] for row,old in zip(exact,before)
+               for k in ("market","line","odds","quote_id","quote_observed_at"))

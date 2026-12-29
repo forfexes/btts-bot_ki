@@ -535,6 +535,8 @@ def select_player_enrichment_candidates(rows, cap, normalize_name, *, now=None, 
                     label = label[len(player)+1:]
                 label = re.sub(r"^player(?:'s)?\s+", "", label)
                 label = re.sub(r"^(?:total|number of)\s+", "", label)
+                # The exact Kambi provider criterion suffix names the statistics vendor, not a counting scope.
+                label = re.sub(r"\s+\(settled using opta data\)$", "", label)
                 # Do not borrow a trained target for specialty or different
                 # counting contracts (e.g. tackles won != total tackles).
                 contracts = {
