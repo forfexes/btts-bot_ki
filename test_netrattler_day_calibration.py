@@ -14,6 +14,25 @@ def samples(days=15, per_day=8):
     return X,y,dates
 
 class T(unittest.TestCase):
+    def test_failed_evaluation_never_reaches_production_fit(self):
+        _, y, dates = samples(days=20, per_day=10)
+        match = pd.DataFrame({c: np.arange(len(y), dtype=float) for c in m.FEATURE_COLS})
+        match["target"] = y
+        prop = pd.DataFrame({c: np.arange(len(y), dtype=float)+1 for c in m.PLAYER_FEATURE_COLS})
+        prop["shots"] = y
+        prop["shots__reported"] = True
+        for report in (None, (None, None, 40), (float("nan"), .7, 40), (.1, float("inf"), 40)):
+            match["date"] = dates if report else dates[0]
+            prop["match_date"] = match["date"]
+            with self.subTest(report=report), patch.object(m, "_safe_fit_classifier") as fit, patch.object(
+                    m, "_honest_holdout", **({"return_value": report} if report else {"wraps": m._honest_holdout})):
+                for model, meta in (m.train_model(match, "target", "match"),
+                                    m.train_player_prop_model(prop, "shots", .5, "prop")):
+                    self.assertIsNone(model)
+                    self.assertTrue(meta["skipped"])
+                    self.assertNotIn("eval", meta)
+                fit.assert_not_called()
+
     def test_expanding_calibration_day_disjoint_both_classes(self):
         X,y,dates=samples()
         cv=m._day_calibration_cv(y,dates,3)

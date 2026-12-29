@@ -140,7 +140,7 @@ class ModelMarkerRoundtrip(unittest.TestCase):
                  _safe_fit_classifier=Mock(return_value=model),_keep_existing_model=Mock(return_value=False),
                  SUPABASE_URL="https://example.invalid",SUPABASE_KEY="qa",requests=SimpleNamespace(post=Mock(return_value=Mock(ok=True))))
         constants=[n for n in tree.body if assign(n,"PLAYER_STAT_ALIASES") or assign(n,"PLAYER_FEATURE_COLS")]
-        exe(constants+[fn(tree,n) for n in ("_parse_match_date","_ordered_fixture_days","_day_holdout_split","_skill_meta",
+        exe(constants+[fn(tree,n) for n in ("_parse_match_date","_ordered_fixture_days","_day_holdout_split","_valid_temporal_evaluation","_skill_meta",
                 "load_player_prop_training_frame","train_player_prop_model","save_model_to_supabase")],env)
         frame=env["load_player_prop_training_frame"]()
         self.assertEqual([x.args[0] for x in get.call_args_list],["player_game_log","team_elo_history"])
