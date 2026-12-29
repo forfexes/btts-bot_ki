@@ -234,7 +234,7 @@ class CrestUnavailable(ValueError):
     """No usable transparent team crest: skip this fixture, never the whole scan."""
 
 
-def send_alert(fixture, metrics):
+def _prepare_alert(fixture, metrics):
     """Never send the old sample-painted card or an unapproved replacement.
 
     The owner-derived clean plate is a distinct PNG renderer with real data
@@ -270,6 +270,28 @@ def send_alert(fixture, metrics):
     from netrattler_bright_background import background, VERSION
     with background(VERSION):
         photo=_master_live_png(fixture,vetted_metrics,verified_crest_png)
+    return token, chat, photo
+
+
+def send_alert(fixture, metrics, *, reservation_key=None):
+    """Only mark a freshly reserved alert not attempted if local preflight fails.
+
+    The caller must pass the key it just obtained from reserve_alert. Direct
+    calls without a reservation keep their previous behaviour. Never classify
+    an exception during/after the POST as proof of non-delivery.
+    """
+    if reservation_key is not None and reservation_key != str(fixture["fixture_id"]):
+        raise RuntimeError("goal_hunter_reservation_fixture_mismatch")
+    try:
+        token, chat, photo = _prepare_alert(fixture, metrics)
+    except Exception as exc:
+        if reservation_key is not None:
+            from netrattler_lmg_store import mark_not_attempted
+            try:
+                mark_not_attempted(reservation_key)
+            except Exception as state_exc:
+                raise state_exc from exc
+        raise
     resp=requests.post(
         f"https://api.telegram.org/bot{token}/sendPhoto",
         data={"chat_id":chat},
@@ -393,7 +415,7 @@ def main(*, now=None):
             key = reserve_alert(fixture, metrics)
             if key:
                 try:
-                    msg_id = send_alert(fixture, metrics)
+                    msg_id = send_alert(fixture, metrics, reservation_key=key)
                 except CrestUnavailable as exc:
                     print("LMG_SKIP_NO_CREST", fixture["fixture_id"], str(exc))
                     continue

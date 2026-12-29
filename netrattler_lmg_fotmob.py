@@ -341,7 +341,7 @@ def run():
             key=common.reserve_alert(fx,metrics)
             if key:
                 try:
-                    message_id=common.send_alert(fx,metrics)
+                    message_id=common.send_alert(fx,metrics,reservation_key=key)
                 except common.CrestUnavailable as exc:
                     print("LMG_SKIP_NO_CREST",fx["fixture_id"],str(exc),flush=True)
                     continue
