@@ -14,6 +14,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
+import itertools
 import json
 import math
 import os
@@ -1047,6 +1048,61 @@ def ml_tips_terminal_shadow(rows: Sequence[Mapping[str, Any]]) -> Dict[str, Any]
     return report
 
 
+def scorer_receipt_shadow(tips, settlement_pairs, active_events):
+    """Count retained scorer evidence objects, not verified outcomes or eligibility.
+
+    No grading, dedupe selection or policy changes. An absent object is not
+    proof that the original result was incorrect; a present object is not
+    proof that its content or original identity has been validated.
+    """
+    keys, retained, duplicate_counts = set(), set(), defaultdict(set)
+    rows = 0
+    for row in tips:
+        if norm(row.get("market") or row.get("market_name")) != "scorer" or _status_outcome(row.get("status")) is None:
+            continue
+        key = _pick_key(row)
+        keys.add(key)
+        duplicate_counts[key].add(_status_outcome(row.get("status")))
+    for row, tip in settlement_pairs:
+        if norm(tip.get("market") or tip.get("market_name")) != "scorer" or _status_outcome(tip.get("status")) is None:
+            continue
+        key = _pick_key(tip)
+        keys.add(key)
+        duplicate_counts[key].add(_status_outcome(tip.get("status")))
+        rows += 1
+        raw = row.get("raw")
+        if isinstance(raw, Mapping) and isinstance(raw.get("native_scorer_result"), Mapping) and raw["native_scorer_result"]:
+            retained.add(key)
+    # Hypothetical omission of *only* scorer events whose key has no retained
+    # native scorer object in these loaded settlements. This is a coverage
+    # sensitivity count, never a receipt validator or training gate.
+    active_scorers = [e for e in active_events if e.get("market") == "scorer"]
+    omitted = [e for e in active_scorers if e["pick_key"] not in retained]
+    global_bins = {int(to_float(e.get("probability")) * 20) for e in omitted}
+    league_bins = {(e.get("league"), int(to_float(e.get("probability")) * 20)) for e in omitted}
+    sources = {e.get("source") for e in omitted}
+    other = [e for e in active_events if e.get("market") != "scorer"]
+    other_global_bins = {int(to_float(e.get("probability")) * 20) for e in other}
+    other_league_bins = {(e.get("league"), int(to_float(e.get("probability")) * 20)) for e in other}
+    other_sources = {e.get("source") for e in other}
+    return {"terminal_scorer_event_keys": len(keys), "terminal_scorer_settlement_rows": rows,
+            "keys_with_retained_native_scorer_object": len(retained),
+            "keys_without_retained_native_scorer_object": len(keys - retained),
+            "keys_with_conflicting_outcomes": sum(len(v) > 1 for v in duplicate_counts.values()),
+            "hypothetical_missing_object_omission_only": {
+                "actual_deduped_events": len(active_events),
+                "actual_deduped_scorer_events": len(active_scorers),
+                "events_if_omitted": len(active_events) - len(omitted),
+                "scorer_events_if_omitted": len(active_scorers) - len(omitted),
+                "removed_win_labels": sum(e["outcome"] == 1 for e in omitted),
+                "removed_loss_labels": sum(e["outcome"] == 0 for e in omitted),
+                "other_market_global_bins_sharing_removed_labels": len(global_bins & other_global_bins),
+                "other_market_league_bins_sharing_removed_labels": len(league_bins & other_league_bins),
+                "other_market_sources_sharing_removed_labels": len(sources & other_sources),
+                "risk_input_event_count_delta": -len(omitted),
+            }}
+
+
 def run_learning_cycle(db: Optional[SupabaseRest] = None) -> Dict[str, Any]:
     db = db or SupabaseRest()
     tips: List[Dict[str, Any]] = []
@@ -1063,12 +1119,22 @@ def run_learning_cycle(db: Optional[SupabaseRest] = None) -> Dict[str, Any]:
             continue  # never add source-scoped ML shadow rows to active learning events
         tips.extend(rows)
     settlements = db.get("netrattler_settlements", order="settlement_id", limit_total=100000, page_size=250)
-    tips.extend(settlement_as_tip(row) for row in settlements)
+    settlement_tips = [settlement_as_tip(row) for row in settlements]
+    legacy_tip_count = len(tips)
+    tips.extend(settlement_tips)
     clv_rows = db.get("netrattler_clv_events", limit_total=100000)
     events = build_learning_events(tips, clv_rows)
     # Dedupe across legacy/current tables.
     unique = {row["event_id"]: row for row in events}
     events = list(unique.values())
+    try:
+        shadow = scorer_receipt_shadow(itertools.islice(tips, legacy_tip_count), zip(settlements, settlement_tips), events)
+        log(f"Scorer evidence shadow (object presence NOT proof; hypothetical counts only, no policy change): {shadow}")
+    except Exception as exc:
+        try:
+            log(f"Scorer evidence shadow unavailable: {type(exc).__name__}", "WARN")
+        except Exception:
+            pass
     weights = build_weight_rows(events)
     calibration = build_calibration_rows(events)
     risk = build_risk_state(events)
