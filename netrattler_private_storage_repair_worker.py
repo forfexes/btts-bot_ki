@@ -8,7 +8,8 @@ from datetime import datetime,timezone,timedelta
 from io import BytesIO
 from urllib.parse import urlsplit,quote
 from uuid import UUID
-import json,os,re,sys
+from decimal import Decimal
+import json,os,re,sys,math
 from pathlib import Path
 from PIL import Image
 from netrattler_private_oneshot_draft import _validate,_strict_ack,exact
@@ -43,7 +44,7 @@ def owner_dispatch(env):
         and env.get("GITHUB_REF")=="refs/heads/main"
         and env.get("GITHUB_EVENT_NAME")=="workflow_dispatch")
 
-def _strict_json(raw):
+def _strict_json(raw,precise=False):
     def pairs(items):
         out={}
         for key,value in items:
@@ -51,7 +52,7 @@ def _strict_json(raw):
             out[key]=value
         return out
     def invalid(_):raise ValueError("nonfinite private JSON")
-    return json.loads(raw,object_pairs_hook=pairs,parse_constant=invalid)
+    return json.loads(raw,object_pairs_hook=pairs,parse_constant=invalid,parse_float=Decimal if precise else float)
 
 def _hash(value,n=64):
     return type(value) is str and bool(re.fullmatch(r"[0-9a-f]{"+str(n)+r"}",value))
@@ -70,6 +71,83 @@ def pointer(raw):
     safe_path(p["path"])
     if "activation" in p and type(p["activation"]) is not dict:raise ValueError("private activation")
     return p
+
+def _ordinary_btts_payload(row):
+    if type(row) is not dict:return None
+    entries=row.get("entries")
+    if type(entries) is not list or len(entries)!=1:return None
+    entry=entries[0]
+    if type(entry) is not list or len(entry)!=2 or entry[0]!="btts" or type(entry[1]) is not dict:
+        return None
+    return entry[1]
+
+def _card_numeric_lexemes_exact(parsed,precise):
+    """Prove scoped JSON numbers did not round when decoded as Python float."""
+    a=_ordinary_btts_payload(parsed);b=_ordinary_btts_payload(precise)
+    if a is None or b is None:return a is None and b is None
+    for key in ("probability","units"):
+        if key not in a or key not in b:
+            if (key in a)!=(key in b):return False
+            continue
+        value,raw=a[key],b[key]
+        if type(value) is int:
+            if type(raw) is not int or raw!=value:return False
+        elif type(value) is float:
+            if type(raw) is not Decimal or not raw.is_finite() or not math.isfinite(value) or raw!=Decimal(str(value)):
+                return False
+        elif type(value) is not type(raw) or value!=raw:return False
+    return True
+
+def _validated_card_json(raw):
+    # Preserve existing Python types elsewhere. The precise parse only vets
+    # these two scoped numeric lexemes before any equality checks can occur.
+    parsed=_strict_json(raw);precise=_strict_json(raw,precise=True)
+    if type(parsed) is not list or type(precise) is not list or len(parsed)!=len(precise):
+        raise ValueError("card response shape")
+    if not all(_card_numeric_lexemes_exact(a,b) for a,b in zip(parsed,precise)):
+        raise ValueError("card numeric precision changed")
+    return parsed
+
+def _card_representation_copy(row):
+    """Only the two display-number lexemes in one ordinary BTTS JSONB entry."""
+    value=_ordinary_btts_payload(row)
+    if value is None:return None
+    payload=dict(value)
+    for key in ("probability","units"):
+        value=payload.get(key)
+        if type(value) not in (int,float) or (type(value) is float and not math.isfinite(value)):
+            return None
+    return {**row,"entries":[["btts",payload]]}
+
+def exact_card_row(actual,expected):
+    """Strict first; only equal int/integral-float JSONB lexemes may normalize.
+    No tolerance, no string/bool coercion, no mutation or other field relaxation.
+    """
+    try:
+        if exact(actual,expected):return True
+        a=_card_representation_copy(actual);b=_card_representation_copy(expected)
+        if a is None or b is None:return False
+        av=a["entries"][0][1];bv=b["entries"][0][1];changed=False
+        for key in ("probability","units"):
+            left,right=av[key],bv[key]
+            if type(left) is type(right):continue
+            integer,floating=(left,right) if type(left) is int else (right,left)
+            if not floating.is_integer() or int(floating)!=integer:return False
+            av[key]=bv[key]=integer;changed=True
+        return changed and exact(a,b)
+    except (TypeError,ValueError,OverflowError):
+        return False
+
+def exact_snapshot(actual,expected):
+    """All source/settlement fields remain exact, including financial/receipt data."""
+    try:
+        if exact(actual,expected):return True
+        keys={"tip","card","settlements"}
+        return (type(actual) is dict and type(expected) is dict and set(actual)==set(expected)==keys
+            and exact(actual["tip"],expected["tip"]) and exact(actual["settlements"],expected["settlements"])
+            and exact_card_row(actual["card"],expected["card"]))
+    except (TypeError,ValueError,OverflowError):
+        return False
 
 class RequestsIO:
     def __init__(self,env):
@@ -91,6 +169,8 @@ class RequestsIO:
     def _json(self,method,url,headers=None,**kwargs):
         r=self.session.request(method,url,headers=headers,timeout=(8,25),allow_redirects=False,**kwargs)
         if r.status_code!=200:raise ValueError("bounded request not acknowledged")
+        if url==self.sb+"/rest/v1/netrattler_match_cards" and method in ("GET","PATCH"):
+            return _validated_card_json(r.content)
         return r.json()
     def _download(self,url,headers,cap):
         with self.session.get(url,headers=headers,timeout=(8,25),allow_redirects=False,stream=True) as r:
@@ -157,7 +237,7 @@ class RequestsIO:
         get=lambda f:self._json("GET",self.sb+"/rest/v1/netrattler_match_cards",headers=self.sb_headers,
                                    params={"select":"*","limit":"2",**f})
         rows=get(filters)
-        if not isinstance(rows,list) or len(rows)!=1 or not exact(rows[0],card):return False
+        if not isinstance(rows,list) or len(rows)!=1 or not exact_card_row(rows[0],card):return False
         # Prove the actual hosted filter interpretation before consuming claim:
         # deliberate nonmatching JSONB entries or result must return zero.
         return get({**filters,"entries":"eq.[]"})==[] and get({**filters,"result":"eq.{}"})==[]
@@ -168,7 +248,7 @@ class RequestsIO:
              headers={**self.sb_headers,"Content-Type":"application/json","Prefer":"return=representation"},
              params=filters,json={"result":result})
         target={**card,"result":result}
-        return isinstance(out,list) and len(out)==1 and exact(out[0],target)
+        return isinstance(out,list) and len(out)==1 and exact_card_row(out[0],target)
     def writer_exclusion(self):
         # Requires the reviewed guard revision and an explicit temporary owner window.
         e=self.env
@@ -274,6 +354,9 @@ def _static_manifest(raw):
     else:raise ValueError("private static manifest shape")
     if not _hash(prepared,40):raise ValueError("static prepared revision")
     if type(data["plan"]) is not dict:raise ValueError("private plan")
+    precise=_strict_json(raw,precise=True)
+    if not _card_numeric_lexemes_exact(data["plan"]["expected"]["card"],precise["plan"]["expected"]["card"]):
+        raise ValueError("static card numeric precision changed")
     if type(data["objects"]) is not dict or set(data["objects"])!={"original","preview"}:
         raise ValueError("private object manifest")
     for row in data["objects"].values():
@@ -345,12 +428,12 @@ def run_once(io,env,apply=False):
             return "private_asset_hash_mismatch"
         plan=manifest["plan"];proposal=_validate(plan,original,preview)
         if proposal["chat_id"]!=env.get("TELEGRAM_GROUP_BTTS"):return "original_group_mismatch"
-        if not exact(io.read_snapshot(plan["expected"]),plan["expected"]):
+        if not exact_snapshot(io.read_snapshot(plan["expected"]),plan["expected"]):
             return "snapshot_changed"
         if io.check_card_cas_filter(plan["expected"]) is not True:return "card_cas_filter_unverified"
         if not apply:return "validated_no_mutations" if activation else "static_validated_no_mutations"
         if not io.writer_exclusion():return "writer_exclusion_unverified"
-        if not exact(io.read_snapshot(plan["expected"]),plan["expected"]):
+        if not exact_snapshot(io.read_snapshot(plan["expected"]),plan["expected"]):
             return "preclaim_snapshot_changed"
         if not io.writer_exclusion():return "preclaim_writer_exclusion_unverified"
         if not _activation_is_fresh(p,manifest,env):return "activation_expired_before_claim"
@@ -360,7 +443,7 @@ def run_once(io,env,apply=False):
             return "claim_attempt_unknown"
         claimed=True
         if not io.writer_exclusion():return "claimed_writer_exclusion_unverified"
-        if not exact(io.read_snapshot(plan["expected"]),plan["expected"]):
+        if not exact_snapshot(io.read_snapshot(plan["expected"]),plan["expected"]):
             return "claimed_snapshot_changed"
         if not _activation_is_fresh(p,manifest,env):return "claimed_activation_expired"
         ack=io.edit_original(proposal,preview)
@@ -372,7 +455,7 @@ def run_once(io,env,apply=False):
         if type(readback_sha) is not str or not re.fullmatch(r"[0-9a-f]{64}",readback_sha):
             return "acknowledged_photo_readback_needs_review"
         if not io.writer_exclusion():return "ack_writer_exclusion_unverified"
-        if not exact(io.read_snapshot(plan["expected"]),plan["expected"]):
+        if not exact_snapshot(io.read_snapshot(plan["expected"]),plan["expected"]):
             return "ack_snapshot_changed"
         if not _activation_is_fresh(p,manifest,env):return "ack_activation_expired"
         if io.patch_card_only(plan["expected"],proposal) is not True:
@@ -380,7 +463,7 @@ def run_once(io,env,apply=False):
         # Post-write full source/card/settlement state, no source/finance change.
         expected=plan["expected"]
         after={**expected,"card":{**expected["card"],"result":card_result(proposal)}}
-        if not exact(io.read_snapshot(expected),after):
+        if not exact_snapshot(io.read_snapshot(expected),after):
             return "ack_card_readback_mismatch"
         return "card_only_confirmed"
     except Exception:
