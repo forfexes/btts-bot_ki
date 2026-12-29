@@ -78,6 +78,8 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install pillow pytest requests cairosvg numpy beautifulsoup4 python-dotenv pyyaml
+      - name: Exact original result targets offline
+        run: python -m pytest -q test_netrattler_original_target.py test_card_only_results.py test_netrattler_no_cross_market_settlement.py
       - name: Asset inventory and visible-alpha audit regression offline
         run: python -m unittest -v test_asset_coverage_rotation
       - name: Player club label and native ID consistency offline

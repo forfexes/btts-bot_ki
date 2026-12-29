@@ -1493,7 +1493,14 @@ def update_cards_with_results(token, results, log=print):
         return 0
     import json as _json
     by_key = defaultdict(list)
+    outcomes = defaultdict(set)
     for res in results:
+        if "original_target" in res:
+            target = res["original_target"]
+            if not target or not res.get("tip_date"):
+                continue
+            outcomes[target].add(tuple(res.get(field) for field in (
+                "match", "tip_date", "group", "original_selection", "status", "ft", "ht")))
         by_key[match_key(res.get("match", ""))].append(res)
     done = 0
     # The settlement process starts with empty crest caches. Without the
@@ -1551,6 +1558,15 @@ def update_cards_with_results(token, results, log=print):
                 matched = False
                 caption = None
                 for res in res_list:
+                    if "original_target" in res:
+                        target = (str(card.get("chat_id")), str(card.get("message_id")))
+                        if res["original_target"] != target or len(outcomes[target]) != 1:
+                            continue
+                        if res.get("group") in {"1x2", "btts", "over25", "btts_ht", "over15_ht"}:
+                            selection = res.get("original_selection")
+                            if not selection or len(entries) != 1 or selection != str(
+                                    entries[0][1].get("tip") or "").strip().casefold():
+                                continue
                     result_day = str(res.get("tip_date") or res.get("date") or "")[:10]
                     if ambiguous_pairing and not result_day:
                         continue  # Repeated pairing, no proven game date.
