@@ -125,3 +125,150 @@ def decode_player_props(parent, sub, source='1xbet'):
                 elif key < (previous['provider_group'], previous['provider_type']):
                     candidates[identity] = candidate
     return [candidates[k] for k in sorted(candidates)]
+
+def player_prop_observation_counts(listed, parent, selected_subgame, sub, decoded, *, limit=2000):
+    """Bounded aggregate-only provenance audit. Never grants or creates a receipt."""
+    from collections import Counter
+    counts = Counter(subgame_observation_attempts=1)
+    counts['subgame_payload_present' if isinstance(sub, dict) and sub else 'subgame_payload_absent'] += 1
+    listed, parent, selected_subgame, sub = (
+        x if isinstance(x, dict) else {} for x in (listed, parent, selected_subgame, sub))
+
+    def native(value):
+        if type(value) is int:
+            return str(value) if value > 0 else None
+        if isinstance(value, str) and value.isascii() and value.isdecimal() and value[0:1] not in ("", "0"):
+            return value
+        return None
+
+    def epoch(value):
+        if type(value) is str:
+            if not value.isascii() or not value.isdecimal() or not 1 <= len(value) <= 12:
+                return None
+            value = int(value)
+        if type(value) is int:
+            return value if 0 < value < 253402300800 else None
+        if type(value) is float and math.isfinite(value) and value.is_integer() and 0 < value < 253402300800:
+            return int(value)
+        return None
+
+    def check_pair(label, a, b):
+        if a is None or b is None:
+            counts[label + "_missing_or_invalid"] += 1
+        elif a != b:
+            counts[label + "_conflict"] += 1
+        else:
+            counts[label + "_agrees"] += 1
+    check_pair("parent_id", native(listed.get("I")), native(parent.get("I")))
+    check_pair("parent_kickoff", epoch(listed.get("S")), epoch(parent.get("S")))
+    check_pair("subgame_id", native(selected_subgame.get("I")), native(sub.get("I")))
+    check_pair("subgame_kickoff", epoch(parent.get("S")), epoch(sub.get("S")))
+    if "S" in selected_subgame:
+        check_pair("descriptor_kickoff", epoch(parent.get("S")), epoch(selected_subgame.get("S")))
+    if native(parent.get("I")) is not None and native(parent.get("I")) == native(sub.get("I")):
+        counts["parent_subgame_id_collision"] += 1
+    for label, a, b in (("parent_teams", listed, parent), ("subgame_teams", parent, sub)):
+        pair_a, pair_b = (a.get("O1"), a.get("O2")), (b.get("O1"), b.get("O2"))
+        check_pair(label, pair_a if all(isinstance(v, str) and v.strip() for v in pair_a) else None,
+                   pair_b if all(isinstance(v, str) and v.strip() for v in pair_b) else None)
+
+    def number(value):
+        if isinstance(value, bool):
+            return None
+        try:
+            n = float(value)
+            return n if math.isfinite(n) else None
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    # Match only a decoded selection's exact source-local terms. This does not
+    # establish an official fixture, athlete or outcome identity.
+    def key(g, t, pid, name, team, price, line):
+        return (native(g), native(t), native(pid), name, team, number(price), number(line))
+
+    wanted = {}
+    for i, row in enumerate(decoded):
+        if i >= limit:
+            counts["decoded_cap_reached"] += 1
+            break
+        counts["decoded_rows"] += 1
+        if not isinstance(row, dict):
+            counts["decoded_invalid_shape"] += 1
+            continue
+        g, t, pid = row.get("provider_group"), row.get("provider_type"), row.get("provider_player_id")
+        # The native outcome *type* (T) is not the unique event/outcome I.
+        for label, value in (("group", g), ("outcome_type", t), ("player_id", pid)):
+            counts["decoded_" + label + ("_present" if native(value) else "_missing_or_invalid")] += 1
+        price = number(row.get("odds"))
+        counts["decoded_price_" + ("present" if price is not None and price > 1 else "missing_or_invalid")] += 1
+        line = number(row.get("line"))
+        counts["decoded_line_" + ("present" if line is not None else "missing_or_invalid")] += 1
+        name, team = row.get("player"), row.get("team")
+        if not isinstance(name, str) or not isinstance(team, str) or not native(pid):
+            counts["decoded_event_id_unverifiable"] += 1
+            continue
+        wanted.setdefault(key(g, t, pid, name, team, price, line), [])
+    seen = 0
+    capped = False
+    # Record only presence/ambiguity, never native IDs in returned aggregates.
+    cells = 0
+    for group in sub.get("GE") or []:
+        cells += 1
+        if cells > limit:
+            capped = True
+            break
+        if not isinstance(group, dict):
+            continue
+        for item in group.get("E") or []:
+            cells += 1
+            if cells > limit:
+                capped = True
+                break
+            for event in item if isinstance(item, list) else [item]:
+                if seen >= limit:
+                    capped = True
+                    break
+                seen += 1
+                if not isinstance(event, dict):
+                    continue
+                pl = event.get("PL")
+                if not isinstance(pl, dict):
+                    continue
+                name = pl.get("N")
+                if not isinstance(name, str):
+                    continue
+                side = native(pl.get("T"))
+                team = parent.get("O1") if side == "1" else parent.get("O2") if side == "2" else None
+                if not isinstance(team, str):
+                    continue
+                g, t = native(group.get("G")), native(event.get("T"))
+                if event.get("G") is not None and native(event.get("G")) != g:
+                    continue
+                try:
+                    spec = MARKETS.get((int(g), int(t))) if g and t else None
+                except (TypeError, ValueError, OverflowError):
+                    spec = None
+                line = event.get("P")
+                if line is None and spec and spec[2]:
+                    line = .5
+                candidate = key(g, t, pl.get("I"), name.strip(), team, event.get("C"), line)
+                if candidate in wanted:
+                    wanted[candidate].append(native(event.get("I")))
+            if capped:
+                break
+        if capped:
+            break
+    if capped:
+        counts["raw_event_cap_reached"] += 1
+    counts["raw_events_scanned"] = seen
+    for outcomes in wanted.values():
+        ids = {x for x in outcomes if x is not None}
+        if capped or not outcomes:
+            counts["decoded_event_id_unverifiable"] += 1
+        elif len(ids) > 1:
+            counts["decoded_event_id_conflict"] += 1
+        elif len(ids) == 1 and all(x is not None for x in outcomes):
+            counts["decoded_event_id_present"] += 1
+        else:
+            counts["decoded_event_id_missing_or_invalid"] += 1
+    return dict(counts)
