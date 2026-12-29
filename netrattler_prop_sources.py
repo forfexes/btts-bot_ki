@@ -763,11 +763,12 @@ def x1_known_match(home: str, away: str) -> bool:
     return False
 
 
-def fetch_1xbet_player_props(home: str, away: str) -> List[Dict[str, Any]]:
+def fetch_1xbet_player_props(home: str, away: str, diagnostics=None) -> List[Dict[str, Any]]:
     """Best-effort Player-Props aus dem 1xbet LineFeed (JSON)."""
     props: List[Dict[str, Any]] = []
     event_id = None
     host_used = None
+    listed = None
     for host in _1X_HOSTS:
         if host not in _1X_LIST_CACHE:
             _1X_LIST_CACHE[host] = _get_json(
@@ -783,6 +784,7 @@ def fetch_1xbet_player_props(home: str, away: str) -> List[Dict[str, Any]]:
             if _team_pair_match(o1, o2, home, away):
                 event_id = g.get("I") or g.get("CI")
                 host_used = host
+                listed = g
                 break
         if event_id:
             break
@@ -823,11 +825,20 @@ def fetch_1xbet_player_props(home: str, away: str) -> List[Dict[str, Any]]:
                     params={"id": sub_id, "lng": "en", "GroupEvents": "true", "grMode": 2},
                 )
             sub = (_1X_GAME_CACHE.get(cache_key) or {}).get("Value") or {}
+            accepted_decoded = []
             for prop in decode_player_props(val, sub):
                 if _valid_player_candidate(prop["player"], home, away):
                     prop["match"] = match_name
                     prop["bookmaker_host"] = host_used
                     props.append(prop)
+                    accepted_decoded.append(prop)
+            if diagnostics is not None:
+                try:
+                    from netrattler_1x_verified_props import player_prop_observation_counts
+                    diagnostics.update(player_prop_observation_counts(listed, val, subgame, sub, accepted_decoded))
+                except Exception:
+                    # Diagnostic-only: never change decoded rows or transport.
+                    diagnostics["unavailable"] = diagnostics.get("unavailable", 0) + 1
             break
     _snapshot_x1_player_markets(host_used, val, match_name)
     # Player-Props liegen in GE (GroupEvents) / E (Events) mit Spielernamen im PN-Feld.
@@ -1299,6 +1310,7 @@ def collect_extra_player_props(
     per_source: Dict[str, int] = {}
     per_cat: Counter = Counter()
     matched_matches = set()
+    x1_observations = Counter()
 
     import threading as _th
     _lock = _th.Lock()
@@ -1404,7 +1416,10 @@ def collect_extra_player_props(
                 break
 
         # 1xbet is the best chance for tackles/fouls/shots depth, so try it next.
-        rows = _fetch("1xbet", lambda: fetch_1xbet_player_props(home, away), home, away) if _time_b.time()-_t0 <= _budget else []
+        local_x1_observations = Counter()
+        rows = _fetch("1xbet", lambda: fetch_1xbet_player_props(home, away, local_x1_observations), home, away) if _time_b.time()-_t0 <= _budget else []
+        with _lock:
+            x1_observations.update(local_x1_observations)
         _add(rows, home, away, league, "1xbet")
         local_cats.update((r.get("category") or map_category(r.get("market", ""))) for r in rows if isinstance(r, dict))
 
@@ -1485,6 +1500,8 @@ def collect_extra_player_props(
     mirror_counts = Counter(str(r["bookmaker_host"]) for r in out if r.get("source") == "1xbet" and r.get("bookmaker_host"))
     if mirror_counts:
         _log("   🔎 1xBet-Mirror-Herkunft (finale Props): " + ", ".join(f"{host}={count}" for host, count in sorted(mirror_counts.items())))
+    if x1_observations:
+        _log("   1x source-observation audit (diagnostic only): " + ", ".join(f"{key}={value}" for key, value in sorted(x1_observations.items())))
     per_cat = Counter(r.get("category") for r in out if not r.get("_no_real_odds"))
     collect_extra_player_props.last_source_report = source_order.report()
     _log("   🔎 Prop-Quellenbewertung: " + str(collect_extra_player_props.last_source_report))
