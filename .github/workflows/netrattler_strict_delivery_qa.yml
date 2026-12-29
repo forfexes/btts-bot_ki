@@ -216,6 +216,8 @@ jobs:
           NETRATTLER_BLOCK_OVERPAINTED_MASTERS: '1'
           NETRATTLER_FULL_TRANSPORT_QA: output/full-transport-qa
         run: python -m pytest -q test_netrattler_full_transport_qa.py
+      - name: Candidate reservation observation does not retry or change the reservation
+        run: python -m unittest -v test_netrattler_reserve_diagnostic
       - name: Check Builder receipt-specific candidate cache
         run: python -m pytest -q test_builder_card_gate_prefilter.py -k 'anonymous_and_observed or same_leg_is_checked_once'
       - name: Separate model-only and receipt-field Builder diagnostics offline
@@ -261,7 +263,7 @@ jobs:
           python-version: '3.11'
       - run: python -m pip install -r requirements_train.txt
       - name: Chronological calibration and actual XGBoost holdout tests
-        run: python -m unittest -v test_netrattler_day_calibration test_train_honest_eval test_netrattler_autolearn_promotion test_netrattler_learning_receipts test_train_causal_features test_native_home_away_audit test_netrattler_ml_tips_shadow
+        run: python -m unittest -v test_netrattler_day_calibration test_train_honest_eval test_netrattler_autolearn_promotion test_netrattler_learning_receipts test_train_causal_features test_native_home_away_audit test_netrattler_ml_tips_shadow test_netrattler_scorer_receipt_shadow
   telegram-sandbox:
     runs-on: ubuntu-latest
     timeout-minutes: 15

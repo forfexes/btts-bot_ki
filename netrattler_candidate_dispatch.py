@@ -18,6 +18,33 @@ def _card_id(state):
     key=json.dumps([state["family"],state["chat_id"],state["ticket_id"]],ensure_ascii=False)
     return "candidate-v1-"+hashlib.sha256(key.encode()).hexdigest()
 
+def _reserve_diagnostic(response, items, reserved, parsed, card_id):
+    """Fixed-label observation only; never infer an existing card's state."""
+    try:
+        status = getattr(response, "status_code", None)
+        if type(status) is not int:
+            label = "transport_or_response_unknown"
+        elif 400 <= status < 500:
+            # HTTP rejection does not prove that no database write occurred.
+            label = "http_rejected"
+        elif 500 <= status < 600:
+            label = "transport_or_response_unknown"
+        elif status in (200, 201) and parsed and type(items) is list and not items:
+            # Empty representation with ignore-duplicates; not evidence of the
+            # previously stored reservation status or a Telegram delivery.
+            label = "existing_card_id"
+        elif (status in (200, 201) and parsed and reserved is True
+              and type(items) is list and len(items) == 1 and type(items[0]) is dict
+              and type(items[0].get("card_id")) is str and items[0]["card_id"] == card_id
+              and type(items[0].get("message_id")) is int and items[0]["message_id"] == 0):
+            label = "reservation_acknowledged"
+        else:
+            label = "response_unconfirmed"
+        print("CANDIDATE_RESERVE_DIAGNOSTIC=" + label)
+    except Exception:
+        pass  # Diagnostics must never affect reservation or trigger retries.
+
+
 class Ledger:
     def __init__(self,cards):
         self.url,self.headers=cards._sb()
@@ -34,16 +61,27 @@ class Ledger:
                  "match":str(first["home"])+" vs "+str(first["away"]),
                  "match_key":card_id,"card_date":day,
                  "entries":[["candidate_v1",{"state":state}]]}
+        response=items=None
+        parsed=False
         try:
             response=requests.post(self.url,headers={**self.headers,
                  "Prefer":"resolution=ignore-duplicates,return=representation"},
                  params={"on_conflict":"card_id"},json=payload,timeout=15)
-            items=response.json() if response.ok else []
-            return (isinstance(items,list) and len(items)==1
-                    and items[0].get("card_id")==card_id
-                    and items[0].get("message_id")==0)
+            if response.ok:
+                items=response.json()
+                parsed=True
+            else:
+                items=[]
+            reserved = (isinstance(items,list) and len(items)==1
+                        and items[0].get("card_id")==card_id
+                        and items[0].get("message_id")==0)
         except (requests.RequestException,ValueError,TypeError,AttributeError):
-            return False
+            reserved = False
+        try:
+            _reserve_diagnostic(response, items, reserved, parsed, card_id)
+        except Exception:
+            pass
+        return reserved
     def confirm(self,state):
         if type(state.get("message_id")) is not int or state["message_id"]<=0:
             return False
