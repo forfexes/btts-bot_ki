@@ -1,0 +1,21 @@
+name: NETRATTLER ESPN history repair offline
+on:
+  pull_request:
+    paths:
+      - sql/espn_history_repair.sql
+      - test_espn_history_repair.py
+      - .github/workflows/netrattler_espn_history_repair_qa.yml
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m unittest -v test_espn_history_repair
