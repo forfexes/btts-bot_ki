@@ -11,7 +11,7 @@ from typing import Any, Dict, List
 import unittest
 
 TARGETS = {"_norm_entity_name", "_dedupe_rows", "_rows_by_keyset", "_sb_post",
-           "_long_to_wide", "write_player_game_log"}
+           "_long_to_wide", "_game_log_diagnostics", "write_player_game_log"}
 
 class FakePostgrest:
     RequestException = RuntimeError
@@ -85,3 +85,4 @@ class WideInsertOnly(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
