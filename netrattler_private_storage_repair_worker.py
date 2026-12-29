@@ -43,11 +43,32 @@ def owner_dispatch(env):
         and env.get("GITHUB_REF")=="refs/heads/main"
         and env.get("GITHUB_EVENT_NAME")=="workflow_dispatch")
 
+def _strict_json(raw):
+    def pairs(items):
+        out={}
+        for key,value in items:
+            if key in out:raise ValueError("duplicate private JSON key")
+            out[key]=value
+        return out
+    def invalid(_):raise ValueError("nonfinite private JSON")
+    return json.loads(raw,object_pairs_hook=pairs,parse_constant=invalid)
+
+def _hash(value,n=64):
+    return type(value) is str and bool(re.fullmatch(r"[0-9a-f]{"+str(n)+r"}",value))
+
+def _timestamp(value):
+    if type(value) is not str:raise ValueError("private timestamp")
+    stamp=datetime.fromisoformat(value.replace("Z","+00:00"))
+    if stamp.tzinfo is None:raise ValueError("private timestamp zone")
+    return stamp
+
 def pointer(raw):
-    p=json.loads(raw)
-    if type(p) is not dict or set(p)!={"path","sha256"} or not re.fullmatch(r"[0-9a-f]{64}",str(p["sha256"])):
+    p=_strict_json(raw)
+    if (type(p) is not dict or set(p) not in ({"path","sha256"},{"path","sha256","activation"})
+        or not _hash(p["sha256"])):
         raise ValueError("private pointer")
     safe_path(p["path"])
+    if "activation" in p and type(p["activation"]) is not dict:raise ValueError("private activation")
     return p
 
 class RequestsIO:
@@ -59,11 +80,14 @@ class RequestsIO:
             or parsed.netloc!=parsed.hostname or parsed.path or parsed.query or parsed.fragment):
             raise ValueError("private project URL")
         self.key=env.get("SUPABASE_SERVICE_ROLE_KEY") or env["SUPABASE_KEY"]
-        self.token=env.get("TELEGRAM_TOKEN","")
         self.session=Session();self.session.trust_env=False
         self.session.mount("https://",HTTPAdapter(max_retries=0))
         self.session.headers.update({"Accept":"application/json"})
         self.sb_headers={"apikey":self.key,"Authorization":"Bearer "+self.key}
+    @property
+    def token(self):
+        # Access only after fresh activation and confirmed one-shot claim.
+        return self.env.get("TELEGRAM_TOKEN","")
     def _json(self,method,url,headers=None,**kwargs):
         r=self.session.request(method,url,headers=headers,timeout=(8,25),allow_redirects=False,**kwargs)
         if r.status_code!=200:raise ValueError("bounded request not acknowledged")
@@ -90,15 +114,16 @@ class RequestsIO:
         if not isinstance(ack,dict) or ack.get("Key")!=BUCKET+"/"+path or ack.get("error"):
             return False
         return self.private_object(path,16384)==body
-    def create_target_claim(self,proposal,plan_sha,nonce):
+    def create_target_claim(self,proposal,plan_sha,activation):
         target=sha(("nr-original-repair-v1:"+proposal["chat_id"]+":"+str(proposal["message_id"])).encode())
-        body=json.dumps({"kind":"one-shot-original-claim","target_hash":target,"plan_sha":plan_sha,"nonce":nonce},
+        body=json.dumps({"kind":"one-shot-original-claim","target_hash":target,"plan_sha":plan_sha,
+                         **_activation_audit(plan_sha,activation)},
                         sort_keys=True,separators=(",",":")).encode()
         return self._create_private_object("claims/"+target+".json",body)
-    def append_ack(self,proposal,plan_sha,nonce,verified):
+    def append_ack(self,proposal,plan_sha,activation,verified):
         target=sha(("nr-original-repair-v1:"+proposal["chat_id"]+":"+str(proposal["message_id"])).encode())
         receipt={"kind":"verified_edit_ack","target_hash":target,"plan_sha":plan_sha,
-                 "nonce":nonce,"ack":verified}
+                 **_activation_audit(plan_sha,activation),"ack":verified}
         body=json.dumps(receipt,sort_keys=True,separators=(",",":")).encode()
         if len(body)>16384:return False
         return self._create_private_object("outcomes/"+target+".json",body)
@@ -169,18 +194,34 @@ class RequestsIO:
             (".github/workflows/netrattler_tg_cleanup.yml","if: ${{ false }} # PAUSED: do not alter Telegram messages during design QA")):
             if marker not in Path(path).read_text():return False
         # No hidden private plan details in requests/logs; only repository metadata.
-        repo=e["GITHUB_REPOSITORY"]
-        if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+",repo):return False
+        repo=e["GITHUB_REPOSITORY"];own=e.get("GITHUB_RUN_ID")
+        if (not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+",repo)
+            or type(own) is not str or not re.fullmatch(r"[1-9][0-9]*",own)):return False
         headers={"Authorization":"Bearer "+e["GITHUB_TOKEN"],"Accept":"application/vnd.github+json"}
         for status in ("in_progress","queued","waiting","pending","requested"):
             result=self._json("GET","https://api.github.com/repos/"+repo+"/actions/runs",headers=headers,
                               params={"status":status,"per_page":100})
-            if type(result.get("total_count")) is not int or result["total_count"]>100 or not isinstance(result.get("workflow_runs"),list):
+            if type(result) is not dict:return False
+            count=result.get("total_count");runs=result.get("workflow_runs")
+            if type(count) is not int or not 0<=count<=100 or type(runs) is not list or count!=len(runs):
                 return False
-            for run in result["workflow_runs"]:
-                if str(run.get("id"))==e.get("GITHUB_RUN_ID"):continue
-                path=str(run.get("path") or "").split("@",1)[0]
-                if path in BLOCKED_WORKFLOWS or (path==TIP_WORKFLOW and run.get("event")=="workflow_dispatch"):
+            seen=set()
+            for run in runs:
+                if type(run) is not dict:return False
+                rid=run.get("id");raw_path=run.get("path");event=run.get("event")
+                if (type(rid) is not int or rid<=0 or rid in seen or type(raw_path) is not str
+                    or not re.fullmatch(r"\.github/workflows/[A-Za-z0-9_.-]+\.(?:yml|yaml)(?:@[A-Za-z0-9_./-]+)?",raw_path)
+                    or type(event) is not str or event not in {
+                        "branch_protection_rule","check_run","check_suite","create","delete","deployment","deployment_status",
+                        "discussion","discussion_comment","fork","gollum","issue_comment","issues","label","merge_group",
+                        "milestone","page_build","public","pull_request","pull_request_review","pull_request_review_comment",
+                        "pull_request_target","push","registry_package","release","repository_dispatch","schedule","status",
+                        "watch","workflow_call","workflow_dispatch","workflow_run"}):
+                    return False
+                seen.add(rid)
+                if str(rid)==e.get("GITHUB_RUN_ID"):continue
+                path=raw_path.split("@",1)[0]
+                if path in BLOCKED_WORKFLOWS or (path==TIP_WORKFLOW and event=="workflow_dispatch"):
                     return False
         # Other external/manual DB writers need separate verified operational exclusion.
         return True
@@ -213,37 +254,90 @@ class RequestsIO:
 def card_result(proposal):
     return {"marks":{"0":"loss"},"ft":str(proposal["home_score"])+"-"+str(proposal["away_score"]),"ht":""}
 
-def _manifest(raw,env):
-    data=json.loads(raw)
-    keys={"kind","nonce","expires_utc","reviewed_head","all_writer_exclusion_reviewed","writer_window_started_utc","original_observed_utc","plan","objects"}
-    if type(data) is not dict or set(data)!=keys or data["kind"]!="reviewed-btts-original-card-only-v1":
+def _static_manifest(raw):
+    """Immutable evidence. Legacy timing fields remain hash-bound but are not authority."""
+    data=_strict_json(raw)
+    legacy={"kind","nonce","expires_utc","reviewed_head","all_writer_exclusion_reviewed",
+            "writer_window_started_utc","original_observed_utc","plan","objects"}
+    static={"kind","static_version","prepared_head","plan","objects"}
+    if type(data) is not dict or data.get("kind")!="reviewed-btts-original-card-only-v1":
         raise ValueError("private manifest")
-    if str(UUID(data["nonce"]))!=data["nonce"]:raise ValueError("private nonce")
-    if not re.fullmatch(r"[0-9a-f]{40}",str(data["reviewed_head"])) or data["reviewed_head"]!=env.get("GITHUB_SHA"):
-        raise ValueError("reviewed revision changed")
-    if data["all_writer_exclusion_reviewed"] is not True:raise ValueError("writer exclusion not approved")
-    expires=datetime.fromisoformat(data["expires_utc"].replace("Z","+00:00"));now=datetime.now(timezone.utc)
-    if expires.tzinfo is None or not now<expires<=now+timedelta(hours=24):raise ValueError("approval expired")
-    observed=datetime.fromisoformat(data["original_observed_utc"].replace("Z","+00:00"))
-    window=datetime.fromisoformat(data["writer_window_started_utc"].replace("Z","+00:00"))
-    if observed.tzinfo is None or window.tzinfo is None or not now-timedelta(minutes=15)<=window<=observed<=now:
-        raise ValueError("current original state not freshly reviewed within writer window")
+    if set(data)==legacy:
+        if type(data["nonce"]) is not str or str(UUID(data["nonce"]))!=data["nonce"]:
+            raise ValueError("legacy nonce")
+        if type(data["all_writer_exclusion_reviewed"]) is not bool:raise ValueError("legacy review flag")
+        for key in ("expires_utc","writer_window_started_utc","original_observed_utc"):
+            _timestamp(data[key])
+        prepared=data["reviewed_head"]
+    elif set(data)==static and type(data["static_version"]) is int and data["static_version"]==2:
+        prepared=data["prepared_head"]
+    else:raise ValueError("private static manifest shape")
+    if not _hash(prepared,40):raise ValueError("static prepared revision")
+    if type(data["plan"]) is not dict:raise ValueError("private plan")
     if type(data["objects"]) is not dict or set(data["objects"])!={"original","preview"}:
         raise ValueError("private object manifest")
     for row in data["objects"].values():
-        if type(row) is not dict or set(row)!={"path","sha256"} or not re.fullmatch(r"[0-9a-f]{64}",row["sha256"]):
+        if type(row) is not dict or set(row)!={"path","sha256"} or not _hash(row["sha256"]):
             raise ValueError("private object manifest")
         safe_path(row["path"])
-    return data
+    for key in ("original","preview"):
+        if data["plan"].get(key+"_sha256")!=data["objects"][key]["sha256"]:
+            raise ValueError("static object digest mismatch")
+    if not _hash(data["plan"].get("snapshot_sha256")):raise ValueError("static snapshot digest")
+    return {"prepared_head":prepared,"plan":data["plan"],"objects":data["objects"]}
+
+def _uuid4(value):
+    if type(value) is not str:return False
+    parsed=UUID(value)
+    return parsed.version==4 and str(parsed)==value
+
+def _activation_audit(plan_sha,activation):
+    if type(activation) is not dict or activation.get("static_sha256")!=plan_sha:
+        raise ValueError("activation audit binding")
+    if not _uuid4(activation.get("nonce")) or not _hash(activation.get("reviewed_head"),40):
+        raise ValueError("activation audit identity")
+    canonical=json.dumps(activation,sort_keys=True,separators=(",",":"),ensure_ascii=False,allow_nan=False).encode()
+    return {"nonce":activation["nonce"],"activation_sha256":sha(canonical),
+            "reviewed_head":activation["reviewed_head"]}
+
+def _activation(p,static,env):
+    """Fresh private owner-window envelope. It may attest, never edit static evidence."""
+    x=p.get("activation")
+    keys={"kind","static_sha256","static_prepared_head","reviewed_head","nonce",
+          "expires_utc","all_writer_exclusion_reviewed","writer_window_started_utc",
+          "original_observed_utc","original_sha256","preview_sha256","snapshot_sha256"}
+    if type(x) is not dict or set(x)!=keys or x["kind"]!="reviewed-btts-original-activation-v2":
+        raise ValueError("fresh private activation required")
+    if not _uuid4(x["nonce"]):raise ValueError("activation UUIDv4 nonce")
+    if (not _hash(x["static_sha256"]) or x["static_sha256"]!=p["sha256"]
+        or not _hash(x["static_prepared_head"],40) or x["static_prepared_head"]!=static["prepared_head"]
+        or not _hash(x["reviewed_head"],40) or x["reviewed_head"]!=env.get("GITHUB_SHA")):
+        raise ValueError("activation revision or static digest changed")
+    for k in ("original_sha256","preview_sha256","snapshot_sha256"):
+        if not _hash(x[k]) or x[k]!=static["plan"][k]:raise ValueError("activation proof digest changed")
+    if x["all_writer_exclusion_reviewed"] is not True:raise ValueError("writer exclusion not approved")
+    expires=_timestamp(x["expires_utc"]);observed=_timestamp(x["original_observed_utc"])
+    window=_timestamp(x["writer_window_started_utc"]);now=datetime.now(timezone.utc)
+    if not now-timedelta(minutes=15)<=window<=observed<=now<expires<=window+timedelta(minutes=15):
+        raise ValueError("activation expired or original not freshly reviewed")
+    return x
+
+def _activation_is_fresh(p,static,env):
+    try:_activation(p,static,env)
+    except (TypeError,ValueError,KeyError,OverflowError):return False
+    return True
 
 def run_once(io,env,apply=False):
-    claimed=False
+    claimed=False;claim_attempted=False
     try:
         if not owner_dispatch(env):return "owner_dispatch_required"
         p=pointer(env["NETRATTLER_PRIVATE_REPAIR_PLAN"])
+        if apply and "activation" not in p:return "fresh_activation_required"
         raw=io.private_object(p["path"],MAX_PLAN)
         if sha(raw)!=p["sha256"]:return "private_plan_hash_mismatch"
-        manifest=_manifest(raw,env)
+        if not _hash(env.get("GITHUB_SHA"),40):return "preflight_blocked"
+        manifest=_static_manifest(raw)
+        activation=_activation(p,manifest,env) if "activation" in p else None
         objects=manifest["objects"]
         original=io.private_object(objects["original"]["path"],MAX_FILE)
         preview=io.private_object(objects["preview"]["path"],MAX_FILE)
@@ -254,22 +348,25 @@ def run_once(io,env,apply=False):
         if not exact(io.read_snapshot(plan["expected"]),plan["expected"]):
             return "snapshot_changed"
         if io.check_card_cas_filter(plan["expected"]) is not True:return "card_cas_filter_unverified"
-        if not apply:return "validated_no_mutations"
+        if not apply:return "validated_no_mutations" if activation else "static_validated_no_mutations"
         if not io.writer_exclusion():return "writer_exclusion_unverified"
         if not exact(io.read_snapshot(plan["expected"]),plan["expected"]):
             return "preclaim_snapshot_changed"
         if not io.writer_exclusion():return "preclaim_writer_exclusion_unverified"
-        # Permanent target-invariant create-only Storage claim.
-        if io.create_target_claim(proposal,p["sha256"],manifest["nonce"]) is not True:
-            return "storage_claim_unavailable"
+        if not _activation_is_fresh(p,manifest,env):return "activation_expired_before_claim"
+        # The create request can burn the claim even if its response is lost.
+        claim_attempted=True
+        if io.create_target_claim(proposal,p["sha256"],activation) is not True:
+            return "claim_attempt_unknown"
         claimed=True
         if not io.writer_exclusion():return "claimed_writer_exclusion_unverified"
         if not exact(io.read_snapshot(plan["expected"]),plan["expected"]):
             return "claimed_snapshot_changed"
+        if not _activation_is_fresh(p,manifest,env):return "claimed_activation_expired"
         ack=io.edit_original(proposal,preview)
         verified=_strict_ack(proposal,ack)
         if verified is None:return "consumed_ack_unverified"
-        if io.append_ack(proposal,p["sha256"],manifest["nonce"],verified) is not True:
+        if io.append_ack(proposal,p["sha256"],activation,verified) is not True:
             return "consumed_receipt_unavailable"
         readback_sha=io.exact_photo_readback(verified,preview)
         if type(readback_sha) is not str or not re.fullmatch(r"[0-9a-f]{64}",readback_sha):
@@ -277,6 +374,7 @@ def run_once(io,env,apply=False):
         if not io.writer_exclusion():return "ack_writer_exclusion_unverified"
         if not exact(io.read_snapshot(plan["expected"]),plan["expected"]):
             return "ack_snapshot_changed"
+        if not _activation_is_fresh(p,manifest,env):return "ack_activation_expired"
         if io.patch_card_only(plan["expected"],proposal) is not True:
             return "ack_card_cas_failed"
         # Post-write full source/card/settlement state, no source/finance change.
@@ -287,7 +385,8 @@ def run_once(io,env,apply=False):
         return "card_only_confirmed"
     except Exception:
         # Never print exception bodies, request URLs, payloads, IDs or private paths.
-        return "consumed_unknown" if claimed else "preflight_blocked"
+        if claimed:return "consumed_unknown"
+        return "claim_attempt_unknown" if claim_attempted else "preflight_blocked"
 
 def main():
     env=os.environ
@@ -297,6 +396,6 @@ def main():
     except Exception:
         result="preflight_blocked"
     print("ORIGINAL_REPAIR_STATUS="+result,flush=True)
-    if result not in ("validated_no_mutations","card_only_confirmed"):
+    if result not in ("static_validated_no_mutations","validated_no_mutations","card_only_confirmed"):
         raise SystemExit(1)
 if __name__=="__main__":main()
