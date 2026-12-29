@@ -23157,7 +23157,10 @@ def _ntr_enrich_prop_pool_with_player_ml(rows: list) -> dict:
         # Preserve the existing smaller history fallback only after a genuine
         # failure to load a required model, not a deliberate history-only plan.
         if stats["models_loaded"] <= 0:
-            candidates = candidates[:min(len(candidates), 24)]
+            # Verified receipt rows are already a contiguous ranked prefix.
+            # Keep every preselected receipt; do not grow the anonymous fallback.
+            fallback_cap = max(24, stats.get("receipt_selected", 0))
+            candidates = candidates[:min(len(candidates), fallback_cap)]
             stats["eligible"] = len(candidates)
             stats["receipt_selected"] = min(stats.get("receipt_selected", 0), len(candidates))
 
