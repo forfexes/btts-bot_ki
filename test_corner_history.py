@@ -147,3 +147,44 @@ def test_live_corner_tip_carries_measured_grid_windows(monkeypatch):
     assert tip["away_corners_l15"] == tip["away_venue_corners_l10"] == 4
     assert tip["h2h_matches"] == 15 and tip["h2h_avg_corners"] == 10
     assert tip["odds"] == 1.6 and tip["expected_corners"] == 10
+
+
+def test_measured_history_counts_conflicts_and_ambiguous_keys_without_changing_profile():
+    from netrattler_corner_history import corner_card_history
+    base = rows()[:3]
+    collision = dict(base[0], HC='5')
+    alias = dict(base[1], AwayTeam='Chelsea City')
+    cohort = base + [base[0], collision, alias]
+    diagnostics = {}
+    profile = team_corner_profile(cohort, 'Arsenal', min_games=1,
+                                  context_teams=('Arsenal', 'Chelsea'), diagnostics=diagnostics)
+    assert profile == team_corner_profile(cohort, 'Arsenal', min_games=1,
+                                          context_teams=('Arsenal', 'Chelsea'))
+    assert profile['games'] == 1
+    assert diagnostics == dict(measured_history_cohorts=1,
+                               measured_history_candidate_keys=4,
+                               measured_history_conflict_keys=1,
+                               measured_history_ambiguous_keys=2,
+                               measured_history_accepted_keys=1)
+    assert corner_card_history(cohort, 'Arsenal', 'Chelsea') == {
+        'h2h_matches': 1, 'h2h_avg_corners': 10,
+    }
+
+
+def test_corner_model_counts_one_final_cohort_per_call(monkeypatch):
+    import btts_bot as b
+    monkeypatch.setenv('NETRATTLER_ORIGINAL_ONLY', '0')
+    monkeypatch.setattr(b, '_ntr_corner_history', lambda league: rows(), raising=False)
+    monkeypatch.setattr(b, '_ntr_observed_corner_quotes', lambda *args: {7.5: (1.60, 'bookmaker')})
+    monkeypatch.setattr(b.analyze_corners_tip, 'diagnostics', {}, raising=False)
+    fixture = {'home': 'Arsenal', 'away': 'Chelsea'}
+    a = b.analyze_corners_tip(fixture, 'Premier League')
+    assert a and a['odds'] == 1.6
+    d = b.analyze_corners_tip.diagnostics
+    assert d['measured_history_cohorts'] == 1
+    assert d['measured_history_candidate_keys'] == d['measured_history_accepted_keys'] == 20
+    assert d['measured_history_conflict_keys'] == d['measured_history_ambiguous_keys'] == 0
+    monkeypatch.setattr(b, 'API_FOOTBALL_LEAGUES', {})
+    assert b.analyze_corners_tip(fixture, 'Premier League') == a
+    assert d['measured_history_cohorts'] == 2
+    assert d['measured_history_candidate_keys'] == d['measured_history_accepted_keys'] == 40
