@@ -71,6 +71,7 @@ on:
       - "test_netrattler_future_player_stats.py"
       - "netrattler_apif_response.py"
       - "netrattler_apifootball_players.py"
+      - "test_apifootball_players_league_diagnostics.py"
       - "netrattler_pending_result_backfill.py"
       - "netrattler_rapid_results.py"
       - "test_rapid_results.py"
@@ -242,7 +243,7 @@ jobs:
       - name: footballdata.io adapter
         run: python -m pytest -q test_footballdata_io.py
       - name: API-Football players test
-        run: python -m pytest -q test_apifootball_players.py
+        run: python -m pytest -q test_apifootball_players.py test_apifootball_players_league_diagnostics.py
       - name: Stale void test
         run: python -m pytest -q test_stale_void.py
       - name: API-Football results fallback test
