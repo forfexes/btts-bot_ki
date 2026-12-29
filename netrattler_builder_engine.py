@@ -2636,6 +2636,24 @@ def run_builder_engine(
         picks = build_builder_picks(raw_props, match_contexts, match_date)
     finally:
         _LEG_FILTER = None
+    # The compatibility selector may intentionally generate single props.
+    # Keep selection rankings/caps unchanged, but never deliver or count a
+    # singleton (or empty ticket) as a Builder. Do not refill or reroute it.
+    FUNNEL["single_prop_candidates_not_builder"] = 0
+    FUNNEL["empty_candidates_not_builder"] = 0
+    FUNNEL["malformed_candidates_not_builder"] = 0
+    eligible_picks = []
+    for pick in picks:
+        legs = getattr(pick, "legs", None)
+        if not isinstance(pick, BuilderPick) or not isinstance(legs, (list, tuple)) or not all(isinstance(leg, PropLeg) for leg in legs):
+            FUNNEL["malformed_candidates_not_builder"] += 1
+        elif len(legs) == 1:
+            FUNNEL["single_prop_candidates_not_builder"] += 1
+        elif not legs:
+            FUNNEL["empty_candidates_not_builder"] += 1
+        else:
+            eligible_picks.append(pick)
+    picks = eligible_picks
     def is_cross_mix(pick):
         # Mirror the strict renderer: different fixture IDs, not match labels.
         fixtures = {str(leg.fixture_id or "").strip() for leg in pick.legs}
@@ -2660,7 +2678,10 @@ def run_builder_engine(
             "MASTER BUILDER normalized="
             f"{len(normalized)} · matches={len(match_counts)} · "
             f"same-match≥2={sum(1 for v in match_counts.values() if v >= 2)} · "
-            f"generated={len(picks)}"
+            f"generated={len(picks)} · "
+            f"single_prop_candidates_not_builder={FUNNEL['single_prop_candidates_not_builder']} · "
+            f"empty_candidates_not_builder={FUNNEL['empty_candidates_not_builder']} · "
+            f"malformed_candidates_not_builder={FUNNEL['malformed_candidates_not_builder']}"
         )
         logger(
             "MASTER BUILDER categories: "
