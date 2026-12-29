@@ -29142,6 +29142,7 @@ def main():
             all_tips_flat.append(row)
 
     generated = 0
+    _combo_cap = {}
     if len(all_tips_flat) >= 3:
         log("")
         try:
@@ -29162,16 +29163,18 @@ def main():
         _combo_run_ts = datetime.now(timezone.utc).strftime("%H%M%S")
         # Tageslimit: jeder zusaetzliche Lauf erzeugte sonst weitere Verlust-Combos (6/151 Treffer in 14 Tagen)
         _combo_daily_max = int(env("NETRATTLER_MULTI_COMBO_DAILY_MAX", "2"))
-        try:
-            _cr = requests.get(f"{SUPABASE_URL}/rest/v1/tips", headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}"},
-                               params={"select": "id", "market": "eq.combo_multi", "date": f"eq.{target_date}", "limit": "50"}, timeout=15)
-            _combo_today = len(_cr.json()) if _cr.ok else 0
-        except Exception:
-            _combo_today = 0
-        if _combo_today >= _combo_daily_max:
+        from netrattler_combo_cap import daily_count
+        _combo_today = daily_count(requests, SUPABASE_URL, SUPABASE_KEY, target_date)
+        _combo_cap = {"used": _combo_today, "limit": _combo_daily_max}
+        if _combo_today is None:
+            log("Multi-Combo Tagesstand nicht bestätigt, Versand gesperrt", "WARN")
+            _combo_sizes = []
+        elif _combo_today >= _combo_daily_max:
             log(f"   🎰 Multi-Combo Tageslimit erreicht ({_combo_today}/{_combo_daily_max})")
             _combo_sizes = []
         for n in _combo_sizes:
+            if _combo_today + generated >= _combo_daily_max:
+                break
             combo = generate_multi_combo_bets(all_tips_flat, num_tips=n, target_date=target_date)
             if combo:
                 from netrattler_combo_quote_guard import publishable_combo
@@ -29349,6 +29352,7 @@ def main():
             run_id=f"tips-{target_date}-{datetime.now(timezone.utc).strftime('%H%M%S')}",
             stage_diag={"scorer": dict(getattr(run_corners_and_scorer_bots, "_last_scorer_diag", {}) or {}),
                         "corners": dict(getattr(analyze_corners_tip, "diagnostics", {}) or {}),
+                        "combo_cap": _combo_cap,
                         "builder_bookmaker_sent": _ntr_builder_sent,
                         "builder_model_sent": _ntr_model_builder_sent,
                         "marks": [{"stage": n, "t": t} for n, t in _NTR_STAGE_MARKS],
