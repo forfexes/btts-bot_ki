@@ -581,6 +581,44 @@ def repair_recent_shots(H, today, budget):
     return fixed
 
 
+_DIAG_MAX_GROUPS = 25
+_DIAG_OUTCOMES = ("valid", "empty_response", "player_identity_or_statistics_shape", "other", "not_completed")
+
+
+def _league_season_key(fx):
+    """Diagnostics only: exact numeric league and season, no inferred coverage."""
+    league = fx.get("league") if isinstance(fx, dict) else None
+    lid = league.get("id") if isinstance(league, dict) else None
+    season = league.get("season") if isinstance(league, dict) else None
+    return (lid if _native_id(lid) else "unknown",
+            season if type(season) is int and 1900 <= season <= 2100 else "unknown")
+
+
+def _league_season_outcome(rows, rejection):
+    if rows:
+        return "valid"
+    reason = rejection[0] if rejection else None
+    return reason if reason in ("empty_response", "player_identity_or_statistics_shape") else "other"
+
+
+def league_season_diagnostic_lines(counts, max_groups=_DIAG_MAX_GROUPS):
+    def order(item):
+        (lid, season), c = item
+        return (-c["selected"], lid == "unknown", lid if lid != "unknown" else 0,
+                season == "unknown", season if season != "unknown" else 0)
+    items = sorted(counts.items(), key=order)
+    lines = []
+    for (lid, season), c in items[:max_groups]:
+        lines.append(f"daily player outcome league={lid} season={season} selected={c['selected']} "
+                     + " ".join(f"{k}={c[k]}" for k in _DIAG_OUTCOMES))
+    if len(items) > max_groups:
+        rest = items[max_groups:]
+        lines.append(f"daily player outcome omitted_groups={len(rest)} "
+                     + " ".join(f"{k}={sum(c[k] for _, c in rest)}"
+                                for k in ("selected",) + _DIAG_OUTCOMES))
+    return lines
+
+
 def run():
     if not (KEYS and SB and SK):
         raise RuntimeError("API-Football player import configuration missing")
@@ -610,6 +648,12 @@ def run():
     partial = 0
     rejection_counts = {}
     selected = pick_fixtures(candidates, known, budget[0])
+    # Local observations only; no additional data reads or request decisions.
+    outcome_counts = {}
+    for fx in selected:
+        c = outcome_counts.setdefault(_league_season_key(fx), dict.fromkeys(("selected",) + _DIAG_OUTCOMES, 0))
+        c["selected"] += 1
+        c["not_completed"] += 1
     provider_stopped = False
     print(f"daily eligible fixtures={len(candidates)} selected={len(selected)} existing_markers={len(known)}; existing fixture IDs are skipped, historical completeness unverified")
     for fx in selected:
@@ -632,6 +676,9 @@ def run():
                 provider_stopped = True
                 break
             raise RuntimeError("API-Football player response rejected") from None
+        c = outcome_counts[_league_season_key(fx)]
+        c["not_completed"] -= 1
+        c[_league_season_outcome(rows, rejection)] += 1
         if not rows:
             partial += 1
             reason = rejection[0] if rejection else "unclassified"
@@ -646,6 +693,8 @@ def run():
         repair_recent_shots(H, today, budget)
     print("daily player block rejection counts:", " ".join(
         f"{reason}={count}" for reason, count in sorted(rejection_counts.items())) or "none")
+    for line in league_season_diagnostic_lines(outcome_counts):
+        print(line)
     if selected and saved == 0:
         print("::warning::Daily player import observed zero valid rows; data availability not verified")
     print("rows", saved, "submitted and acknowledged (not independently counted inserts); partial_or_invalid_fixtures", partial)

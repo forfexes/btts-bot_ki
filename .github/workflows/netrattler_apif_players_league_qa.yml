@@ -1,0 +1,23 @@
+name: API-Football Player League Diagnostics Offline QA
+on:
+  pull_request:
+    paths:
+      - 'netrattler_apifootball_players.py'
+      - 'netrattler_apif_response.py'
+      - 'test_apifootball_players.py'
+      - 'test_apifootball_players_league_diagnostics.py'
+      - '.github/workflows/netrattler_ci.yml'
+      - '.github/workflows/netrattler_apif_players_league_qa.yml'
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install pytest requests
+      - run: python -m py_compile netrattler_apifootball_players.py test_apifootball_players_league_diagnostics.py
+      - run: python -m pytest -q test_apifootball_players.py test_apifootball_players_league_diagnostics.py
