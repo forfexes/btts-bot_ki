@@ -85,3 +85,49 @@ def test_missing_headers_and_transport_error_are_sticky():
     with patch.object(m.requests,'get',side_effect=m.requests.RequestException('private')) as get:
         assert t.fetch('/fixtures',{}) == []
         assert t.fetch('/fixtures',{}) == [] and get.call_count == 1
+
+
+def guarded_get(fake_get, trace=None, *, anomaly_at=None):
+    """Give actual raw-parser tests valid synthetic quota transport receipts."""
+    from types import SimpleNamespace
+    remaining = 70000
+    count = 0
+    def get(url, **kw):
+        nonlocal remaining, count
+        if url != m.BASE + '/status' and not url.startswith(m.BASE + '/fixtures'):
+            return fake_get(url, **kw)
+        if trace is not None:
+            trace.append(url)
+        assert kw['allow_redirects'] is False
+        if url == m.BASE + '/status':
+            body = {'get':'status','errors':[],'response':{
+                'requests':{'current':75000-remaining,'limit_day':75000},
+                'subscription':{'active':True}}}
+            r = SimpleNamespace(json=lambda:body,status_code=200,ok=True,raise_for_status=lambda:None)
+        else:
+            r = fake_get(url, **kw)
+            count += 1
+            if count != anomaly_at:
+                remaining -= 1
+            if not hasattr(r,'status_code'):
+                r.status_code=200
+            if not hasattr(r,'ok'):
+                r.ok=200<=r.status_code<300
+        r.headers={'x-ratelimit-requests-limit':'75000','x-ratelimit-requests-remaining':str(remaining),
+            'x-ratelimit-limit':'450','x-ratelimit-remaining':str(449-count)}
+        return r
+    return get
+
+def test_strict_raw_preserves_envelope_for_parser_and_sticky_pause():
+    t, _ = transport()
+    original=response(69999,rows=[{'fixture':{'id':1}}])
+    with patch.object(m.requests,'get',side_effect=[response(70000,status=True),original,response(69999,rows=[])]) as get:
+        assert t.fetch_response('/fixtures',{'date':'2020-01-01'}) is original
+        try:
+            t.fetch_response('/fixtures',{'date':'2020-01-02'})
+        except m.HistoryQuotaPaused as exc:
+            assert str(exc)=='quota_changed_reset_or_stale'
+        else:
+            raise AssertionError('strict transport must propagate a quota stop')
+        assert t.fetch('/fixtures',{})==[]
+        assert get.call_count==t.calls==3

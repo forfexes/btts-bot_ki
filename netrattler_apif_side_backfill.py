@@ -6,6 +6,8 @@ from collections import defaultdict
 from datetime import date, datetime, timezone
 
 import requests
+from netrattler_apif_history import HistoryQuotaPaused
+from netrattler_apif_result_transport import ResultTransport
 
 BASE = "https://v3.football.api-sports.io"
 SINCE = os.getenv("SINCE", "2026-10-01")
@@ -144,15 +146,27 @@ def main():
     if not pairs:
         print(f"API-Calls 0 | verified candidate rows 0 | dry_run={DRY}")
         return
+    days = sorted(pairs)[:max(0,MAX_CALLS)]
+    # Preserve the original whole inventory cohort. A status request plus
+    # every selected date must fit; shrinking the cohort could hide conflicts.
+    minimum_calls = len(days) + 1 if days else 0
+    if not days or minimum_calls > MAX_CALLS:
+        print(f"API quota preflight: selected_days={len(days)} minimum_calls={minimum_calls} cap={MAX_CALLS}; no patch | API-Calls 0")
+        return
     ak = next(k.strip() for k in os.environ["API_FOOTBALL_KEYS"].replace("\n",",").split(",") if k.strip())
+    transport = ResultTransport(ak, MAX_CALLS, timeout=40)
     calls = candidates = nomatch = 0
     inventory, conflicts = {}, set()
-    days = sorted(pairs)[:max(0,MAX_CALLS)]
     # Inventory every selected day before any PATCH, so a later conflicting
     # native copy can never invalidate a row that was already changed.
     for day in days:
-        calls += 1
-        r = requests.get(BASE+"/fixtures",headers={"x-apisports-key":ak},params={"date":day},timeout=40)
+        try:
+            r = transport.fetch_response("/fixtures", {"date":day})
+        except HistoryQuotaPaused:
+            print(f"API quota pause: {transport.guard.stopped}; no patch")
+            return
+        finally:
+            calls = transport.calls
         if not r.ok:
             print(f"API pause HTTP {r.status_code}; no patch")
             return
@@ -192,3 +206,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
