@@ -443,7 +443,8 @@ def collect_espn(target_date: str) -> List[Dict[str, Any]]:
 
 
 ODDS_API_EXHAUSTED = False
-ODDS_API_DIAG: Dict[str, Any] = {"calls": 0, "status": {}, "remaining": None, "last_error": ""}
+ODDS_API_DIAG: Dict[str, Any] = {"calls": 0, "status": {}, "remaining": None, "last_error": "",
+                                "local_budget_blocks": 0}
 
 
 def _odds_api_get(path: str, params: Dict[str, Any], keys: Sequence[str]) -> Tuple[Any, Optional[str]]:
@@ -455,6 +456,14 @@ def _odds_api_get(path: str, params: Dict[str, Any], keys: Sequence[str]) -> Tup
         try:
             p = dict(params); p["apiKey"] = key
             r = requests.get(f"{ODDS_API_BASE}/{path.lstrip('/')}", params=p, timeout=TIMEOUT)
+            # The shared process-wide quota wrapper returns this exact marker
+            # without any upstream HTTP request. A different key cannot bypass
+            # that same local reserve; stop the harvester, not the other sources.
+            if r.status_code == 429 and r.headers.get("x-netrattler-budget") == "blocked":
+                ODDS_API_DIAG["local_budget_blocks"] = ODDS_API_DIAG.get("local_budget_blocks", 0) + 1
+                ODDS_API_DIAG["last_error"] = f"local_budget_blocked {r.text[:80]}"
+                ODDS_API_EXHAUSTED = True
+                return None, None
             ODDS_API_DIAG["calls"] += 1
             if r.status_code in {401, 429} and "quota" in r.text.lower():
                 quota_hits += 1
@@ -515,6 +524,8 @@ def collect_the_odds_api(target_date: str) -> List[Dict[str, Any]]:
             keys,
         )
         if payload is None:
+            if ODDS_API_EXHAUSTED:
+                break
             continue
         used_calls += 1
         for event in payload if isinstance(payload, list) else []:
@@ -726,6 +737,7 @@ def collect_live_all(target_date: Optional[str] = None) -> List[Dict[str, Any]]:
                 else:
                     d = ODDS_API_DIAG
                     note = (f"calls={d['calls']} status={d['status']} remaining={d['remaining']} "
+                            f"local_budget_blocks={d.get('local_budget_blocks', 0)} "
                             f"err={d['last_error']} regions={ODDS_API_REGIONS} max_sports={ODDS_API_MAX_SPORTS}")
         except Exception as exc:
             note = f"Fehler: {str(exc)[:200]}"
