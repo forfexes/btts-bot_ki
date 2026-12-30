@@ -543,3 +543,76 @@ def test_successful_load_keeps_all_original_selected_candidates(monkeypatch):
     assert sum("model_prob" in row for row in anonymous)==8
     assert all(row[k]==old[k] for row,old in zip(exact,before)
                for k in ("market","line","odds","quote_id","quote_observed_at"))
+
+
+def _native_coverage_rows():
+    # Distinct exact synthetic quote IDs and players; no live source material.
+    rows = []
+    cases = [
+        ("shots", "Shots (Settled using Opta data)", 2),
+        ("shots", "Shots", 4),
+        ("fouls", "Fouls", 2),
+        ("saves", "Saves", 1),
+        ("sot", "Shots on target", 1),
+    ]
+    for index, (category, label, count) in enumerate(cases):
+        player = f"Synthetic Player {index}"
+        rows.append(_enrichment_receipt(player=player, player_id=str(50+index),
+            quote_id=f"kambi:ub:40:41:{70+index}:{80+index}", category=category,
+            line=count, market=f"{player} {label} Over {count-.5:g}"))
+    rows.append(_enrichment_receipt(player="Synthetic Other", category="shots",
+        market="shots 1+", line=1, source="sgo_example", bookmaker="sgo_example",
+        fixture_provider="sportsgameodds", quote_id="ev:outcome:example",
+        fixture_id="ev", home_id="h", away_id="a", player_id="p",player_team_id="h"))
+    rows.append(_legacy_enrichment("Synthetic Anonymous", odds=2, games=30))
+    return rows
+
+
+def test_native_coverage_only_counts_selected_receipts_and_fixed_contracts():
+    from netrattler_builder_engine import select_player_enrichment_candidates
+    import copy
+    rows = _native_coverage_rows()
+    old = copy.deepcopy(rows)
+    stats, model_lines = {}, {}
+    selected = select_player_enrichment_candidates(rows, 6, str.lower, stats=stats,
+                                                    model_lines=model_lines)
+    assert selected == rows[:6]
+    assert rows == old
+    assert stats["receipt_candidates"] == stats["receipt_selected"] == 6
+    assert model_lines == {id(rows[0]):1.5, id(rows[1]):3.5, id(rows[4]):.5}
+    assert stats["native_model_coverage"] == {
+        "selected_shots_line_2":1, "selected_shots_line_4":1,
+        "selected_fouls_line_2":1, "selected_saves_line_1":1,
+        "selected_sot_line_1":1, "selected_shots_line_1":1,
+        "translated_exact_native_line":3,
+        "translation_kambi_label_not_supported":1,
+        "translation_category_not_supported":1,
+        "translation_over_contract_not_supported":1,
+    }
+    assert "Synthetic" not in str(stats["native_model_coverage"])
+    assert "kambi:" not in str(stats["native_model_coverage"])
+
+
+def test_native_coverage_plan_preserves_exact_trained_and_untrained_model_paths(monkeypatch):
+    from unittest.mock import Mock
+    rows = _native_coverage_rows()
+    model_for = Mock(side_effect=lambda category, line:
+        "trained_shot" if (category, line) == ("shots", 1.5)
+        else "not_exact" if (category, line) == ("sot", .5) else None)
+    report, load, predict, empirical, history = _run_model_plan(monkeypatch, rows,
+        model_for=model_for,
+        line_models={"shots":{1.5:"trained_shot",2.5:"another"}, "sot":{.5:"trained_sot"}},
+        loaded=1, cap=6)
+    coverage = report["native_model_coverage"]
+    assert coverage["translated_exact_native_line"] == 3
+    assert coverage["translated_line_not_trained"] == 1
+    assert coverage["translated_exact_model_not_selected"] == 1
+    assert coverage["translated_exact_model_selected"] == 1
+    assert report["required_models"] == report["native_exact_candidates"] == 1
+    assert report["eligible"] == report["enriched"] == report["receipt_selected"] == 6
+    load.assert_called_once()
+    assert load.call_args.kwargs["model_names"] == ["trained_shot"]
+    predict.assert_called_once()
+    assert predict.call_args.args[1:3] == ("shots",1.5)
+    assert empirical.call_count == 6
+    history.assert_called_once()

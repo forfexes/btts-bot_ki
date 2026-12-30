@@ -23112,7 +23112,11 @@ def _ntr_enrich_prop_pool_with_player_ml(rows: list) -> dict:
     required = []
     planned_models = {}
     native_exact_candidates = 0
+    native_coverage = stats.get("native_model_coverage", {})
+    def count_native_plan(reason):
+        native_coverage[reason] = native_coverage.get(reason, 0) + 1
     for row in candidates:
+        native = None
         try:
             category = str(row.get("category") or "")
             original = float(row.get("line") or 0.5)
@@ -23122,16 +23126,22 @@ def _ntr_enrich_prop_pool_with_player_ml(rows: list) -> dict:
             # exact target. Even a nearest-model fallback is not admissible.
             expected = (_LINE_MODELS.get(category) or {}).get(native) if native is not None else None
             if native is not None and not expected:
+                count_native_plan("translated_line_not_trained")
                 continue
             name = model_for(category, model_line)
             if native is not None and name != expected:
+                count_native_plan("translated_exact_model_not_selected")
                 continue
             if name:
                 planned_models[id(row)] = (name, model_line)
                 native_exact_candidates += int(native is not None)
+                if native is not None:
+                    count_native_plan("translated_exact_model_selected")
                 if name not in required:
                     required.append(name)
         except Exception:
+            if native is not None:
+                count_native_plan("translated_model_plan_error")
             continue
     stats["required_models"] = len(required)
     stats["native_exact_candidates"] = native_exact_candidates
@@ -28934,6 +28944,10 @@ def main():
             if _pml.get("load_error"):
                 _pml_msg += f" · load={str(_pml.get('load_error'))[:120]}"
             log(_pml_msg)
+            _native_coverage = _pml.get("native_model_coverage") or {}
+            if _native_coverage:
+                log("   🧠 Player ML native coverage (selected receipts only): " +
+                    ", ".join(f"{k}={v}" for k, v in sorted(_native_coverage.items())))
         # Player Builder bleibt strikt player-only. Pinnacle Specials enthalten auch
         # BTTS/Team Goals; diese dürfen nie als "echte Player-Props" gezählt werden.
         _player_builder_categories = set(_REAL_PLAYER_BUILDER_CATS)
@@ -29012,7 +29026,7 @@ def main():
                                                     "sample": [{k: str(_x.get(k))[:40] for k in ("player", "market", "match", "category", "line", "odds", "source")} for _x in [_y for _y in _builder_prop_pool if float((_y or {}).get("odds") or 0) > 1][::max(1, len(_builder_prop_pool) // 400)][:8]]},
                                          "ge2": sum(1 for v in _pool_matches.values() if v >= 2),
                                          "ge3": sum(1 for v in _pool_matches.values() if v >= 3),
-                                         "player_ml": {k: _pml.get(k) for k in ("eligible", "enriched", "empirical", "models_loaded", "missing_stats", "required_models", "load_error", "unmatched_sample", "gl_debug")}}})
+                                         "player_ml": {k: _pml.get(k) for k in ("eligible", "enriched", "empirical", "models_loaded", "missing_stats", "required_models", "load_error", "unmatched_sample", "gl_debug", "native_model_coverage")}}})
         except Exception:
             pass
         try:

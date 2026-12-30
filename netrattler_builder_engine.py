@@ -519,14 +519,31 @@ def select_player_enrichment_candidates(rows, cap, normalize_name, *, now=None, 
     # private model lookup plan separate; never rewrite a quoted line/receipt.
     if model_lines is not None:
         model_lines.clear()
+        coverage = {}
+        def count(reason):
+            coverage[reason] = coverage.get(reason, 0) + 1
         for row, priority in selected:
-            if not priority or row.get("category") not in {
+            if not priority:
+                continue
+            category = row.get("category")
+            # Aggregate only fixed categories and bounded count lines. Never
+            # include raw market labels, names, source IDs or provider payloads.
+            known_categories = {"shots", "sot", "fouls", "fouls_won", "tackles_committed",
+                                "score", "yellow_cards", "saves", "offsides"}
+            bucket = category if category in known_categories else "other"
+            observed_line = float(row["line"])
+            line_bucket = str(int(observed_line)) if observed_line in (1, 2, 3, 4, 5, 6) else (
+                "gt6" if observed_line > 6 else "other")
+            count("selected_" + bucket + "_line_" + line_bucket)
+            if category not in {
                 "shots", "sot", "fouls", "fouls_won", "tackles_committed",
             }:
+                count("translation_category_not_supported")
                 continue
             market = str(row.get("market") or "")
             over = re.search(r"\bOver\s+(\d+\.5)\s*$", market, re.I)
             if not over or float(over.group(1)) + .5 != float(row["line"]):
+                count("translation_over_contract_not_supported")
                 continue
             label = " ".join(market[:over.start()].casefold().split())
             if row.get("fixture_provider") == "apifootball":
@@ -547,10 +564,14 @@ def select_player_enrichment_candidates(rows, cap, normalize_name, *, now=None, 
                     "tackles_committed": {"tackle", "tackles", "tackles made", "tackles committed"},
                 }
                 if label not in contracts[row["category"]]:
+                    count("translation_kambi_label_not_supported")
                     continue
             # For an SGO receipt, resolved() already requires the exact
             # native statID, explicit over and matching source outcome.
             model_lines[id(row)] = float(over.group(1))
+            count("translated_exact_native_line")
+        if stats is not None:
+            stats["native_model_coverage"] = coverage
     if stats is not None:
         stats["receipt_candidates"] = sum(priority for _, priority in ranked)
         stats["receipt_selected"] = sum(priority for _, priority in selected)
