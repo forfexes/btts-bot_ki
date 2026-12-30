@@ -4,6 +4,7 @@ on:
     paths:
       - 'netrattler_builder_engine.py'
       - 'test_netrattler_builder_pool_quote_diagnostics.py'
+      - 'test_kambi_label_shape_diagnostics.py'
       - '.github/workflows/netrattler_builder_opta_offline_qa.yml'
 permissions:
   contents: read
@@ -16,4 +17,4 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install --prefer-binary requests beautifulsoup4 cloudscraper pytest pandas pillow cairosvg
-      - run: python -m pytest -q test_netrattler_builder_pool_quote_diagnostics.py
+      - run: python -m pytest -q test_netrattler_builder_pool_quote_diagnostics.py test_kambi_label_shape_diagnostics.py
