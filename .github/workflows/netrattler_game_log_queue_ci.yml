@@ -15,6 +15,8 @@ on:
       - 'test_netrattler_game_log_capacity.py'
       - 'netrattler_player_stat_gap_report.py'
       - 'test_netrattler_player_stat_gap_report.py'
+      - 'netrattler_fplci_shot_diagnostic.py'
+      - 'test_netrattler_fplci_shot_diagnostic.py'
 permissions:
   contents: read
 jobs:
@@ -60,6 +62,20 @@ jobs:
           requests.sessions.Session.request = blocked
           socket.create_connection = blocked
           import test_netrattler_player_stat_gap_report as t
+          result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromModule(t))
+          if not result.wasSuccessful():
+              raise SystemExit(1)
+          PY
+
+      - name: Native FPLCI shot diagnostic (offline)
+        run: |
+          python - <<'PY'
+          import requests, socket, unittest
+          def blocked(*args, **kwargs):
+              raise AssertionError("network disabled in FPLCI shot diagnostic")
+          requests.sessions.Session.request = blocked
+          socket.create_connection = blocked
+          import test_netrattler_fplci_shot_diagnostic as t
           result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromModule(t))
           if not result.wasSuccessful():
               raise SystemExit(1)
