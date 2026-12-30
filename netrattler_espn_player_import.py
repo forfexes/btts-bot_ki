@@ -7,6 +7,8 @@ Nur abgeschlossene Spiele, nur Spieler mit Einsatz.
 Wenige Requests (ESPN_DAYS Tage zurueck), Pause zwischen Aufrufen, bei 403/429 Abbruch ohne Umgehung."""
 import os, sys, time, requests
 from datetime import date, timedelta
+from collections import Counter
+import math
 
 SB = (os.getenv("SUPABASE_URL") or "").rstrip("/")
 SK = os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_KEY") or ""
@@ -119,7 +121,99 @@ def get_json(url, params=None):
         return None
 
 
-def rows_from_summary(js, event, league_name):
+
+def _native_id(value):
+    """Strict ESPN numeric identity, never coerce bool/float or unbounded input."""
+    if type(value) is int:
+        return str(value) if 0 < value < 10**20 else None
+    if type(value) is str and 0 < len(value) <= 20 and value.isascii() and value.isdigit():
+        return value if value[0] != "0" else None
+    return None
+
+
+def _explicit_minute_candidate(value):
+    """Shape-only candidate: never a verified provider measurement or output value."""
+    if type(value) is int:
+        return value if 0 <= value <= 130 else None
+    if type(value) is float:
+        return int(value) if math.isfinite(value) and 0 <= value <= 130 and value.is_integer() else None
+    if type(value) is str and 0 < len(value) <= 3 and value.isascii() and value.isdigit():
+        n = int(value)
+        return n if n <= 130 else None
+    return None
+
+
+class ExplicitMinuteDiagnostic:
+    """Aggregates exact named roster-stat observations; all semantics UNVERIFIED.
+
+    Observes even non-emitted roster entries to detect duplicate native identities.
+    No individual values or identities leave the diagnostic; the derived-row counter
+    describes existing importer output, not these unverified observations.
+    """
+
+    def __init__(self):
+        self.counts = Counter()
+        self.identities = {}
+
+    def observe(self, event_id, entry):
+        self.counts["roster_entries"] += 1
+        values = []
+        stats = entry.get("stats")
+        if isinstance(stats, list):
+            for stat in stats:
+                if not isinstance(stat, dict):
+                    continue
+                field = stat.get("name")
+                if field not in ("minutesPlayed", "minutes"):
+                    continue
+                self.counts["observed_" + field + "_fields"] += 1
+                values.append(_explicit_minute_candidate(stat.get("value")))
+        player = entry.get("athlete")
+        pid = _native_id(player.get("id")) if isinstance(player, dict) else None
+        eid = _native_id(event_id)
+        if not eid or not pid:
+            self.counts["invalid_identity_roster_entries"] += 1
+            if values:
+                self.counts["held_invalid_identity_entries"] += 1
+            return
+        observation = self.identities.setdefault((eid, pid), {
+            "entries": 0, "fields": 0, "malformed": False, "values": set(),
+        })
+        observation["entries"] += 1
+        observation["fields"] += len(values)
+        observation["malformed"] |= any(v is None for v in values)
+        observation["values"].update(v for v in values if v is not None)
+
+    def report(self):
+        out = dict.fromkeys((
+            "roster_entries", "observed_minutesPlayed_fields", "observed_minutes_fields",
+            "invalid_identity_roster_entries", "held_invalid_identity_entries",
+            "derived_rows", "derived_zero_rows", "derived_missing_rows",
+            "unique_native_identities", "duplicate_native_identities",
+            "no_explicit_field", "unverified_single_candidate", "unverified_zero_candidate",
+            "held_conflicting_values", "held_duplicate_observations", "held_malformed_values",
+        ), 0)
+        out.update(self.counts)
+        out["unique_native_identities"] = len(self.identities)
+        for obs in self.identities.values():
+            if obs["entries"] > 1:
+                out["duplicate_native_identities"] += 1
+            if obs["fields"] == 0:
+                out["no_explicit_field"] += 1
+            elif len(obs["values"]) > 1:
+                out["held_conflicting_values"] += 1
+            elif obs["entries"] > 1 or obs["fields"] > 1:
+                out["held_duplicate_observations"] += 1
+            elif obs["malformed"]:
+                out["held_malformed_values"] += 1
+            else:
+                out["unverified_single_candidate"] += 1
+                if obs["values"] == {0}:
+                    out["unverified_zero_candidate"] += 1
+        return {"probe": "espn_explicit_minutes", "semantics": "UNVERIFIED", **out}
+
+
+def rows_from_summary(js, event, league_name, minutes_diagnostic=None):
     out = []
     rosters = (js or {}).get("rosters") or []
     names = [((r.get("team") or {}).get("displayName") or "") for r in rosters]
@@ -135,6 +229,8 @@ def rows_from_summary(js, event, league_name):
                 if str((c.get("team") or {}).get("id") or "") == tid and c.get("homeAway") in ("home", "away"):
                     side = c["homeAway"]
         for p in ros.get("roster") or []:
+            if minutes_diagnostic is not None:
+                minutes_diagnostic.observe(event.get("id"), p)
             ath = p.get("athlete") or {}
             stats = {s.get("name"): s.get("value") for s in (p.get("stats") or []) if s.get("name")}
             if not stats or float(stats.get("appearances") or 0) < 1:
@@ -154,6 +250,13 @@ def rows_from_summary(js, event, league_name):
             minutes = minutes_from_entry(p, end_minute)
             if minutes is not None:
                 row["minutes"] = minutes
+            if minutes_diagnostic is not None:
+                if minutes is None:
+                    minutes_diagnostic.counts["derived_missing_rows"] += 1
+                else:
+                    minutes_diagnostic.counts["derived_rows"] += 1
+                    if minutes == 0:
+                        minutes_diagnostic.counts["derived_zero_rows"] += 1
             out.append(row)
     return out
 
@@ -185,6 +288,7 @@ def main():
     total, events_n, blocked = 0, 0, None
     rows_all = []
     written = 0
+    minutes_diagnostic = ExplicitMinuteDiagnostic()
     try:
         for back in range(START, START + DAYS):
             day_rows = []
@@ -198,7 +302,7 @@ def main():
                     events_n += 1
                     js = get_json(f"{BASE}/{slug}/summary", {"event": ev.get("id")})
                     time.sleep(PAUSE)
-                    day_rows.extend(rows_from_summary(js, ev, name))
+                    day_rows.extend(rows_from_summary(js, ev, name, minutes_diagnostic))
             rows_all.extend(day_rows)
             if not dry:
                 written += upsert(day_rows)  # tageweise speichern, damit ein Abbruch nichts verliert
@@ -208,6 +312,9 @@ def main():
     total = len(rows_all)
     info = {"probe": "espn_player_import", "events": events_n, "rows": total, "written": written, "blocked": blocked}
     print(info)
+    # Log only: do not change existing persisted/imported data or the control receipt.
+    print({**minutes_diagnostic.report(), "scope": "fetched_completed_event_rosters",
+           "blocked": blocked is not None, "events_requested": events_n})
     if SB and SK and not dry:
         try:
             requests.post(f"{SB}/rest/v1/netrattler_card_diag", timeout=15,
