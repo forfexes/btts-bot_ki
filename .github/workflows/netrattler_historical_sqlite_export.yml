@@ -1,14 +1,13 @@
-name: Historical SQLite archive V2 V3 V4 (private only)
+name: Historical SQLite archive (manual, private only)
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/netrattler_historical_sqlite_export.yml'
-      - 'netrattler_historical_sqlite_export.py'
   workflow_dispatch:
     inputs:
       dry_run:
-        description: Count only; no transfer
+        description: Count only; explicitly turn off to export privately
+        type: boolean
+        default: true
+      include_v4:
+        description: Also include both verified V4 odds tables
         type: boolean
         default: false
 permissions:
@@ -22,8 +21,9 @@ jobs:
     timeout-minutes: 40
     env:
       DEST: forfexes/btts-bot
-      TAG: historical-sqlite-before-2025-07-01-v1
-      DRY_RUN: ${{ inputs.dry_run == true && 'true' || 'false' }}
+      TAG: ${{ toJSON(inputs.include_v4) == 'true' && 'historical-sqlite-v1-v4-before-2025-07-01-v2' || 'historical-sqlite-v1-v3-before-2025-07-01-v2' }}
+      INCLUDE_V4: ${{ toJSON(inputs.include_v4) == 'true' && 'true' || 'false' }}
+      DRY_RUN: ${{ toJSON(inputs.dry_run) == 'false' && 'false' || 'true' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -34,6 +34,8 @@ jobs:
           python -m py_compile netrattler_historical_sqlite_export.py
           python netrattler_historical_sqlite_export.py --self-test
       - run: python -m pip install --disable-pip-version-check psycopg2-binary==2.9.10
+      - name: Verify manual archive scope and read-only contracts offline
+        run: python -m unittest -v test_historical_archive_scope
       - name: Verify private repository and transfer access
         if: env.DRY_RUN == 'false'
         env:
@@ -49,14 +51,17 @@ jobs:
           fi
       - name: Read-only repeatable snapshots and deduplication
         env:
+          V1_DATABASE_URL: ${{ secrets.V1_DATABASE_URL }}
           V2_DATABASE_URL: ${{ secrets.V2_DATABASE_URL }}
           V3_DATABASE_URL: ${{ secrets.V3_DATABASE_URL }}
-          V4_DATABASE_URL: ${{ secrets.V4_DATABASE_URL }}
+          V4_DATABASE_URL: ${{ inputs.include_v4 && secrets.V4_DATABASE_URL || '' }}
         run: |
+          args=()
+          if [ "$INCLUDE_V4" = true ]; then args+=(--include-v4); fi
           if [ "$DRY_RUN" = true ]; then
-            python netrattler_historical_sqlite_export.py --dry-run
+            python netrattler_historical_sqlite_export.py --dry-run "${args[@]}"
           else
-            python netrattler_historical_sqlite_export.py
+            python netrattler_historical_sqlite_export.py --export "${args[@]}"
           fi
       - name: Upload only to private draft release, verify download, then publish
         if: env.DRY_RUN == 'false'
@@ -65,7 +70,7 @@ jobs:
         run: |
           set -eu
           test "$(gh api "repos/$DEST" --jq .private)" = true
-          gh release create "$TAG" private-historical-export/historical.sqlite private-historical-export/manifest.json --repo "$DEST" --draft --target main --title "Historical SQLite before July 2025" --notes "Read-only V2/V3/V4 export. Original source keys and metadata preserved; no source rows deleted."
+          gh release create "$TAG" private-historical-export/historical.sqlite private-historical-export/manifest.json --repo "$DEST" --draft --target main --title "Historical SQLite before July 2025" --notes "Read-only scoped export; manifest records selected source scope. Original source keys and metadata preserved; no source rows deleted."
           gh release download "$TAG" --repo "$DEST" --dir private-historical-verify
           cmp private-historical-export/historical.sqlite private-historical-verify/historical.sqlite
           cmp private-historical-export/manifest.json private-historical-verify/manifest.json

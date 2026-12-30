@@ -1,0 +1,26 @@
+name: Historical archive scope offline QA
+on:
+  pull_request:
+    paths:
+      - netrattler_historical_sqlite_export.py
+      - test_historical_archive_scope.py
+      - .github/workflows/netrattler_historical_sqlite_export.yml
+      - .github/workflows/netrattler_historical_archive_scope_qa.yml
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install --disable-pip-version-check psycopg2-binary==2.9.10
+      - run: |
+          python -m py_compile netrattler_historical_sqlite_export.py
+          python netrattler_historical_sqlite_export.py --self-test
+          python -m unittest -v test_historical_archive_scope
