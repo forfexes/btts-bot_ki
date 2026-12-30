@@ -291,6 +291,18 @@ def rapid_candidate_days(own: Dict[str, Set[Tuple[str, str]]], found: List[Dict[
                   and any(not select_rows(found, [(h, a, False)]) for h, a in pairs))
 
 
+def held_score_conflict(day: str, home: str, away: str,
+                        held: List[Tuple[str, Dict[str, Any]]]) -> bool:
+    """Match the same ordered pair on the complete D±1 backfill window."""
+    try:
+        base = datetime.fromisoformat(day).date()
+    except (TypeError, ValueError):
+        return True
+    adjacent = {(base + timedelta(days=offset)).isoformat() for offset in (-1, 0, 1)}
+    return any(fetch_day in adjacent and team_match(home, row.get("home_team")) and
+               team_match(away, row.get("away_team")) for fetch_day, row in held)
+
+
 def rotate_days(days: List[str], limit: int, ordinal: int) -> List[str]:
     """Deterministic rotating slice so unresolvable days cannot starve others."""
     days = sorted(set(days))
@@ -405,6 +417,7 @@ def run() -> Dict[str, int]:
     apif_budget = APIF_MAX_DAYS
     apif_transport = apif.make_transport(apif_budget)
     found_all: List[Dict[str, Any]] = []
+    held_score_conflicts: List[Tuple[str, Dict[str, Any]]] = []
     for day in sorted(by_day):
         if day >= today:
             continue
@@ -426,19 +439,45 @@ def run() -> Dict[str, int]:
             stats["stored"] = stats.get("stored", 0) + len(extra)
             hits = hits + extra
             rest = unmatched([r for r, _ in hits], rest)
+        # Free scoreboard first. Its FT-only result must not suppress an
+        # existing paid fallback for a tip requiring measured halftime scores.
+        provisional_espn = []
+        if rest and ESPN_FALLBACK:
+            complete = []
+            for row, need_ht in select_rows(espn_day(day), rest):
+                if not need_ht or all(type(row.get(k)) is int and row[k] >= 0 for k in ("ht_home", "ht_away")):
+                    complete.append((row, need_ht))
+                else:
+                    provisional_espn.append({k: v for k, v in row.items() if k not in ("ht_home", "ht_away")})
+            stats["espn"] = stats.get("espn", 0) + len(complete)
+            hits += complete
+            rest = unmatched([r for r, _ in hits], rest)
+            time.sleep(0.5)
+        apif_hits = []
         if rest and apif_budget > 0 and not apif_transport.guard.stopped and day >= (datetime.now(timezone.utc).date() - timedelta(days=APIF_LOOKBACK_DAYS)).isoformat():  # explicit account-plan lookback
             apif_budget -= 1
             alt = apif.fetch_day(day, apif_transport)
-            extra = select_rows(alt, rest)
-            stats["apif"] = stats.get("apif", 0) + len(extra)
-            hits = hits + extra
+            apif_hits = select_rows(alt, rest)
+            stats["apif"] = stats.get("apif", 0) + len(apif_hits)
+        # Both sources were already fetched for HT-required pairs. A conflicting
+        # result must not become a settlement via source order.
+        rejected_apif = set()
+        for row in provisional_espn:
+            covered = [w for w in rest if select_rows([row], [w])]
+            same = [(i, r) for i, (r, _) in enumerate(apif_hits)
+                    if any(select_rows([r], [w]) for w in covered)]
+            if not same:
+                extra = select_rows([row], rest)
+                stats["espn"] = stats.get("espn", 0) + len(extra)
+                hits += extra
+            elif len(same) != 1 or any(
+                    (r.get("home_score"), r.get("away_score")) !=
+                    (row.get("home_score"), row.get("away_score")) for _, r in same):
+                rejected_apif.update(i for i, _ in same)
+                held_score_conflicts.extend((day, r) for r in [row] + [r for _, r in same])
+                stats["espn_apif_conflict_held"] = stats.get("espn_apif_conflict_held", 0) + 1
+        hits += [hit for i, hit in enumerate(apif_hits) if i not in rejected_apif]
         rest = unmatched([r for r, _ in hits], rest)
-        if rest and ESPN_FALLBACK:
-            extra = select_rows(espn_day(day), rest)
-            stats["espn"] = stats.get("espn", 0) + len(extra)
-            hits = hits + extra
-            rest = unmatched([r for r, _ in hits], rest)
-            time.sleep(0.5)
         stats.setdefault("unmatched", []).extend(f"{day} {h} vs {a}" for h, a, _ in rest[:6])
         found_all.extend(r for r, _ in hits)
         save = []
@@ -462,11 +501,20 @@ def run() -> Dict[str, int]:
         time.sleep(0.3)
     # Last resort, rate limited (free plan): only real match days; older tips remain PENDING.
     today_date = datetime.now(timezone.utc).date()
-    candidates = rapid_candidate_days(own, found_all, today_date)
+    # A conflict on an adjacent provider day also holds the original tip pair.
+    # Keep the fetch day in the conflict record; do not trust a mislabeled row date.
+    rapid_own = {day: {(h, a) for h, a in pairs if not
+            held_score_conflict(day, h, a, held_score_conflicts)}
+        for day, pairs in own.items()}
+    candidates = rapid_candidate_days(rapid_own, found_all, today_date)
     for day in rotate_days(candidates, RAPID_MAX_DAYS, rotation_slot()):
-        wanted = [(h, a, False) for h, a in sorted(own[day])]
+        wanted = [(h, a, False) for h, a in sorted(rapid_own[day])]
         rows = rapid.fetch_day(day)
-        extra = select_rows(rows, wanted)
+        extra = select_rows([row for row in rows if isinstance(row, dict)
+                             and row.get("match_date") == day], wanted)
+        extra = [(row, need) for row, need in extra if not
+                 held_score_conflict(day, row.get("home_team"), row.get("away_team"),
+                                     held_score_conflicts)]
         stats["rapid"] = stats.get("rapid", 0) + len(extra)
         stats["rapid_day"], stats["rapid_rows"] = day, len(rows)
         save = []

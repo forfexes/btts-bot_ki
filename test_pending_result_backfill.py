@@ -158,3 +158,150 @@ class DeepWindowAndEspnTests(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 
+
+def test_free_espn_priority_preserves_paid_halftime_and_native_rows(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    day=(datetime.now(timezone.utc).date()-timedelta(days=1)).isoformat()
+    base={'match_date':day,'home_team':'Arsenal','away_team':'Leeds United','home_score':2,'away_score':1,'status':'finished'}
+    espn={**base,'source':'espn','event_id':'E7'}
+    paid={**base,'source':'apifootball','event_id':'A7','ht_home':0,'ht_away':0}
+    cases=[
+        ([False],[espn],[paid],['espn'],[espn]),
+        ([True],[espn],[paid],['espn','apif'],[paid]),
+        ([True],[espn],[],['espn','apif'],[espn]),
+        ([True],[{**espn,'ht_home':0,'ht_away':0}],[paid],['espn'],[{**espn,'ht_home':0,'ht_away':0}]),
+        ([False],[espn,{**espn,'event_id':'E8'}],[paid],['espn','apif'],[paid]),
+        ([False,True],[espn],[paid],['espn','apif'],[paid]),
+        ([True],[{**espn,'ht_home':False,'ht_away':0}],[paid],['espn','apif'],[paid]),
+        ([True],[{**espn,'ht_home':False,'ht_away':0}],[],['espn','apif'],[espn]),
+        ([True],[{**espn,'home_score':3}],[paid],['espn','apif'],[]),
+    ]
+    monkeypatch.setattr(m,'SB','https://offline.invalid'); monkeypatch.setattr(m,'SK','offline')
+    monkeypatch.setenv('API_FOOTBALL_KEYS','offline')
+    monkeypatch.setattr(m,'APIF_MAX_DAYS',4); monkeypatch.setattr(m,'APIF_LOOKBACK_DAYS',2)
+    monkeypatch.setattr(m,'ESPN_FALLBACK',True); monkeypatch.setattr(m,'RAPID_MAX_DAYS',0)
+    monkeypatch.setattr(m,'DEEP_MAX_DAYS',0)
+    monkeypatch.setattr(m.fr,'_fetch_json',lambda *a,**k:None)
+    monkeypatch.setattr(m,'stored_day',lambda *a:[])
+    monkeypatch.setattr(m.time,'sleep',lambda *a:None)
+    monkeypatch.setattr(m.requests,'get',lambda *a,**k: (_ for _ in ()).throw(AssertionError('network forbidden')))
+    monkeypatch.setattr(m.requests,'post',lambda *a,**k:None)
+    monkeypatch.setattr(m.fr,'fetch_halftime',lambda *a: (_ for _ in ()).throw(AssertionError('foreign source halftime lookup')))
+    for needs,free,alt,expected_order,expected_saved in cases:
+        order=[]; saved=[]
+        tip={'market':'btts_ht' if any(needs) else 'btts','match':'Arsenal vs Leeds United','date':day}
+        monkeypatch.setattr(m,'pending_tips',lambda *a,**k:[tip])
+        monkeypatch.setattr(m,'plan',lambda *a:{day:[('Arsenal','Leeds United',need) for need in needs]})
+        monkeypatch.setattr(m,'espn_day',lambda d: order.append('espn') or free)
+        monkeypatch.setattr(m.apif,'fetch_day',lambda d,t: order.append('apif') or alt)
+        monkeypatch.setattr(m.fr,'persist',lambda rows:saved.extend(rows) or len(rows))
+        result=m.run()
+        assert order==expected_order
+        assert saved==expected_saved
+        assert result['saved']==len(expected_saved)
+
+def test_conflict_held_even_when_rapid_called_for_other_pair(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    day=(datetime.now(timezone.utc).date()-timedelta(days=1)).isoformat()
+    def row(src, eid, h, a, hs, aw):
+        return dict(source=src,event_id=eid,match_date=day,home_team=h,away_team=a,
+                    home_score=hs,away_score=aw,status='finished')
+    bad_espn=row('espn','E1','Arsenal','Leeds United',2,1)
+    bad_apif={**row('apifootball','A1','Arsenal','Leeds United',1,1),'ht_home':0,'ht_away':0}
+    bad_rapid=row('rapidapi','R1','Arsenal','Leeds United',2,1)
+    good_rapid=row('rapidapi','R2','Chelsea','Fulham',3,1)
+    tips=[{'market':'btts_ht','match':'Arsenal vs Leeds United','date':day},
+          {'market':'over25','match':'Chelsea vs Fulham','date':day}]
+    saved=[]; rapid_days=[]
+    for name,val in dict(SB='https://offline.invalid',SK='offline',APIF_MAX_DAYS=3,
+                         APIF_LOOKBACK_DAYS=2,ESPN_FALLBACK=True,RAPID_MAX_DAYS=1,
+                         DEEP_MAX_DAYS=0).items():
+        monkeypatch.setattr(m,name,val)
+    monkeypatch.setenv('API_FOOTBALL_KEYS','offline')
+    monkeypatch.setattr(m,'pending_tips',lambda *a,**k:tips)
+    monkeypatch.setattr(m,'plan',lambda *a:{day:[('Arsenal','Leeds United',True),('Chelsea','Fulham',False)]})
+    monkeypatch.setattr(m.fr,'_fetch_json',lambda *a,**k:None)
+    monkeypatch.setattr(m,'stored_day',lambda *a:[])
+    monkeypatch.setattr(m.time,'sleep',lambda *a:None)
+    monkeypatch.setattr(m.requests,'post',lambda *a,**k:None)
+    monkeypatch.setattr(m,'espn_day',lambda _: [bad_espn])
+    monkeypatch.setattr(m.apif,'fetch_day',lambda *a:[bad_apif])
+    monkeypatch.setattr(m.rapid,'fetch_day',lambda d:rapid_days.append(d) or [bad_rapid,good_rapid])
+    monkeypatch.setattr(m.fr,'persist',lambda rows:saved.extend(rows) or len(rows))
+    result=m.run()
+    assert rapid_days==[day]
+    assert saved==[good_rapid]
+    assert result['espn_apif_conflict_held']==1
+
+
+def test_rapid_conflict_window_with_real_plan_and_exact_fetch_day(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc).date()
+    def iso(offset):
+        return (now + timedelta(days=offset)).isoformat()
+    def row(src, eid, day, h, a, hs, aw):
+        return dict(source=src,event_id=eid,match_date=day,home_team=h,away_team=a,
+                    home_score=hs,away_score=aw,status="finished")
+    def forbidden(*a, **k):
+        raise AssertionError("offline network forbidden")
+    for name,val in dict(SB="https://offline.invalid",SK="offline",APIF_MAX_DAYS=10,
+                         APIF_LOOKBACK_DAYS=5,ESPN_FALLBACK=True,RAPID_MAX_DAYS=1,
+                         DEEP_MAX_DAYS=0).items():
+        monkeypatch.setattr(m,name,val)
+    monkeypatch.setenv("API_FOOTBALL_KEYS","offline")
+    monkeypatch.setattr(m.fr,"_fetch_json",lambda *a,**k:None)
+    monkeypatch.setattr(m,"stored_day",lambda *a:[])
+    monkeypatch.setattr(m.time,"sleep",lambda *a:None)
+    monkeypatch.setattr(m.requests,"get",forbidden)
+    monkeypatch.setattr(m.requests,"post",lambda *a,**k:None)
+    monkeypatch.setattr(m.fr,"fetch_halftime",forbidden)
+
+    # D-1, D, D+1 are all in the actual plan() window for each pending tip.
+    for conflict_offset in (-3,-2,-1):
+        tip_day = iso(-2)
+        conflict_day = iso(conflict_offset)
+        tips = [
+            {"market":"btts_ht","match":"Arsenal vs Leeds United","date":tip_day},
+            {"market":"over25","match":"Chelsea vs Fulham","date":tip_day},
+            {"market":"over25","match":"Everton vs Liverpool","date":tip_day},
+        ]
+        saved, rapid_days = [], []
+        bad_espn = row("espn","E1",conflict_day,"Arsenal","Leeds United",2,1)
+        bad_apif = {**row("apifootball","A1",conflict_day,"Arsenal","Leeds United",1,1),
+                    "ht_home":0,"ht_away":0}
+        bad_rapid = row("rapidapi","R1",tip_day,"Arsenal","Leeds United",2,1)
+        good_rapid = row("rapidapi","R2",tip_day,"Chelsea","Fulham",3,1)
+        # A returned row may not be admitted under a different fetch-day label.
+        mislabeled = row("rapidapi","R3",iso(-1),"Everton","Liverpool",3,1)
+        monkeypatch.setattr(m,"pending_tips",lambda *a,**k:tips)
+        monkeypatch.setattr(m,"espn_day",lambda d: [bad_espn] if d==conflict_day else [])
+        monkeypatch.setattr(m.apif,"fetch_day",lambda d,t: [bad_apif] if d==conflict_day else [])
+        monkeypatch.setattr(m.rapid,"fetch_day",lambda d:rapid_days.append(d) or [bad_rapid,good_rapid,mislabeled])
+        monkeypatch.setattr(m.fr,"persist",lambda rows:saved.extend(rows) or len(rows))
+        result=m.run()
+        assert rapid_days==[tip_day]
+        assert saved==[good_rapid]
+        assert result["espn_apif_conflict_held"]==1
+
+    # Same clubs on an independent date outside the conflicting D±1 window
+    # are not held. Only that date may use the existing Rapid slot.
+    tip_day, conflict_day, other_day = iso(-3), iso(-4), iso(-1)
+    tips=[
+        {"market":"btts_ht","match":"Arsenal vs Leeds United","date":tip_day},
+        {"market":"over25","match":"Arsenal vs Leeds United","date":other_day},
+    ]
+    bad_espn=row("espn","E1",conflict_day,"Arsenal","Leeds United",2,1)
+    bad_apif={**row("apifootball","A1",conflict_day,"Arsenal","Leeds United",1,1),
+              "ht_home":0,"ht_away":0}
+    unrelated=row("rapidapi","R4",other_day,"Arsenal","Leeds United",4,1)
+    saved, rapid_days=[],[]
+    monkeypatch.setattr(m,"pending_tips",lambda *a,**k:tips)
+    monkeypatch.setattr(m,"espn_day",lambda d: [bad_espn] if d==conflict_day else [])
+    monkeypatch.setattr(m.apif,"fetch_day",lambda d,t: [bad_apif] if d==conflict_day else [])
+    monkeypatch.setattr(m.rapid,"fetch_day",lambda d:rapid_days.append(d) or [unrelated])
+    monkeypatch.setattr(m.fr,"persist",lambda rows:saved.extend(rows) or len(rows))
+    result=m.run()
+    assert rapid_days==[other_day]
+    assert saved==[unrelated]
+    assert result["espn_apif_conflict_held"]==1
