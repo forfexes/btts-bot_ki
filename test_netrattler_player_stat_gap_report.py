@@ -64,6 +64,16 @@ class Test(unittest.TestCase):
   simulate(500,lambda off,p,cr:([data[0]]+p[1:] if off else p,cr))
   with self.assertRaises(RuntimeError):g.fetch_all()
 class Extra(unittest.TestCase):
+ def test_unknown_source_bad_fixture_does_not_veto_other_namespace(self):
+  fpl=row("26-27-prem-a-vs-b",source="fplci")
+  unknown=row("espn-1",source=None)
+  c,u=g.split_rows([fpl,unknown])
+  self.assertEqual(len(c),1)
+  self.assertEqual(c[0]["source"],"fplci")
+  self.assertEqual(len(u),1)
+  c,u=g.split_rows([fpl,row("espn-1",source="fplci")])
+  self.assertEqual(c,[])
+  self.assertEqual(len(u),2)
  def test_distinct_fixture_dates_block_all_affected_cohorts(self):
   c,u=g.split_rows([row(),row(pid="2",day="2026-10-02")])
   self.assertEqual(c,[])

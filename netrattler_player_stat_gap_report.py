@@ -99,7 +99,12 @@ def unique_games(rows):
             unclear.append((r, "native_identitaet_fehlt"))
             # Unidentified fixture for otherwise known player can obscure L15.
             p, pid = _source(r), _id(r.get("player_id"))
-            if p and pid and (p != "fplci" or _day(day)):
+            # An omitted source only has the existing FPLCI convention;
+            # never withhold a FPLCI ID on the strength of a malformed
+            # source-less ESPN/APIF fixture. An explicit source can veto.
+            explicit = r.get("source") not in (None, "")
+            if (p and pid and (p != "fplci" or _day(day))
+                    and (explicit or _identity({**r, "player_id": "1"}))):
                 blocked.add((p, season_of(day) if p == "fplci" else "", pid))
             continue
         cohort, fixture = identity
