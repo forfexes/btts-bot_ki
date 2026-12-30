@@ -40,4 +40,5 @@ jobs:
           t.test_exact_quarantine_and_native_separation()
           t.test_strict_native_inputs()
           t.test_optional_runtime_observation()
+          t.test_first_observed_reason_order_and_day_collision()
           PY

@@ -2,6 +2,7 @@
 import datetime as dt
 import copy
 import io
+from itertools import permutations
 from contextlib import redirect_stdout
 import json
 import os
@@ -45,11 +46,11 @@ def test_exact_quarantine_and_native_separation():
     assert "cross_provider_unbound=15" in log
     base=a.audit(raw,keys,as_of=D,complete_snapshot=True,canonical_inventory_complete=True)
     assert base["withheld_cross_provider_keys"]==15 and base["cross_provider_existing"]==5 and base["cross_provider_missing"]==10
-    assert base["withheld_by_exact_writer_reason"]=={"cross_provider_unbound":{"total":15,"existing":5,"missing":10}}
+    assert base["withheld_by_first_observed_writer_reason"]=={"cross_provider_unbound":{"total":15,"existing":5,"missing":10}}
     assert base["current_writer_accepted_keys"]==0
     unknown=a.audit(raw,keys,as_of=D,complete_snapshot=True)
     assert unknown["canonical_presence_verified"] is False and unknown["cross_provider_missing"] is None
-    assert unknown["withheld_by_exact_writer_reason"]=={"cross_provider_unbound":{"total":15,"existing":None,"missing":None}}
+    assert unknown["withheld_by_first_observed_writer_reason"]=={"cross_provider_unbound":{"total":15,"existing":None,"missing":None}}
     observed=a.audit_observed(raw,kept,{"quarantined_key_reasons":reasons},as_of=D,complete_snapshot=True)
     assert observed==unknown
     partial=a.audit_observed(raw,kept,{"quarantined_key_reasons":reasons},as_of=D,run_local_observation=True)
@@ -130,8 +131,27 @@ def test_optional_runtime_observation():
             assert "writer unchanged" in log.getvalue()
 
 
+def test_first_observed_reason_order_and_day_collision():
+    d=D-dt.timedelta(days=1)
+    raw=[row("apif",42,123,d),row("apif",43,123,d),row("apif",42,456,d)]
+    first=set()
+    for order in permutations(raw):
+        snap=copy.deepcopy(list(order)); before=copy.deepcopy(snap)
+        reasons,kept,_=_observed(snap)
+        assert snap==before and not kept and len(reasons)==1
+        first.update(reasons.values())
+        out=a.audit(snap,as_of=D,complete_snapshot=True)
+        assert out["withheld_keys"]==1
+        apif=out["native_only"]["by_source"]["apif"]
+        assert apif["observed_distinct_native_fixtures"]==2
+        assert apif["observed_distinct_native_players"]==2
+        assert apif["observed_native_player_day_collisions"]==1
+    assert first=={"native_fixture_conflict","native_player_conflict"}
+
+
 if __name__=="__main__":
     test_exact_quarantine_and_native_separation()
     test_strict_native_inputs()
     test_optional_runtime_observation()
+    test_first_observed_reason_order_and_day_collision()
     print("PASS exact writer reasons, unchanged default output/logs, native-only validity and aggregate recovery audit")

@@ -88,9 +88,25 @@ def _native_audit(rows, as_of, *, coverage_verified):
             invalid_fixture_context.add(fixture_key)
         else:
             fixture_contexts[fixture_key].add(context)
+    # Counts reflect only provider-native identities observed in this snapshot.
+    native_fixtures=defaultdict(set)
+    native_players=defaultdict(set)
+    native_player_days=defaultdict(set)
+    for (provider,season,fixture,player),obs in by_identity.items():
+        native_fixtures[provider].add((season,fixture))
+        native_players[provider].add((season,player))
+        for raw in obs:
+            native_player_days[(provider,season,player,raw["match_date"])].add(fixture)
     cohorts=defaultdict(list)
     conflicted_cohorts=set()
     summary=defaultdict(Counter)
+    for provider in native_fixtures:
+        summary[provider]["observed_distinct_native_fixtures"]=len(native_fixtures[provider])
+        summary[provider]["observed_distinct_native_players"]=len(native_players[provider])
+        summary[provider]["observed_native_player_day_collisions"]=0
+    for (provider,_,_,_), fixtures in native_player_days.items():
+        if len(fixtures)>1:
+            summary[provider]["observed_native_player_day_collisions"]+=1
     bad_fixtures=invalid_fixture_context | {k for k,v in fixture_contexts.items() if len(v)!=1}
     for provider,_,_ in bad_fixtures:
         summary[provider]["conflicted_or_incomplete_native_fixtures"]+=1
@@ -185,6 +201,8 @@ def audit_observed(raw_snapshot, accepted_rows, diagnostics, *, as_of,
     accepted={_synthetic_key(r) for r in accepted_rows}
     if len(accepted)!=len(accepted_rows):
         raise ValueError("duplicate writer keys")
+    # These are the writer's *first observed* reasons after salvage and overrides,
+    # not an order-independent enumeration of all underlying conflicts.
     withheld_reasons={(key,day+":"+key):reason for (key,day),reason in diagnostics["quarantined_key_reasons"].items()}
     withheld=set(withheld_reasons)
     if accepted & withheld:
@@ -217,7 +235,7 @@ def audit_observed(raw_snapshot, accepted_rows, diagnostics, *, as_of,
         "withheld_missing":missing(withheld),
         "withheld_cross_provider_keys":len(cross),"cross_provider_existing":present(cross),
         "cross_provider_missing":missing(cross),
-        "withheld_by_exact_writer_reason":{k:dict(v) for k,v in sorted(by_reason.items())},
+        "withheld_by_first_observed_writer_reason":{k:dict(v) for k,v in sorted(by_reason.items())},
         "other_withheld_keys":len(withheld-cross),
         "native_observation_scope":"independent source only; no final/quote/crosswalk proof",
         "native_only":_native_audit(past,as_of,coverage_verified=complete_snapshot is True),
