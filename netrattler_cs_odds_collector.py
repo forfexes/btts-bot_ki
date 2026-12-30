@@ -1,6 +1,7 @@
 """Sammelt echte Exact-Score-Quoten (API-Football, bet=10) als Snapshots in netrattler_cs_odds
 und traegt spaeter die Endstaende nach. Erzeugt keine Tipps und sendet nichts."""
 import os, time, requests
+import re
 from datetime import datetime, timedelta, timezone
 
 BASE = "https://v3.football.api-sports.io"
@@ -251,15 +252,47 @@ class Collector:
         print("22bet Exact-Score ergaenzt:", added, "von", len(rows), flush=True)
         return added
 
+    def _pending_snapshots(self, cutoff):
+        """Finish the ordered read before any provider calls or writes.
+
+        PostgREST can return fewer than the requested 2000 rows. A fixture
+        with incompatible identities on different pages must stay blocked.
+        """
+        rows = []
+        total = None
+        for _ in range(50):
+            r = requests.get(self.sb + "/rest/v1/netrattler_cs_odds",
+                             headers={**self.h, "Prefer": "count=exact"}, timeout=60,
+                             params={"select": "fixture_id,kickoff,league_id,home,away",
+                                     "ft_home": "is.null", "ft_away": "is.null",
+                                     "kickoff": f"lt.{cutoff.isoformat()}", "limit": 2000,
+                                     "order": "fixture_id.asc,captured_at.asc", "offset": len(rows)})
+            r.raise_for_status()
+            page = r.json()
+            span = r.headers.get("Content-Range", "")
+            if not rows and page == [] and span == "*/0":
+                return []
+            match = re.fullmatch(r"([0-9]+)-([0-9]+)/([0-9]+)", span)
+            if not match or not isinstance(page, list) or not page:
+                break
+            first, last, count = map(int, match.groups())
+            if (first != len(rows) or last != first + len(page) - 1 or last >= count
+                    or (total is not None and total != count)):
+                break
+            total = count
+            rows.extend(page)
+            if len(rows) == total:
+                return rows
+        print("CS_RESULT_READ_INCOMPLETE: skipped provider requests and updates", flush=True)
+        return None
+
     def results(self):
         cutoff = datetime.now(timezone.utc) - timedelta(hours=3)
-        r = requests.get(self.sb + "/rest/v1/netrattler_cs_odds", headers=self.h, timeout=60,
-                         params={"select": "fixture_id,kickoff,league_id,home,away",
-                                 "ft_home": "is.null", "ft_away": "is.null",
-                                 "kickoff": f"lt.{cutoff.isoformat()}", "limit": 2000})
-        r.raise_for_status()
+        rows = self._pending_snapshots(cutoff)
+        if rows is None:
+            return 0
         expected = {}
-        for row in r.json():
+        for row in rows:
             if not isinstance(row, dict) or not _positive_id(row.get("fixture_id")):
                 continue
             fid = row["fixture_id"]
@@ -272,6 +305,8 @@ class Collector:
             else:
                 expected[fid] = identity
         ids = sorted(fid for fid, identity in expected.items() if identity is not None)
+        print(f"CS_RESULT_INPUT snapshots={len(rows)} fixtures={len(expected)} "
+              f"eligible={len(ids)} blocked={len(expected) - len(ids)}", flush=True)
         done = 0
         for i in range(0, len(ids), 20):
             batch = ids[i:i + 20]

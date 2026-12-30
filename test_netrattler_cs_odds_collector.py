@@ -67,6 +67,8 @@ def _run_results(monkeypatch, rows, response):
         def raise_for_status(self):
             pass
 
+        headers = {"Content-Range": f"0-{len(rows)-1}/{len(rows)}"}
+
         def json(self):
             return rows
 
@@ -214,3 +216,44 @@ def test_optional_source_hard_denials_stop_before_parse_or_other_requests(monkey
             assert get.call_count == 1
             assert c.add_x1(rows) == 0 and rows == before
             assert get.call_count == 1
+
+
+def _paged_run(monkeypatch, pages):
+    import netrattler_cs_odds_collector as m
+    from unittest.mock import Mock
+    replies = []
+    for rows, span in pages:
+        reply = Mock(headers={"Content-Range": span})
+        reply.json.return_value = rows
+        replies.append(reply)
+    get, patch = Mock(side_effect=replies), Mock()
+    monkeypatch.setattr(m.requests, "get", get)
+    monkeypatch.setattr(m.requests, "patch", patch)
+    c = m.Collector.__new__(m.Collector)
+    c.sb, c.h = "test", {}
+    c.api = Mock(return_value={"response": [_cs_provider_result(1), _cs_provider_result(2)]})
+    return c.results(), get, c.api, patch
+
+
+def test_page_cap_does_not_hide_conflicting_identity_or_next_fixture(monkeypatch):
+    pages = [([_cs_result_row()] * 1000, "0-999/1002"),
+             ([_cs_result_row(away="Changed"), _cs_result_row(2)], "1000-1001/1002")]
+    count, get, api, patch = _paged_run(monkeypatch, pages)
+    api.assert_called_once_with("/fixtures", {"ids": "2"})
+    assert count == 1 and patch.call_args.kwargs["params"]["fixture_id"] == "eq.2"
+    assert [call.kwargs["params"]["offset"] for call in get.call_args_list] == [0, 1000]
+    assert all(call.kwargs["headers"]["Prefer"] == "count=exact" for call in get.call_args_list)
+    assert all(call.kwargs["params"]["order"] == "fixture_id.asc,captured_at.asc"
+               for call in get.call_args_list)
+
+
+def test_invalid_or_changing_page_set_blocks_all_provider_and_patch_calls(monkeypatch):
+    for tail in ("0-0/2", "1-1/3", "1-1/*", "1-2/2", "", "1-1/1"):
+        pages = [([_cs_result_row()], "0-0/2"), ([_cs_result_row(2)], tail)]
+        count, get, api, patch = _paged_run(monkeypatch, pages)
+        assert count == 0 and not api.called and not patch.called
+
+
+def test_empty_snapshot_set_costs_no_provider_call(monkeypatch):
+    count, get, api, patch = _paged_run(monkeypatch, [([], "*/0")])
+    assert count == 0 and get.call_count == 1 and not api.called and not patch.called
