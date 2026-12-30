@@ -146,11 +146,17 @@ def main():
     if not pairs:
         print(f"API-Calls 0 | verified candidate rows 0 | dry_run={DRY}")
         return
+    days = sorted(pairs)[:max(0,MAX_CALLS)]
+    # Preserve the original whole inventory cohort. A status request plus
+    # every selected date must fit; shrinking the cohort could hide conflicts.
+    minimum_calls = len(days) + 1 if days else 0
+    if not days or minimum_calls > MAX_CALLS:
+        print(f"API quota preflight: selected_days={len(days)} minimum_calls={minimum_calls} cap={MAX_CALLS}; no patch | API-Calls 0")
+        return
     ak = next(k.strip() for k in os.environ["API_FOOTBALL_KEYS"].replace("\n",",").split(",") if k.strip())
     transport = ResultTransport(ak, MAX_CALLS, timeout=40)
     calls = candidates = nomatch = 0
     inventory, conflicts = {}, set()
-    days = sorted(pairs)[:max(0,MAX_CALLS)]
     # Inventory every selected day before any PATCH, so a later conflicting
     # native copy can never invalidate a row that was already changed.
     for day in days:

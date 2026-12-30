@@ -23,7 +23,7 @@ def envelope(rows,**kw):
                 paging={"current":1,"total":1},response=rows) | kw
 
 
-def cycle(monkeypatch, rows, body, dry=False, status=200, cap=300, anomaly_at=None):
+def cycle(monkeypatch, rows, body, dry=False, status=200, cap=300, anomaly_at=None, expected_provider_paths=None):
     writes,reads=[],[]
     def reply(body,status=200):
         return SimpleNamespace(json=lambda:body,ok=200<=status<300,status_code=status,raise_for_status=lambda:None)
@@ -50,6 +50,8 @@ def cycle(monkeypatch, rows, body, dry=False, status=200, cap=300, anomaly_at=No
     assert len(trace)<=cap
     if trace: assert trace[0]==b.BASE+"/status"
     assert sum(url.endswith('/fixtures') for url in trace)==len(data)
+    if expected_provider_paths is not None:
+        assert [url.removeprefix(b.BASE) for url in trace]==expected_provider_paths
     return data,writes
 
 
@@ -131,9 +133,11 @@ def test_later_native_copy_or_bad_date_cannot_invalidate_earlier_patch(monkeypat
     conflicting=fixture(fixture={"id":123,"status":{"short":"FT"},"date":later+"T20:00:00Z"})
     def response(day):
         return envelope([fixture()]) if day==DAY else envelope([other,conflicting],parameters={"date":later})
-    calls,writes=cycle(monkeypatch,[r1,r2],response)
+    calls,writes=cycle(monkeypatch,[r1,r2],response,cap=3,expected_provider_paths=["/status","/fixtures","/fixtures"])
     assert len(calls)==2 and len(writes)==1
     assert writes[0][1]["params"]["event_id"]=="eq.apif:124"
+    calls,writes=cycle(monkeypatch,[r1,r2],response,cap=2,expected_provider_paths=[])
+    assert not calls and not writes
     def invalid_later(day):
         return envelope([fixture()]) if day==DAY else envelope([other],parameters={"date":later},paging={"current":1,"total":2})
     calls,writes=cycle(monkeypatch,[r1,r2],invalid_later)
@@ -147,9 +151,10 @@ def test_budget_and_quota_anomaly_prevent_all_incomplete_inventory_writes(monkey
     other=fixture(fixture={"id":124,"status":{"short":"FT"},"date":later+"T20:00:00Z"})
     def response(day):
         return envelope([fixture()]) if day==DAY else envelope([other],parameters={"date":later})
-    calls,writes=cycle(monkeypatch,[row()],response,cap=1)
-    assert not calls and not writes
-    calls,writes=cycle(monkeypatch,[row(),r2],response,cap=2)
-    assert len(calls)==1 and not writes
+    for cap, cohort in ((0,[row()]),(1,[row()]),(2,[row(),r2])):
+        calls,writes=cycle(monkeypatch,cohort,response,cap=cap,expected_provider_paths=[])
+        assert not calls and not writes
+    calls,writes=cycle(monkeypatch,[row(),r2],response,cap=3,expected_provider_paths=["/status","/fixtures","/fixtures"])
+    assert len(calls)==len(writes)==2
     calls,writes=cycle(monkeypatch,[row(),r2],response,anomaly_at=2)
     assert len(calls)==2 and not writes
