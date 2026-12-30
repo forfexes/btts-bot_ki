@@ -242,7 +242,7 @@ def _native_measurement_conflict(a, b):
     return type(a) is not type(b) or a != b
 
 
-def build_canonical(rows):
+def build_canonical(rows, diagnostics=None):
     """rows: Rohzeilen aus fplci_player_match -> Liste verschmolzener Log-Zeilen."""
     espn_by_surname = _espn_surname_index(rows)
     # FPL-Spieler-ID ist nur pro Saison gueltig -> Schluessel (Saison, ID); zusaetzlich Kurzname+Verein
@@ -339,6 +339,9 @@ def build_canonical(rows):
             counts[reason] += 1
         print(f"CANONICAL_IDENTITY_QUARANTINE: {len(quarantined)} synthetic keys withheld; first_observed_reason "
               + ", ".join(f"{key}={counts[key]}" for key in sorted(counts)))
+    if diagnostics is not None:
+        # Private local observer for offline audit only; do not log keys or alter writer output.
+        diagnostics["quarantined_key_reasons"] = dict(quarantined)
     return [row for row, _, _ in merged.values()]
 
 
@@ -778,6 +781,28 @@ def _repair_recent_passes(raw,canonical,today):
     return updated
 
 
+def _build_canonical_with_optional_audit(rows):
+    if os.getenv("GAME_LOG_NATIVE_AUDIT") != "1":
+        return build_canonical(rows)
+    diagnostics = {}
+    canonical = build_canonical(rows, diagnostics=diagnostics)
+    try:
+        import json
+        from netrattler_native_recovery_audit import audit_observed
+        # Existing fetch_all is not completeness-proven. Reuse its exact run
+        # observations only; no inventory/provider reads and no model claims.
+        info = audit_observed(rows, canonical, diagnostics,
+                              as_of=datetime.now(timezone.utc).date(),
+                              run_local_observation=True)
+        print("NATIVE_RECOVERY_AUDIT: " + json.dumps(info, sort_keys=True))
+    except Exception:
+        try:
+            print("::warning::native recovery audit unavailable; writer unchanged")
+        except Exception:
+            pass
+    return canonical
+
+
 def main():
     if not SB or not SK:
         print("SUPABASE fehlt"); return 1
@@ -785,7 +810,7 @@ def main():
         rows = fetch_all()
     except QuotaPaused as e:
         print(f"::warning::CAPACITY_PAUSED: {e}"); return 75
-    out = trim_rows(build_canonical(rows), int(os.getenv('GAME_LOG_MAX_GAMES', '25')), int(os.getenv('GAME_LOG_ACTIVE_DAYS', '60')))
+    out = trim_rows(_build_canonical_with_optional_audit(rows), int(os.getenv('GAME_LOG_MAX_GAMES', '25')), int(os.getenv('GAME_LOG_ACTIVE_DAYS', '60')))
     if not out:
         print("NO_CANDIDATES: no player history to sync")
         return 0
