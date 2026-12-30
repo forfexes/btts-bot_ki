@@ -18,9 +18,12 @@ def test_measurement_error_fails_closed(monkeypatch):
     from unittest.mock import Mock
     monkeypatch.setattr(g, "SB", "https://example.invalid")
     monkeypatch.setattr(g, "KEY", "fake")
-    monkeypatch.setattr(g.requests, "post", lambda *a, **k: Mock(ok=False, status_code=500))
+    monkeypatch.setattr("time.sleep", lambda *_: None)
+    post = Mock(return_value=Mock(ok=False, status_code=500))
+    monkeypatch.setattr(g.requests, "post", post)
     with pytest.raises(RuntimeError, match="measurement failed"):
         g.run()
+    assert post.call_count == 3
 
 
 def test_missing_size_is_not_zero(monkeypatch):
@@ -40,5 +43,11 @@ def test_quota_402_pauses_without_error(monkeypatch):
     monkeypatch.setattr(g, "SB", "https://example.invalid")
     monkeypatch.setattr(g, "KEY", "fake")
     monkeypatch.setattr("time.sleep", lambda *_: None)
-    monkeypatch.setattr(g.requests, "post", lambda *a, **k: Mock(ok=False, status_code=402))
-    assert g.run()["quota_paused"] is True
+    for status in (402, 429):
+        post = Mock(return_value=Mock(ok=False, status_code=status))
+        sleep = Mock(side_effect=AssertionError("denials must not sleep or retry"))
+        monkeypatch.setattr("time.sleep", sleep)
+        monkeypatch.setattr(g.requests, "post", post)
+        assert g.run() == {"probe": "storage_guard", "quota_paused": True, "http": status}
+        assert post.call_count == 1
+        sleep.assert_not_called()

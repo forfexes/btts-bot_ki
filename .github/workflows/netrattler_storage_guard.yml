@@ -6,7 +6,9 @@ on:
 permissions:
   contents: read
 env:
-  PYTHONPATH: ${{ github.workspace }}  # sitecustomize: Supabase-Retry (netrattler_quota_retry)
+  PYTHONPATH: ${{ github.workspace }}
+  # This guard owns bounded transient retries; never multiply denied quota calls.
+  NETRATTLER_QUOTA_RETRY: '0'
 jobs:
   guard:
     runs-on: ubuntu-latest
