@@ -552,11 +552,103 @@ def _espn_scoreboard_identity(row):
     return tuple(row[k] for k in ("match_date", "home_team", "away_team", "home_score", "away_score"))
 
 
+def _espn_native_decimal(value):
+    if type(value) is int:
+        if not 0 < value < 10**19:
+            return None
+        value = str(value)
+    return value if type(value) is str and re.fullmatch(r"[1-9][0-9]{0,18}", value) else None
+
+
+def _espn_native_slug(value):
+    return value if type(value) is str and re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,127}", value) else None
+
+
+def _espn_result_provenance(ev, comp, row):
+    """Forward source-only native identity, not a cross-provider league map."""
+    eid = _espn_native_decimal(ev.get("id"))
+    cid = _espn_native_decimal(comp.get("id"))
+    if not eid or eid != cid or eid != row.get("event_id"):
+        return None
+    try:
+        stamps = [datetime.fromisoformat(v.replace("Z", "+00:00")) for v in (ev.get("date"), comp.get("date"))
+                  if isinstance(v, str)]
+        if (len(stamps) != 2 or any(v.tzinfo is None for v in stamps)
+                or stamps[0] != stamps[1] or stamps[0].astimezone(timezone.utc).date().isoformat() != row["match_date"]):
+            return None
+        status = comp.get("status", {}).get("type", {})
+        if status.get("completed") is not True or status.get("name") not in ("STATUS_FULL_TIME", "STATUS_FINAL"):
+            return None
+        competitors = comp.get("competitors")
+        if not isinstance(competitors, list) or len(competitors) != 2 or not all(isinstance(t, dict) for t in competitors):
+            return None
+        sides = {t.get("homeAway"): t for t in competitors}
+        if set(sides) != {"home", "away"}:
+            return None
+        ids = [_espn_native_decimal(sides[side]["team"].get("id")) for side in ("home", "away")]
+        if not all(ids) or ids[0] == ids[1]:
+            return None
+        for side in ("home", "away"):
+            t = sides[side]
+            if (t["team"].get("displayName") != row[side + "_team"]
+                    or _espn_observed_score(t.get("score")) != row[side + "_score"]):
+                return None
+        # A season slug is not the competition identifier (phase names may be
+        # shared by multiple leagues). Only explicitly event-bound league
+        # fields may add a native league ID/slug, and contradictions hold.
+        season_slugs = set()
+        league_ids, league_slugs = set(), set()
+        for obj in (ev, comp):
+            season = obj.get("season")
+            if season is not None:
+                if not isinstance(season, dict):
+                    return None
+                if season.get("slug") is not None:
+                    slug = _espn_native_slug(season["slug"])
+                    if not slug:
+                        return None
+                    season_slugs.add(slug)
+            league = obj.get("league")
+            if league is not None:
+                if not isinstance(league, dict):
+                    return None
+                if league.get("id") is not None:
+                    lid = _espn_native_decimal(league["id"])
+                    if not lid:
+                        return None
+                    league_ids.add(lid)
+                if league.get("slug") is not None:
+                    lslug = _espn_native_slug(league["slug"])
+                    if not lslug:
+                        return None
+                    league_slugs.add(lslug)
+        if len(season_slugs)>1 or len(league_ids)>1 or len(league_slugs)>1:
+            return None
+        if season_slugs and row.get("league") not in ("", next(iter(season_slugs))):
+            return None
+        receipt = {"version":1,"source":"espn","event_id":eid,"competition_event_id":cid,
+                   "kickoff_utc":stamps[0].astimezone(timezone.utc).isoformat(),
+                   "home_team_id":ids[0],"away_team_id":ids[1],
+                   "home_score":row["home_score"],"away_score":row["away_score"],
+                   "final_status":status["name"]}
+        if season_slugs:
+            receipt["season_slug"] = next(iter(season_slugs))
+        if league_ids:
+            receipt["observed_league_id"] = next(iter(league_ids))
+        if league_slugs:
+            receipt["observed_league_slug"] = next(iter(league_slugs))
+        return receipt
+    except (TypeError, ValueError, AttributeError, KeyError, OverflowError):
+        return None
+
+
 def fetch_espn_results(date_str: str) -> List[Dict]:
     """ESPN Scoreboard — measured HT when already present, no more HTTP calls."""
     results = {}
     conflicted = set()
     ambiguous_ht = set()
+    provenance_by_event = {}
+    ambiguous_provenance = set()
     espn_date = date_str.replace("-", "")
     urls = [
         f"https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard?dates={espn_date}",
@@ -626,6 +718,12 @@ def fetch_espn_results(date_str: str) -> List[Dict]:
                     "country": "",
                     "status": "finished",
                 }
+                proof = _espn_result_provenance(ev, comp, row)
+                if ev_id in provenance_by_event:
+                    if proof != provenance_by_event[ev_id]:
+                        ambiguous_provenance.add(ev_id)
+                else:
+                    provenance_by_event[ev_id] = proof
                 prior = results.get(ev_id)
                 if prior is not None:
                     if _espn_scoreboard_identity(prior) != _espn_scoreboard_identity(row):
@@ -645,6 +743,9 @@ def fetch_espn_results(date_str: str) -> List[Dict]:
     for row in rows:
         if row["event_id"] in ambiguous_ht:
             row["ht_home"] = row["ht_away"] = None
+        proof = provenance_by_event.get(row["event_id"])
+        if proof is not None and row["event_id"] not in ambiguous_provenance:
+            row["raw"] = {"espn_result_native_v1":proof}
     print(f"  ✅ ESPN: {len(rows)} Ergebnisse für {date_str}; "
           f"HT gemessen={sum(r['ht_home'] is not None for r in rows)}, "
           f"FT-Konflikte={len(conflicted)}, HT-Konflikte={len(ambiguous_ht)}")
@@ -849,14 +950,25 @@ def scrape_results(date_str: str) -> int:
     # Measured ESPN results are insert-only: a re-scrape cannot replace a
     # previously verified HT or FT. Missing evidence must omit both HT keys,
     # so PostgREST merge updates only supplied columns (never sends NULL HT).
-    measured_espn, other = [], []
+    measured_espn, other, unmeasured_receipts = [], [], []
     for row in unique:
         if row.get("source") != "espn":
             other.append(row)
         elif row.get("ht_home") is not None and row.get("ht_away") is not None:
             measured_espn.append(row)
         else:
-            other.append({k: v for k, v in row.items() if k not in ("ht_home", "ht_away")})
+            base = {k: v for k, v in row.items() if k not in ("ht_home", "ht_away", "raw")}
+            other.append(base)
+            # New receipt rows only. The original raw-less merge still runs
+            # for legitimate FT/status updates; no historical raw overwritten.
+            if isinstance(row.get("raw"), dict) and set(row["raw"]) == {"espn_result_native_v1"}:
+                unmeasured_receipts.append({**base, "raw":row["raw"]})
+    if unmeasured_receipts:
+        try:
+            submitted = _sb_post("match_results", unmeasured_receipts, conflict="source,event_id", ignore_duplicates=True)
+            print(f"  ESPN native receipt submissions acknowledged={submitted} (not inserted count)")
+        except Exception:
+            print("  ESPN native receipt submissions unavailable; preserving ordinary result merge")
     saved = _sb_post("match_results", other, conflict="source,event_id")
     if measured_espn:
         saved += _sb_post("match_results", measured_espn, conflict="source,event_id", ignore_duplicates=True)
