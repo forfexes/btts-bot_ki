@@ -19,7 +19,9 @@ def _selection_ok(market: str, selection: str) -> bool:
     pick = str(selection or "").strip().lower()
     if market == "1x2":
         return pick in {"1", "x", "2"}
-    return pick == "yes" or (pick.startswith("over ") and market in {"over25", "over15_ht"})
+    return (pick == "yes"
+            or (market == "over25" and pick in {"over 2.5", "over 2.5 tore"})
+            or (market == "over15_ht" and pick in {"over 1.5 ht", "over 1.5 tore ht"}))
 
 
 def _card_tip(card: Dict[str, Any]) -> Dict[str, Any] | None:
@@ -36,11 +38,14 @@ def _card_tip(card: Dict[str, Any]) -> Dict[str, Any] | None:
     if not _selection_ok(market, entry.get("tip")):
         return None
     match = str(card.get("match") or entry.get("match") or "")
+    if entry.get("match") and entry["match"] != match:
+        return None
     day = str(entry.get("date") or card.get("card_date") or "")[:10]  # fixture day wins
     if " vs " not in match or not day:
         return None
     return {"market": market, "market_group": market, "tip": str(entry.get("tip")),
             "match": match, "date": day, "league": entry.get("league", ""),
+            "telegram_chat_id": card.get("chat_id"), "telegram_msg_id": card.get("message_id"),
             "odds": entry.get("odds") or entry.get("oddsYes")}
 
 
@@ -65,7 +70,8 @@ def settle_card_tips(tips: Sequence[Dict[str, Any]], results: Sequence[Dict[str,
     """Pseudo-Settlement-Zeilen im Format von send_result_cards; nur win/loss."""
     rows, seen = [], set()
     for tip in tips:
-        key = (tip["date"], tip["match"], tip["market"], tip["tip"])
+        key = (tip.get("telegram_chat_id"), tip.get("telegram_msg_id"),
+               tip["date"], tip["match"], tip["market"], tip["tip"])
         if key in seen:
             continue
         seen.add(key)

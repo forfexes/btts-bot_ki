@@ -915,6 +915,20 @@ def _result_lives_in_card(chat_id: str, message_id: Any, tip_day: str) -> bool:
         return False
 
 
+def _original_card_target(row, data):
+    """Require an intact receipt. Never splice IDs from two partial references."""
+    targets = set()
+    for record in (row, data):
+        chat = record.get("telegram_chat_id")
+        msg = record.get("telegram_msg_id")
+        if chat in (None, "") and msg in (None, ""):
+            continue
+        if not re.fullmatch(r"-?[1-9][0-9]*", str(chat)) or not re.fullmatch(r"[1-9][0-9]*", str(msg)):
+            return None
+        targets.add((str(chat), str(msg)))
+    return next(iter(targets)) if len(targets) == 1 else None
+
+
 def send_result_cards(newly_closed: Sequence[Dict[str, Any]]) -> int:
     """Ergebnis ins GLEICHE Bild: gespeicherte Match-Karte wird per editMessageMedia ersetzt."""
     try:
@@ -969,6 +983,8 @@ def send_result_cards(newly_closed: Sequence[Dict[str, Any]]) -> int:
                 caption = _photo_caption_from_settled_text(original)
         results.append({
             "match": f"{home} vs {away}", "status": image_status, "group": group,
+            "original_target": _original_card_target(row, data),
+            "original_selection": str(data.get("tip") or "").strip().casefold(),
             "caption": caption if group == "scorer" else None,
             "odds": anyv(data, ["odds", "oddsYes"], 0),
             "player": anyv(data, ["player", "player_name", "scorer_name"], ""),
