@@ -344,9 +344,16 @@ _WIDE_STATS = (
 )
 
 
-def _long_to_wide(rows: list) -> list:
+def _long_to_wide(rows: list, *, _conflict_keys=None, _pre_dedupe_rows=None) -> list:
     """EAV-Rows -> eine Zeile pro Spieler+Spiel. Nur EINE Quelle (fotmob bevorzugt),
     weil Event-IDs je Quelle verschieden sind und Spiele sonst doppelt zählen."""
+    def explicit_id(value):
+        if type(value) is int and value > 0:
+            return str(value)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        return None
+
     by_source: Dict[str, list] = {}
     for r in rows:
         if r.get("stat_name") in _WIDE_STATS and r.get("stat_value") is not None:
@@ -355,14 +362,46 @@ def _long_to_wide(rows: list) -> list:
     if not src:
         return []
     wide: Dict[tuple, Dict[str, Any]] = {}
-    for r in by_source[src]:
+    ids = {}
+    values = {}
+    conflicts = {}
+
+    def candidate_key(r):
         name = str(r.get("player_name") or "").strip()
         if (not name or name == "Unknown" or not _league_wanted(r.get("league"))
                 or str(r.get("event_id")) in _REJECTED_EVENTS):
+            return None
+        return (f"{_norm_entity_name(name)}|{_norm_entity_name(r.get('team') or '')}",
+                str(r.get("event_id")))
+
+    # The upstream EAV deduper can erase a contradictory repeat of the same
+    # source/event/player/stat. Inspect its input only for the source already
+    # selected from the unchanged cleaned rows, never use it for output values.
+    evidence = (r for batch in (by_source[src], _pre_dedupe_rows or ()) for r in batch)
+    for r in evidence:
+        if (not isinstance(r, dict) or str(r.get("source")) != src
+                or r.get("stat_name") not in _WIDE_STATS or r.get("stat_value") is None):
             continue
-        key = f"{_norm_entity_name(name)}|{_norm_entity_name(r.get('team') or '')}"
-        ev = str(r.get("event_id"))
-        rec = wide.setdefault((key, ev), {
+        storage_key = candidate_key(r)
+        if storage_key is None:
+            continue
+        pid = explicit_id(r.get("player_id"))
+        if pid is not None:
+            first = ids.setdefault(storage_key, pid)
+            if first != pid:
+                conflicts[storage_key] = "conflicting_player_id"
+        stat, value = r["stat_name"], r["stat_value"]
+        first = values.setdefault((storage_key, stat), value)
+        if first != value or (type(first) is bool) != (type(value) is bool):
+            conflicts.setdefault(storage_key, "conflicting_stat_value")
+
+    for r in by_source[src]:
+        storage_key = candidate_key(r)
+        if storage_key is None:
+            continue
+        key, ev = storage_key
+        name = str(r.get("player_name") or "").strip()
+        rec = wide.setdefault(storage_key, {
             "player_key": key, "event_id": ev, "source": src,
             "player_id": r.get("player_id"), "player_name": name,
             "team": r.get("team"), "league": r.get("league"),
@@ -370,15 +409,21 @@ def _long_to_wide(rows: list) -> list:
             "match_date": str(r.get("match_date") or "")[:10] or None,
         })
         rec[r["stat_name"]] = r["stat_value"]
-    out = list(wide.values())
+    conflicts = {key: reason for key, reason in conflicts.items() if key in wide}
+    out = [rec for key, rec in wide.items() if key not in conflicts]
     for rec in out:  # alle Spalten gesetzt -> homogene Keys fuer PostgREST
         for st in _WIDE_STATS:
             rec.setdefault(st, None)
+    if _conflict_keys is not None:
+        _conflict_keys.update(conflicts)
     return out
 
 
-def _game_log_diagnostics(rows: list) -> dict:
-    """Aggregate-only mirror of the existing wide writer decisions."""
+def _game_log_diagnostics(rows: list, *, _conflict_keys=None) -> dict:
+    """Aggregate-only mirror of the wide writer decisions, including conflicts."""
+    conflicts = {} if _conflict_keys is None else _conflict_keys
+    if _conflict_keys is None:
+        _long_to_wide(rows, _conflict_keys=conflicts)
     by_source = {}
     reasons = {}
     rejected_leagues = {}
@@ -408,24 +453,29 @@ def _game_log_diagnostics(rows: list) -> dict:
             elif str(row.get("event_id")) in _REJECTED_EVENTS:
                 reason = "rejected_event"
             else:
-                reason = "accepted"
-                keys.add((f"{_norm_entity_name(name)}|{_norm_entity_name(row.get('team') or '')}", str(row.get("event_id"))))
+                storage_key = (f"{_norm_entity_name(name)}|{_norm_entity_name(row.get('team') or '')}", str(row.get("event_id")))
+                reason = conflicts.get(storage_key, "accepted")
+                if reason == "accepted":
+                    keys.add(storage_key)
         reasons[reason] = reasons.get(reason, 0) + 1
     return {"observed": len(rows), "sources": dict(sorted(by_source.items())),
             "chosen": chosen or "none", "reasons": dict(sorted(reasons.items())),
             "wide_candidates": len(keys),
+            "held_conflict_keys": len(conflicts),
             "rejected_leagues": dict(sorted(rejected_leagues.items(), key=lambda item: (-item[1], item[0]))[:10])}
 
 
-def write_player_game_log(rows: list) -> int:
+def write_player_game_log(rows: list, *, _pre_dedupe_rows=None) -> int:
     """Schreibt breite Spieler-Spiel-Zeilen in die zweite DB ohne alte Zeilen zu löschen."""
     if not PLAYERS_DB_URL or not PLAYERS_DB_KEY:
         print("  ℹ️  Zweite DB (SUPABASE_PLAYERS_URL/_SERVICE_KEY) nicht gesetzt — übersprungen")
         return 0
-    wide = _long_to_wide(rows)
-    diag = _game_log_diagnostics(rows)
+    conflicts = {}
+    wide = _long_to_wide(rows, _conflict_keys=conflicts, _pre_dedupe_rows=_pre_dedupe_rows)
+    diag = _game_log_diagnostics(rows, _conflict_keys=conflicts)
     print(f"  ℹ️  player_game_log Diagnose: EAV-Rows={diag['observed']} Quellen={diag['sources']} "
-          f"gewählt={diag['chosen']} Gründe={diag['reasons']} Wide-Kandidaten={diag['wide_candidates']}"
+          f"gewählt={diag['chosen']} Gründe={diag['reasons']} Wide-Kandidaten={diag['wide_candidates']} "
+          f"Konflikt-Schlüssel={diag['held_conflict_keys']}"
           f"{'' if diag['wide_candidates'] == len(wide) else ' (Diagnose weicht ab)'}")
     if diag["rejected_leagues"]:
         print(f"  ℹ️  player_game_log abgelehnte Ligen: {diag['rejected_leagues']}")
@@ -2524,7 +2574,7 @@ def scrape_player_stats(date_str: str) -> int:
             conflict="source,event_id,player_id,stat_name",
         )
 
-    game_log_confirmed = write_player_game_log(clean)
+    game_log_confirmed = write_player_game_log(clean, _pre_dedupe_rows=all_rows)
 
     print("  ── Quellenübersicht ──")
     for name, count in source_counts.items():
