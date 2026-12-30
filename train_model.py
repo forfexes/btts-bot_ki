@@ -1326,6 +1326,13 @@ def _honest_holdout(base_model, X, y, model_name, frac=0.8, fixture_dates=None):
         return None, None, len(X_ev)
 
 
+def _valid_temporal_evaluation(split, brier, auc, n_eval):
+    """An unavailable holdout is not an observed low-skill model."""
+    return (split is not None and n_eval >= 20
+            and all(type(value) in (float, int) and math.isfinite(value) and 0 <= value <= 1
+                    for value in (brier, auc)))
+
+
 def _skill_meta(brier, auc, y_eval_rate):
     base = float(y_eval_rate) * (1.0 - float(y_eval_rate))
     return {
@@ -1409,11 +1416,12 @@ def train_model(df, target_col, model_name):
     fixture_dates = df_clean["date"].values if "date" in df_clean.columns else None
     split = _day_holdout_split(fixture_dates, len(X))
     brier, auc, n_eval = _honest_holdout(base_model, X, y, model_name, fixture_dates=fixture_dates)
+    if not _valid_temporal_evaluation(split, brier, auc, n_eval):
+        return None, {"model_name": model_name, "skipped": True,
+                      "reason": "no valid temporal holdout", "holdout_samples": n_eval}
     calibrated = _safe_fit_classifier(base_model, X, y, model_name, fixture_dates=fixture_dates)
-    eval_rate = float(np.mean(y[split:])) if split is not None else float(y.mean())
+    eval_rate = float(np.mean(y[split:]))
     skill = _skill_meta(brier, auc, eval_rate)
-    if brier is None:
-        brier, auc = 1.0, 0.5
     print(f"   ✅ Holdout Brier: {brier:.4f} vs Basis {skill['base_brier']:.4f} | AUC {auc:.4f} | n={n_eval}")
     if skill["no_skill"]:
         print(f"   ⚠️ {model_name}: kein Mehrwert gegenüber Basisrate — Laufzeit nutzt Fallback")
@@ -1957,11 +1965,12 @@ def train_player_prop_model(dfp, stat, line, model_name):
     fixture_dates = d["match_date"].values if "match_date" in d.columns else None
     split = _day_holdout_split(fixture_dates, len(X))
     brier, auc, n_eval = _honest_holdout(base_model, X, y, model_name, fixture_dates=fixture_dates)
+    if not _valid_temporal_evaluation(split, brier, auc, n_eval):
+        return None, {"model_name": model_name, "skipped": True,
+                      "reason": "no valid temporal holdout", "holdout_samples": n_eval}
     calibrated = _safe_fit_classifier(base_model, X, y, model_name, fixture_dates=fixture_dates)
-    eval_rate = float(np.mean(y[split:])) if split is not None else float(y.mean())
+    eval_rate = float(np.mean(y[split:]))
     skill = _skill_meta(brier, auc, eval_rate)
-    if brier is None:
-        brier, auc = 1.0, 0.5
     print(f"   ✅ Holdout Brier: {brier:.4f} vs Basis {skill['base_brier']:.4f} | AUC {auc:.4f} | n={n_eval}")
 
     meta = {
