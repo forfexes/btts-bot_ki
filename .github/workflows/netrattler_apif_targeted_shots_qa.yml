@@ -1,0 +1,29 @@
+name: APIF targeted shots offline QA
+on:
+  pull_request:
+    paths:
+      - netrattler_apif_targeted_shots.py
+      - test_netrattler_apif_targeted_shots.py
+      - netrattler_apif_history.py
+      - netrattler_apifootball_players.py
+      - netrattler_apif_response.py
+      - netrattler_quota_retry.py
+      - .github/workflows/netrattler_apif_targeted_shots.yml
+      - .github/workflows/netrattler_apif_targeted_shots_qa.yml
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install --prefer-binary requests
+      - run: |
+          python -m py_compile netrattler_apif_targeted_shots.py
+          python test_netrattler_apif_targeted_shots.py
