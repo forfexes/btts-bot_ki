@@ -299,6 +299,7 @@ def test_native_provider_halfpoint_round_trip_preserves_original_selection():
     for market, expected in (
         ("Player shots", True),
         ("Player shots (Settled using Opta data)", True),
+        ("Tester, Fixture shots (Settled using Opta data)", True),
         ("Player shots (Settled using another data)", False),
         ("Player shots (Settled using Opta data) (Settled using Opta data)", False),
         ("Player shots with left foot (Settled using Opta data)", False),
@@ -616,3 +617,32 @@ def test_native_coverage_plan_preserves_exact_trained_and_untrained_model_paths(
     assert predict.call_args.args[1:3] == ("shots",1.5)
     assert empirical.call_count == 6
     history.assert_called_once()
+
+
+def test_exact_kambi_surname_first_residual_requires_same_receipt_bound_player():
+    from netrattler_builder_engine import select_player_enrichment_candidates
+    good=_enrichment_receipt(player="Florian Lejeune", category="sot",
+        market="Florian Lejeune Lejeune, Florian shots on target (Settled using Opta data) Over 1.5")
+    before=dict(good); lookup={}; stats={}
+    assert select_player_enrichment_candidates([good],1,str.lower,model_lines=lookup,stats=stats)==[good]
+    assert lookup=={id(good):1.5} and good==before
+    assert stats["native_model_coverage"]["translation_kambi_exact_surname_first"]==1
+    assert stats["native_model_coverage"]["translated_exact_native_line"]==1
+    for changes in (
+        {"market":"Florian Lejeune Lejeune, Other shots on target (Settled using Opta data) Over 1.5"},
+        {"market":"Florian Lejeune Lejeune, Florian shots outside the box (Settled using Opta data) Over 1.5"},
+        {"market":"Florian Lejeune Lejeune, Florian shots on target including extra time Over 1.5"},
+        {"market":"Florian Lejeune Lejeune, Florian shots on target (Settled using Opta data) (Settled using Opta data) Over 1.5"},
+        {"market":"Florian Lejeune Lejeune, Florian shots Over 1.5"},
+        {"market":"Lejeune, Florian shots on target Over 1.5"},
+        {"market":"Florian Lejeune Lejeune, Florian shots on target Over 2.5"},
+        {"player":"Florian de Lejeune","market":"Florian de Lejeune Lejeune, Florian de shots on target Over 1.5"},
+        {"source":"pinnacle"}, {"quote_observed":False}, {"quote_id":"unverified"}, {"player_team_id":"999"},
+    ):
+        row=dict(good,**changes); snapshot=dict(row)
+        select_player_enrichment_candidates([row],1,str.lower,model_lines=lookup,stats=stats)
+        assert lookup=={} and row==snapshot,changes
+        assert not stats["native_model_coverage"].get("translation_kambi_exact_surname_first")
+    other=dict(good,player_id="99",quote_id="kambi:ub:40:41:42:84")
+    assert select_player_enrichment_candidates([good,other],2,str.lower,model_lines=lookup)==[]
+    assert lookup=={}
