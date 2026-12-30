@@ -548,8 +548,19 @@ def select_player_enrichment_candidates(rows, cap, normalize_name, *, now=None, 
             label = " ".join(market[:over.start()].casefold().split())
             if row.get("fixture_provider") == "apifootball":
                 player = " ".join(str(row.get("player") or "").casefold().split())
-                if player and label.startswith(player + " "):
+                prefixed_player = bool(player and label.startswith(player + " "))
+                if prefixed_player:
                     label = label[len(player)+1:]
+                # Only the already resolved two-token participant may appear
+                # again as "surname, first" in the native criterion. Do not
+                # guess a partial/multi-token name or alter the receipt itself.
+                reversed_name = False
+                tokens = player.split()
+                if prefixed_player and len(tokens) == 2 and tokens[0] != tokens[1] and all("," not in t for t in tokens):
+                    surname_first = tokens[1] + ", " + tokens[0] + " "
+                    if label.startswith(surname_first):
+                        label = label[len(surname_first):]
+                        reversed_name = True
                 label = re.sub(r"^player(?:'s)?\s+", "", label)
                 label = re.sub(r"^(?:total|number of)\s+", "", label)
                 # The exact Kambi provider criterion suffix names the statistics vendor, not a counting scope.
@@ -566,6 +577,8 @@ def select_player_enrichment_candidates(rows, cap, normalize_name, *, now=None, 
                 if label not in contracts[row["category"]]:
                     count("translation_kambi_label_not_supported")
                     continue
+                if reversed_name:
+                    count("translation_kambi_exact_surname_first")
             # For an SGO receipt, resolved() already requires the exact
             # native statID, explicit over and matching source outcome.
             model_lines[id(row)] = float(over.group(1))
