@@ -191,8 +191,8 @@ def pending_tips(since_days: int = None, until_days: float = None) -> List[Dict[
     return tips + builders
 
 
-def plan(tips: List[Dict[str, Any]]):
-    """Return {day: [(home, away, needs_ht)]} including adjacent days."""
+def plan(tips: List[Dict[str, Any]], offsets=(0, 1, -1)):
+    """Return {day: [(home, away, needs_ht)]} for the requested day offsets."""
     by_day: Dict[str, List[Tuple[str, str, bool]]] = {}
     expanded = []
     for t in tips:
@@ -213,7 +213,7 @@ def plan(tips: List[Dict[str, Any]]):
         except ValueError:
             continue
         variant = category_variant(t.get("league"), *pair)
-        for off in (0, 1, -1):
+        for off in offsets:
             wanted = by_day.setdefault((base + timedelta(days=off)).isoformat(), [])
             wanted.append((pair[0], pair[1], needs_ht))
             if variant:  # additional only; settlement still enforces the category
@@ -377,6 +377,21 @@ def unmatched(rows, wanted):
     return [w for w in wanted if not select_rows(rows, [w])]
 
 
+def reserve_wanted(day, gaps, actual_days, known_by_day, today):
+    """A D +/- 1 search is useful only while at least one actual tip date lacks FT.
+
+    Never spend reserve on a neighbouring date just because the actual fixture
+    was not repeated there. Keep the original adjacent-day fallback for genuinely
+    unresolved fixtures, including repeated pairs with different actual dates.
+    """
+    date = datetime.fromisoformat(day).date()
+    relevant = [(date + timedelta(days=off)).isoformat() for off in (-1, 0, 1)]
+    return [w for w in gaps if any(
+        d < today and w in actual_days.get(d, [])
+        and not select_rows(known_by_day.get(d, []), [w])
+        for d in relevant)]
+
+
 def run() -> Dict[str, int]:
     stats = {"days": 0, "matched": 0, "ht": 0, "saved": 0}
     if not SB or not SK:
@@ -386,7 +401,9 @@ def run() -> Dict[str, int]:
         recent = pending_tips()
         by_day = plan(recent)
         own = own_day_pairs(recent)
-        deep_by_day = plan(pending_tips(DEEP_DAYS, MAX_DAYS)) if DEEP_MAX_DAYS > 0 and DEEP_DAYS > MAX_DAYS else {}
+        deep = pending_tips(DEEP_DAYS, MAX_DAYS) if DEEP_MAX_DAYS > 0 and DEEP_DAYS > MAX_DAYS else []
+        deep_by_day = plan(deep) if deep else {}
+        actual_days = plan(recent + deep, offsets=(0,))
     except QuotaThrottled as exc:
         print(f"WARN pending backfill uebersprungen (Supabase-Quota): {exc}")
         stats["quota_throttled"] = str(exc)
@@ -403,7 +420,8 @@ def run() -> Dict[str, int]:
     stats["deep_days"] = deep_pick
     ht_budget = MAX_HT
     apif_budget = APIF_MAX_DAYS
-    apif_transport = apif.make_transport(apif_budget)
+    gaps_by_day = {}
+    known_by_day = {}
     found_all: List[Dict[str, Any]] = []
     for day in sorted(by_day):
         if day >= today:
@@ -426,21 +444,15 @@ def run() -> Dict[str, int]:
             stats["stored"] = stats.get("stored", 0) + len(extra)
             hits = hits + extra
             rest = unmatched([r for r, _ in hits], rest)
-        if rest and apif_budget > 0 and not apif_transport.guard.stopped and day >= (datetime.now(timezone.utc).date() - timedelta(days=APIF_LOOKBACK_DAYS)).isoformat():  # explicit account-plan lookback
-            apif_budget -= 1
-            alt = apif.fetch_day(day, apif_transport)
-            extra = select_rows(alt, rest)
-            stats["apif"] = stats.get("apif", 0) + len(extra)
-            hits = hits + extra
-        rest = unmatched([r for r, _ in hits], rest)
         if rest and ESPN_FALLBACK:
             extra = select_rows(espn_day(day), rest)
             stats["espn"] = stats.get("espn", 0) + len(extra)
             hits = hits + extra
             rest = unmatched([r for r, _ in hits], rest)
             time.sleep(0.5)
-        stats.setdefault("unmatched", []).extend(f"{day} {h} vs {a}" for h, a, _ in rest[:6])
-        found_all.extend(r for r, _ in hits)
+        gaps_by_day[day] = rest
+        known_by_day[day] = [r for r, _ in hits]
+        found_all.extend(known_by_day[day])
         save = []
         for row, need_ht in hits:
             row = dict(row)
@@ -460,13 +472,23 @@ def run() -> Dict[str, int]:
         stats["matched"] += len(save)
         stats["saved"] += fr.persist(save)
         time.sleep(0.3)
-    # Last resort, rate limited (free plan): only real match days; older tips remain PENDING.
+    # Quota-limited free source, before spending API-Football reserve. Only
+    # actual match days with remaining gaps are eligible.
     today_date = datetime.now(timezone.utc).date()
     candidates = rapid_candidate_days(own, found_all, today_date)
     for day in rotate_days(candidates, RAPID_MAX_DAYS, rotation_slot()):
-        wanted = [(h, a, False) for h, a in sorted(own[day])]
+        # Rapid supplies FT only; it cannot fill a missing HT result. Do not
+        # let an FT-only match suppress the reserve for a required HT score.
+        day_gaps = gaps_by_day.get(day, [])
+        wanted = [w for w in day_gaps if (w[0], w[1]) in own[day]
+                  and not any(ht and team_match(w[0], h) and team_match(w[1], a)
+                              for h, a, ht in day_gaps)]
+        if not wanted:
+            continue
         rows = rapid.fetch_day(day)
         extra = select_rows(rows, wanted)
+        known_by_day[day].extend(r for r, _ in extra)
+        gaps_by_day[day] = unmatched([r for r, _ in extra], gaps_by_day[day])
         stats["rapid"] = stats.get("rapid", 0) + len(extra)
         stats["rapid_day"], stats["rapid_rows"] = day, len(rows)
         save = []
@@ -478,6 +500,33 @@ def run() -> Dict[str, int]:
             save.append(row)
         stats["matched"] += len(save)
         stats["saved"] += fr.persist(save)
+    # API-Football is a reserve, not a daily consumption target. All enabled
+    # free score sources above have had their bounded chance. ESPN FT results
+    # with missing HT are left to the existing ESPN HT backfill, rather than
+    # requesting an overlapping paid FT result.
+    apif_transport = None
+    since = (today_date - timedelta(days=APIF_LOOKBACK_DAYS)).isoformat()
+    for day, rest in sorted(gaps_by_day.items()):
+        paid_wanted = reserve_wanted(day, rest, actual_days, known_by_day, today)
+        if paid_wanted and apif_budget > 0 and day >= since:
+            if apif_transport is None:
+                apif_transport = apif.make_transport(apif_budget)
+            if not apif_transport.guard.stopped:
+                apif_budget -= 1
+                extra = select_rows(apif.fetch_day(day, apif_transport), paid_wanted)
+                stats["apif"] = stats.get("apif", 0) + len(extra)
+                known_by_day[day].extend(r for r, _ in extra)
+                rest = unmatched([r for r, _ in extra], rest)
+                save = []
+                for row, _ in extra:
+                    row = dict(row)
+                    if row.get("ht_home") is None or row.get("ht_away") is None:
+                        row.pop("ht_home", None)
+                        row.pop("ht_away", None)
+                    save.append(row)
+                stats["matched"] += len(save)
+                stats["saved"] += fr.persist(save)
+        stats.setdefault("unmatched", []).extend(f"{day} {h} vs {a}" for h, a, _ in rest[:6])
     print(f"Pending result backfill: {stats}")
     try:
         requests.post(f"{SB}/rest/v1/netrattler_card_diag", timeout=20,
