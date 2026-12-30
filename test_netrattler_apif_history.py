@@ -1838,3 +1838,76 @@ def test_actual_quota_434_boundary_and_scope_opponent_deferral(lane):
         assert len(detail)==17 and len(players)==8 and len(corners)==8
     assert not ({9999,9998,9997} & corners)
     assert not ({'apif:9999','apif:9998','apif:9997'} & players)
+
+
+def test_paused_write_receipts_exact_partial_ignore_duplicates_and_invalid_reply():
+    import netrattler_apif_history as h
+    imp,_=_quota_importer()
+    imp.capacity=Mock(return_value=100)
+    imp._history_write_receipts={t:{"acknowledged_rows":0,"unconfirmed_replies":0}
+                                 for t in ("fplci_player_match","player_game_log","netrattler_api_corner_history")}
+    rows=[{"match_id":"fixture-1","player_id":1},{"match_id":"fixture-1","player_id":2}]
+    replies=[[],[rows[0]],{"unexpected":5},[None],[rows[0],rows[0]],
+             [{"match_id":"other","player_id":1}],
+             [{"match_id":"fixture-1","player_id":True}],
+             [{"match_id":"fixture-1","player_id":"1"}]]
+    responses=[Mock(json=Mock(return_value=reply)) for reply in replies]
+    with patch.object(h.requests,"post",side_effect=responses) as post:
+        assert [imp.save("fplci_player_match",rows,"match_id,player_id")
+                for _ in replies]==[0,1,1,1,2,1,1,1]
+        assert post.call_count==len(replies)
+        assert imp.capacity.call_count==len(replies)
+        assert all(r.json.call_count==1 for r in responses)
+    assert imp._history_write_receipts["fplci_player_match"]=={
+        "acknowledged_rows":1,"unconfirmed_replies":6}
+    assert imp._history_write_receipts["player_game_log"]["acknowledged_rows"]==0
+
+
+def test_paused_write_receipts_errors_and_unknown_table_preserve_original_behavior():
+    import netrattler_apif_history as h
+    imp,_=_quota_importer();imp.capacity=Mock(return_value=100)
+    imp._history_write_receipts={t:{"acknowledged_rows":0,"unconfirmed_replies":0}
+                                 for t in ("fplci_player_match","player_game_log","netrattler_api_corner_history")}
+    rows=[{"match_id":"f","player_id":1}]
+    failed=Mock();failed.raise_for_status.side_effect=RuntimeError("http")
+    broken=Mock();broken.json.side_effect=ValueError("json")
+    null=Mock(json=Mock(return_value=None))
+    good=Mock(json=Mock(return_value=rows))
+    with patch.object(h.requests,"post",side_effect=[failed,broken,null,good,good]) as post:
+        for x in (RuntimeError,ValueError,TypeError):
+            with pytest.raises(x): imp.save("fplci_player_match",rows,"match_id,player_id")
+        assert imp.save("untracked",rows,"match_id,player_id")==1
+        assert imp.save("fplci_player_match",rows,"wrong_id")==1
+        assert imp.save("fplci_player_match",[],"match_id,player_id")==0
+        assert post.call_count==5
+    assert imp._history_write_receipts["fplci_player_match"]=={
+        "acknowledged_rows":0,"unconfirmed_replies":1}
+
+
+def test_actual_late_quota_pause_emits_only_confirmed_writes_without_requests(capsys):
+    import json
+    import netrattler_apif_history as h
+    imp,_=_quota_importer();imp.capacity=Mock(return_value=100)
+    row={"match_id":"fixture-1","player_id":1}
+    canonical={"player_key":"p","event_id":"e"}
+    corner={"fixture_id":2}
+    responses=[Mock(json=Mock(return_value=x)) for x in ([row],[],[corner])]
+    def live():
+        imp.quota_guard.observe(_quota_status(_quota_headers(left=71475,minute_left=449),current=3525),0,status=True)
+        imp.quota_guard.observe(_refresh_data(71474,448),1)
+        imp.save("fplci_player_match",[row],"match_id,player_id")
+        imp.save("player_game_log",[canonical],"player_key,event_id")
+        imp.save("netrattler_api_corner_history",[corner],"fixture_id")
+        imp.calls=3
+        imp.quota_guard.observe(_refresh_data(71475,449),2)
+    imp._run=live
+    with patch.object(h.requests,"post",side_effect=responses) as post, pytest.raises(h.HistoryQuotaPaused,match="quota_changed_reset_or_stale"):
+        imp.run()
+    assert post.call_count==3 and imp.calls==3
+    assert imp.quota_guard.stopped=="quota_changed_reset_or_stale" and imp.quota_guard.snapshot[1]==71474
+    raw=[json.loads(x) for x in capsys.readouterr().out.splitlines() if x.startswith("{")]
+    p=next(x for x in raw if x["probe"]=="apif_history_quota_paused_writes")
+    assert p["local_attempts"]==3 and p["accepted_data_quota_responses_since_status"]==1
+    assert {k:v["acknowledged_rows"] for k,v in p["write_receipts"].items()}=={
+        "fplci_player_match":1,"player_game_log":0,"netrattler_api_corner_history":1}
+    assert "fixture-1" not in json.dumps(p)
