@@ -135,6 +135,7 @@ class DeepWindowAndEspnTests(unittest.TestCase):
             (m.fr, "persist"): lambda rows: saved.extend(rows) or len(rows),
             (m.apif, "fetch_day"): lambda day, transport: [apif_row] if day == "2026-09-07" else [],
             (m, "espn_day"): lambda day: [espn_row] if day == "2026-09-08" else [],
+            (m, "stored_day"): lambda table, day: [],  # no Supabase requests in this offline test
             (m.time, "sleep"): lambda s: None,
             (m.requests, "post"): lambda *a, **k: None,
             (m, "APIF_LOOKBACK_DAYS"): 10000, (m, "RAPID_MAX_DAYS"): 0,
