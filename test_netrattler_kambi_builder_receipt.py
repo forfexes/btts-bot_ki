@@ -76,6 +76,35 @@ class KambiBuilderReceipt(unittest.TestCase):
         self.assertEqual(row["quote_observed_at"], "2026-12-20T14:50:00+00:00")
         self.assertEqual(row["odds"], 2.6)
 
+    def test_direct_name_duplicate_selected_native_id_fails_closed(self):
+        conflicts = (
+            ([{"id": 901, "name": "Different Name"}], [PLAYER]),
+            ([OTHER], [PLAYER, {"id": "901", "name": "Different Name"}]),
+        )
+        for home, away in conflicts:
+            with self.subTest(home=home, away=away):
+                getter = api(home=home, away=away)
+                calls = []
+                def counted(path, params):
+                    calls.append((path, params))
+                    return getter(path, params)
+                row = dict(ROW, **receipt())
+                before = deepcopy(row)
+                stats = attach_kambi_receipts([row], get=counted, same_club=same, now=NOW)
+                self.assertEqual(stats, {"resolved": 0, "requests": 3,
+                                         "rejected": {"official_player_native_id_conflict": 1}})
+                self.assertEqual(len(calls), 3)
+                self.assertEqual(row, before)
+                self.assertNotIn("quote_id", row)
+
+    def test_direct_name_keeps_clean_path_and_unrelated_duplicate_unchanged(self):
+        row = dict(ROW, **receipt())
+        stats = attach_kambi_receipts([row], get=api(home=[OTHER, dict(OTHER, name="Other Name")]),
+                                      same_club=same, now=NOW)
+        self.assertEqual(stats, {"resolved": 1, "requests": 3, "rejected": {}})
+        self.assertEqual(row["player_id"], "901")
+        self.assertEqual(row["quote_id"], "kambi:ub:101:102:103:104")
+
     def test_normal_parsers_keep_original_payload(self):
         with patch.object(sources, "_KAMBI_HOSTS", ["https://example.test"]), \
              patch.object(sources, "_KAMBI_LIST_CACHE", {}), \
