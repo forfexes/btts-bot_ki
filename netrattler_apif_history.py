@@ -910,6 +910,31 @@ class HistoryQuotaGuard:
             self.stop("minute_reserve")
 
 
+# The seven existing UTC schedule slots. Rotate a bounded discovery batch
+# inside the existing top-32 priority inventory so an early provider quota
+# anomaly cannot consume nearly the whole run on fixture-list discovery.
+# Manual runs retain their original full inventory.
+HISTORY_SCHEDULE_SLOTS = (
+    '11 6 * * *', '27 8 * * *', '37 11 * * *', '53 13 * * *',
+    '19 16 * * *', '31 19 * * *', '43 21 * * *',
+)
+HISTORY_SCHEDULE_BATCH_TEAMS = 8
+
+
+def scheduled_team_batch(targets, schedule, today):
+    if not schedule:
+        return targets
+    if schedule not in HISTORY_SCHEDULE_SLOTS:
+        raise ValueError("Unknown API-Football history schedule slot")
+    if not targets:
+        return targets
+    batches = (len(targets) + HISTORY_SCHEDULE_BATCH_TEAMS - 1) // HISTORY_SCHEDULE_BATCH_TEAMS
+    index = (today.toordinal() * len(HISTORY_SCHEDULE_SLOTS)
+             + HISTORY_SCHEDULE_SLOTS.index(schedule)) % batches
+    start = index * HISTORY_SCHEDULE_BATCH_TEAMS
+    return targets[start:start + HISTORY_SCHEDULE_BATCH_TEAMS]
+
+
 class Importer:
     def __init__(self):
         self.sb = os.environ['SUPABASE_URL'].rstrip('/')
@@ -1114,6 +1139,11 @@ class Importer:
                     targets.append(target)
                     teams.add(request_key)
         targets = targets[:min(200, int(os.getenv('APIF_HISTORY_MAX_TEAMS', '16')))]
+        discovery_inventory = len(targets)
+        slot = os.getenv('APIF_HISTORY_SCHEDULE_SLOT', '')
+        targets = scheduled_team_batch(targets, slot, today)
+        print(json.dumps({'probe':'apif_history_discovery_batch', 'eligible_teams':discovery_inventory,
+                          'selected_teams':len(targets), 'scheduled':bool(slot), 'api_calls':self.calls}), flush=True)
         player_history, corner_history, conflicts, history_seen = {}, {}, set(), {}
         team_windows={}
         extension_enabled=os.getenv("APIF_HISTORY_PLAYER_EXTENSION","0")=="1"
@@ -1144,6 +1174,9 @@ class Importer:
         for fid, fx in corner_history.items():
             history.setdefault(fid, fx)
         # Prioritise complete team windows in target order, not random leagues.
+        print(json.dumps({'probe':'apif_history_detail_begin','selected_teams':len(targets),
+                          'fixture_count':len(history),'rejected_conflicts':len(conflicts),
+                          'api_calls':self.calls}), flush=True)
         saved_players = saved_corners = player_calls = corner_calls = 0
         cache = getattr(self, "empty_cache", None)
         empty_deferred = {"players":0,"corners":0}
@@ -1320,7 +1353,8 @@ class Importer:
                         note_yield(fx,"/fixtures/statistics")
                 elif window_pilot_enabled and not pilot_endpoint and existing == []:
                     primary_missing["/fixtures/statistics"].add(fid)
-        report = dict(probe='apif_history', teams=len(targets), available_history_fixtures=len(history),
+        report = dict(probe='apif_history', teams=len(targets), eligible_teams=discovery_inventory,
+                      scheduled_team_batch=bool(slot), available_history_fixtures=len(history),
                       available_player_fixtures=len(player_history), available_corner_fixtures=len(corner_history),
                       api_calls=self.calls, player_calls=player_calls, corner_calls=corner_calls,
                       window_pilot_enabled=window_pilot_enabled, window_pilot_discovery_calls=pilot_discovery,

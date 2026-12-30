@@ -1578,7 +1578,7 @@ def test_scheduled_smaller_team_cap_keeps_complete_conflict_inventory_before_wri
     history={tid:_extension_fixture(20000+tid,past,tid,1000+tid) for tid in range(100,220)}
     conflict=_extension_fixture(9999,past,100,101)
     other=deepcopy(conflict); other["goals"]["home"]=2
-    def cycle(team_cap,stop_after=None):
+    def cycle(team_cap,stop_after=None,schedule=''):
         imp=Importer.__new__(Importer);imp.calls=0;imp.max_calls=5000;imp.initial_mb=100
         imp.capacity=Mock(return_value=100);imp.rest=Mock(return_value=[])
         calls=[]; writes=[]
@@ -1598,7 +1598,7 @@ def test_scheduled_smaller_team_cap_keeps_complete_conflict_inventory_before_wri
             fid=params["fixture"]
             assert fid!=9999
             # Discovery for the chosen cap must be complete before *any* details.
-            assert len([p for name,p in calls if "team" in p])==team_cap
+            assert len([p for name,p in calls if "team" in p])==(8 if schedule else team_cap)
             fx=history[fid-20000]
             ids=[fx["teams"][s]["id"] for s in ("home","away")]
             if path=="/fixtures/players":
@@ -1609,6 +1609,7 @@ def test_scheduled_smaller_team_cap_keeps_complete_conflict_inventory_before_wri
             return [{"team":{"id":tid},"statistics":[{"type":"Corner Kicks","value":2}]} for tid in ids]
         imp.api=api
         with patch.dict(os.environ,{"APIF_HISTORY_MAX_TEAMS":str(team_cap),"APIF_HISTORY_MAX_PLAYER_ROWS":"40000",
+                                     "APIF_HISTORY_SCHEDULE_SLOT":schedule,
                                      "APIF_HISTORY_PLAYER_EXTENSION":"0","APIF_HISTORY_WINDOW_PILOT":"0",
                                      "APIF_CAPTURE_COMPACT_PROOF":"0"}):
             try:
@@ -1632,6 +1633,39 @@ def test_scheduled_smaller_team_cap_keeps_complete_conflict_inventory_before_wri
     report,targets,players,corners,calls=cycle(200,87)
     assert report is None and len(targets)==85 and not players and not corners
     assert not any("fixture" in p for _,p in calls)
+
+    # On the current observed 37-attempt early stop, the rotating scheduled
+    # batch reaches verified details with the same inventory-before-write rule.
+    # Test one complete cycle using the four slots mapped to all four chunks.
+    seen=[]
+    for slot in h.HISTORY_SCHEDULE_SLOTS[:4]:
+        report,targets,players,corners,calls=cycle(32,36,slot)  # one real status call is not mocked here
+        assert report is not None and report["teams"]==8
+        assert report["eligible_teams"]==32 and report["scheduled_team_batch"] is True
+        assert len(players)==len(corners)==8 and 9999 not in corners and "apif:9999" not in players
+        assert report["api_calls"]==3+8+2*8
+        seen.extend(targets)
+    assert sorted(seen)==list(range(100,132))
+    # Old selection would scarcely reach details on the same request allowance.
+    report,targets,players,corners,calls=cycle(32,36)
+    assert report is None and len(targets)==32 and len(players)==1 and not corners
+
+
+def test_scheduled_team_batch_partial_tail_and_manual_unchanged():
+    import netrattler_apif_history as h
+    from pathlib import Path
+    day=date(2026,12,30)
+    targets=list(range(19))
+    batches=[h.scheduled_team_batch(targets,slot,day) for slot in h.HISTORY_SCHEDULE_SLOTS[:3]]
+    assert sorted(x for batch in batches for x in batch)==targets
+    assert sorted(map(len,batches))==[3,8,8]
+    assert h.scheduled_team_batch(targets,"",day)==targets
+    assert h.scheduled_team_batch([],h.HISTORY_SCHEDULE_SLOTS[0],day)==[]
+    with pytest.raises(ValueError,match="Unknown"):
+        h.scheduled_team_batch(targets,"invalid",day)
+    workflow=(Path(__file__).with_name(".github")/"workflows"/"netrattler_apif_history.yml").read_text()
+    assert "APIF_HISTORY_SCHEDULE_SLOT: ${{ github.event_name == 'schedule' && github.event.schedule || '' }}" in workflow
+    assert all("cron: '"+slot+"'" in workflow for slot in h.HISTORY_SCHEDULE_SLOTS)
 
 
 @pytest.mark.parametrize("age, expects_refresh",[
