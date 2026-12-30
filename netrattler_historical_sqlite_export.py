@@ -9,13 +9,23 @@ from decimal import Decimal
 from pathlib import Path
 
 CUTOFF = "2025-07-01"
+VERSIONS = ("V1", "V2", "V3")
+# Only the existing archive table families, with primary keys verified on
+# V1/V2/V3. V2 has no data-lake table. V4 odds is optional; no inferred date.
 SPECS = (
+    ("V1", "netrattler_match_history", "matches", ("division","match_date","home_team","away_team"), ("created_at",)),
+    ("V1", "odds_history", "odds", ("source","match_id","market","bookmaker","captured_date","selection"), ("captured_date","imported_at","raw","archived_at")),
+    ("V1", "netrattler_data_lake_raw", "raw", ("id",), ()),
     ("V2", "netrattler_match_history", "matches", ("division","match_date","home_team","away_team"), ("created_at",)),
+    ("V2", "odds_history", "odds", ("source","match_id","market","bookmaker","captured_date","selection"), ("captured_date","imported_at","raw","archived_at")),
     ("V3", "netrattler_match_history", "matches", ("division","match_date","home_team","away_team"), ("created_at",)),
     ("V3", "odds_history", "odds", ("source","match_id","market","bookmaker","captured_date","selection"), ("captured_date","imported_at","raw","archived_at")),
-    ("V4", "odds_history_archive", "odds", ("source","match_id","market","bookmaker","captured_date","selection"), ("captured_date","imported_at","raw","archived_at")),
-    ("V4", "odds_history", "odds", ("source","match_id","market","bookmaker","captured_date","selection"), ("captured_date","imported_at","raw","archived_at")),
     ("V3", "netrattler_data_lake_raw", "raw", ("id",), ()),
+)
+
+OPTIONAL_V4_SPECS = (
+    ("V4", "odds_history", "odds", ("source","match_id","market","bookmaker","captured_date","selection"), ("captured_date","imported_at","raw","archived_at")),
+    ("V4", "odds_history_archive", "odds", ("source","match_id","market","bookmaker","captured_date","selection"), ("captured_date","imported_at","raw","archived_at")),
 )
 
 def digest(*parts):
@@ -58,17 +68,25 @@ def self_test():
     with sqlite3.connect(":memory:") as db:
         init(db)
         core='{"odds": 1.75}'
-        for origin in ("V3.odds_history","V4.odds_history_archive"):
+        for origin in ("V1.odds_history","V3.odds_history"):
             rh=add(db,origin,"odds",'["x"]',core,'{"captured_date": "2024-01-01"}','{"odds": 1.75, "captured_date": "2024-01-01"}')
         info={"rows":1,"sha256":hashlib.sha256(rh.encode()).hexdigest()}
-        verify(db,{k:info for k in ("V3.odds_history","V4.odds_history_archive")})
+        verify(db,{k:info for k in ("V1.odds_history","V3.odds_history")})
         assert db.execute("SELECT count(*) FROM records").fetchone()[0]==1
         assert db.execute("SELECT count(*) FROM receipts").fetchone()[0]==2
     print("Offline lossless deduplication test passed")
 
-def run(output, dry):
+def run(output, dry, include_v4=False):
     import psycopg2
     from psycopg2 import sql
+    # Require every explicitly scoped connection before creating a local file
+    # or reading any source. No fallback to an unrelated project credential.
+    versions=VERSIONS+("V4",) if include_v4 else VERSIONS
+    specs=SPECS+OPTIONAL_V4_SPECS if include_v4 else SPECS
+    dsns={version:os.environ.get(version+"_DATABASE_URL","") for version in versions}
+    for version,dsn in dsns.items():
+        if not dsn:
+            raise ValueError(version+" connection missing")
     expected={}
     counts={}
     db=None
@@ -77,17 +95,14 @@ def run(output, dry):
         db=sqlite3.connect(output/"historical.sqlite")
         init(db)
     try:
-        for version in ("V2","V3","V4"):
-            dsn=os.environ.get(version+"_DATABASE_URL","")
-            if not dsn:
-                raise ValueError(version+" connection missing")
-            with psycopg2.connect(dsn,connect_timeout=15,sslmode="require") as conn:
+        for version in versions:
+            with psycopg2.connect(dsns[version],connect_timeout=15,sslmode="require") as conn:
                 conn.set_session(readonly=True,isolation_level="REPEATABLE READ")
                 # Match-history timestamps are UTC. Apply the same cutoff and
                 # serialize the same timestamp keys for every source project.
                 with conn.cursor() as cur:
                     cur.execute("SET LOCAL TIME ZONE 'UTC'")
-                for v,table,dataset,keys,meta in SPECS:
+                for v,table,dataset,keys,meta in specs:
                     if v!=version:
                         continue
                     origin=v+"."+table
@@ -128,7 +143,7 @@ def run(output, dry):
         p=output/"historical.sqlite"
         with p.open("rb") as f:
             sha=hashlib.file_digest(f,"sha256").hexdigest()
-        (output/"manifest.json").write_text(json.dumps({"cutoff":CUTOFF,"verified":True,"source_receipts":receipts,"canonical_records":canonical,"sources":expected,"sqlite_sha256":sha},indent=2)+"\n")
+        (output/"manifest.json").write_text(json.dumps({"cutoff":CUTOFF,"source_scope":list(versions),"verified":True,"source_receipts":receipts,"canonical_records":canonical,"sources":expected,"sqlite_sha256":sha},indent=2)+"\n")
         print("Verified",receipts,"source receipts and",canonical,"canonical records")
     finally:
         if db is not None:
@@ -137,13 +152,16 @@ def run(output, dry):
 if __name__=="__main__":
     p=argparse.ArgumentParser()
     p.add_argument("--self-test",action="store_true")
-    p.add_argument("--dry-run",action="store_true")
+    mode=p.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run",action="store_true",help="count only (default)")
+    mode.add_argument("--export",action="store_true",help="explicitly create the verified local SQLite archive")
+    p.add_argument("--include-v4",action="store_true",help="explicitly add both verified V4 odds tables")
     p.add_argument("--output",type=Path,default=Path("private-historical-export"))
     a=p.parse_args()
     try:
         if a.self_test:
             self_test()
         else:
-            run(a.output,a.dry_run)
+            run(a.output,not a.export,a.include_v4)
     except Exception as exc:
         raise SystemExit("Archive stopped safely: "+type(exc).__name__) from None
