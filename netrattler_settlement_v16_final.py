@@ -1792,6 +1792,29 @@ def _adjacent_db_results(dates: Sequence[str], wanted: Dict[str, List[Tuple[str,
     return rows_out
 
 
+def _select_uncovered_public_days(days: Sequence[str], budget: int, now: datetime) -> List[str]:
+    """Keep recent gaps responsive while rotating through the older gap cohort.
+
+    The scheduled slots (13:20 and 23:20 UTC) advance the rotation once each.
+    Manual reruns in the same slot intentionally choose the same cohort.
+    With a fixed cohort all dates are reached; shrinking/changing cohorts
+    may change the slice. Do not persist a cursor or alter any provider cap.
+    """
+    candidates = sorted(set(days))
+    if budget <= 0:
+        return []
+    if len(candidates) <= budget:
+        return candidates
+    recent_count = min(2, budget - 1)
+    recent = candidates[-recent_count:] if recent_count else []
+    older = candidates[:-recent_count] if recent_count else candidates
+    slots = budget - recent_count
+    utc_now = now.astimezone(timezone.utc)
+    ordinal = utc_now.date().toordinal() * 2 + int(utc_now.hour >= 18)
+    start = (ordinal * slots) % len(older)
+    return recent + [older[(start + i) % len(older)] for i in range(slots)]
+
+
 PRE_DEDUP_RESULTS: List[Dict[str, Any]] = []
 
 
@@ -1802,7 +1825,7 @@ def load_results(dates: Sequence[str], tips: Optional[Sequence[Dict[str, Any]]] 
     # day although most pending fixtures of that day had no result at all
     # (e.g. 2026-09-02: 7 DB rows, dozens of pending tips). With tips given,
     # the fallback also runs while pending fixtures are uncovered - capped per
-    # run, most recent days first, so old backlog days cannot stall the run.
+    # run for high-DB dates, preserving recent priority while rotating older gaps.
     wanted: Dict[str, List[Tuple[str, str]]] = {}
     for tip in tips or ():
         try:
@@ -1813,7 +1836,7 @@ def load_results(dates: Sequence[str], tips: Optional[Sequence[Dict[str, Any]]] 
         if home and away and day:
             wanted.setdefault(day, []).append((home, away))
     budget = int(os.getenv("RESULT_PUBLIC_FALLBACK_UNCOVERED_MAX_DAYS", "10"))
-    uncovered_order = {d: i for i, d in enumerate(sorted(wanted, reverse=True))}
+    day_loads = []
     for day in dates:
         day_db_rows = 0
         day_rows: List[Dict[str, Any]] = []
@@ -1825,17 +1848,27 @@ def load_results(dates: Sequence[str], tips: Optional[Sequence[Dict[str, Any]]] 
                 if rows:
                     for row in rows:
                         row["_result_table"] = table
-                    output.extend(rows)
                     day_rows.extend(rows)
                     day_db_rows += len(rows)
                     log(f"Results {table} {day} via {column}: {len(rows)}")
                     break
+        missing = (_uncovered_pairs(wanted.get(day, ()), day_rows)
+                   if day_db_rows >= min_db_rows and wanted.get(day) else 0)
+        day_loads.append((day, day_db_rows, day_rows, missing))
+    eligible = [day for day, n, _, missing in day_loads
+                if n >= min_db_rows and missing]
+    selected = set(_select_uncovered_public_days(eligible, budget, NOW))
+    log(f"Public Result-Fallback high-DB dates: {len(selected)}/{len(set(eligible))} uncovered, budget={budget}")
+    attempted_high_db = set()
+    for day, day_db_rows, day_rows, missing in day_loads:
+        # Preserve the old accumulation order: DB rows, then public rows per date.
+        output.extend(day_rows)
         if day_db_rows >= min_db_rows:
-            missing = _uncovered_pairs(wanted.get(day, ()), day_rows) if wanted.get(day) else 0
-            if not missing or uncovered_order.get(day, budget) >= budget:
+            if not missing or day not in selected or day in attempted_high_db:
                 log(f"Public Result-Fallback {day} übersprungen ({day_db_rows} DB-Results vorhanden"
                     + (f", {missing} offen ausserhalb Tagesbudget)" if missing else ")"))
                 continue
+            attempted_high_db.add(day)
             log(f"Public Result-Fallback {day}: {missing} offene Spiele ohne DB-Result")
         public = public_results(day)
         if public:
