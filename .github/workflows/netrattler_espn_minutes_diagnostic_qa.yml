@@ -1,0 +1,32 @@
+name: NETRATTLER ESPN explicit-minute diagnostic offline QA
+on:
+  pull_request:
+    paths:
+      - 'netrattler_espn_player_import.py'
+      - 'test_netrattler_espn_minutes_diagnostic.py'
+      - '.github/workflows/netrattler_espn_minutes_diagnostic_qa.yml'
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install requests
+      - name: Explicit stat diagnostic and existing main transport (offline)
+        run: |
+          python - <<'PY'
+          import requests, socket, unittest
+          def blocked(*args, **kwargs):
+              raise AssertionError("network disabled in ESPN minute diagnostic")
+          requests.sessions.Session.request = blocked
+          socket.create_connection = blocked
+          import test_netrattler_espn_minutes_diagnostic as t
+          result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromModule(t))
+          if not result.wasSuccessful():
+              raise SystemExit(1)
+          PY
