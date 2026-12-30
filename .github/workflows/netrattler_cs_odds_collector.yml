@@ -2,7 +2,7 @@ name: NETRATTLER Correct-Score odds collector
 on:
   schedule:
     - cron: '41 */3 * * *'
-  # GitHub laesst den Zeitplan oft aus: zusaetzlich nach jedem Tipp-Lauf sammeln
+  # Backup nach wirklich ausgefuehrten Produktions-Tipp-Läufen, nicht nach Offline-QA.
   workflow_run:
     workflows: ['NETRATTLER AI Tipp Bot']
     types: [completed]
@@ -14,13 +14,42 @@ on:
         default: '250'
 permissions:
   contents: read
-concurrency:
-  group: netrattler-cs-odds
-  cancel-in-progress: false
 env:
   PYTHONPATH: ${{ github.workspace }}  # sitecustomize: Supabase-Retry (netrattler_quota_retry)
 jobs:
+  upstream_gate:
+    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: read
+    outputs:
+      collect: ${{ steps.check.outputs.collect }}
+    steps:
+      - id: check
+        name: Verify upstream production job actually ran
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ && "$RUN_ATTEMPT" =~ ^[0-9]+$ ]]
+          result=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "run-bot") | .conclusion')
+          if [[ "$result" == success ]]; then
+            echo 'collect=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'collect=false' >> "$GITHUB_OUTPUT"
+            echo 'CS_COLLECTOR_SKIPPED: no unique successful upstream production job'
+          fi
   collect:
+    needs: upstream_gate
+    if: ${{ always() && !cancelled() && (github.event_name != 'workflow_run' || (needs.upstream_gate.result == 'success' && needs.upstream_gate.outputs.collect == 'true')) }}
+    # Offline/failed upstream checks never join or displace the production queue.
+    concurrency:
+      group: netrattler-cs-odds
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

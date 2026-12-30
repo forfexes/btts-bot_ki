@@ -46,14 +46,14 @@ def run() -> dict:
     import time
     for i in range(3):
         r = requests.post(f"{SB}/rest/v1/rpc/db_size_mb", headers=H, json={}, timeout=30)
-        if r.status_code not in (402, 429, 500, 502, 503, 504):
+        if r.status_code not in (500, 502, 503, 504):
             break
-        time.sleep(3 * (i + 1))
+        if i < 2:
+            time.sleep(3 * (i + 1))
     info = {"probe": "storage_guard"}
-    if r.status_code == 402:
-        # Supabase-Quota (z.B. exceed_egress_quota): Dienst ist serverseitig gesperrt.
-        # Kein Code-Fehler -> sauber pausieren statt Workflow-/Post-Run-Alarm.
-        info.update(quota_paused=True, http=402)
+    if r.status_code in (402, 429):
+        # Hard quota/rate denial: no extra request or diagnostic write in this run.
+        info.update(quota_paused=True, http=r.status_code)
         print(json.dumps(info))
         return info
     if not r.ok:
