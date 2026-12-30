@@ -5,6 +5,7 @@ from datetime import datetime,timedelta,timezone
 from unittest.mock import patch,Mock
 import netrattler_learning_receipts as receipt
 import netrattler_apif_settlement as api
+import netrattler_apif_result_transport as transport
 import netrattler_settlement_v16_final as settle
 import netrattler_learning_engine as learning
 import netrattler_autolearn_v36 as auto
@@ -36,11 +37,19 @@ def result(fid=42):
 
 class T(unittest.TestCase):
     def test_actual_collector_preserves_native_ids_no_extra_requests(self):
-        payload=Mock(ok=True);payload.json.return_value={"errors":[],"response":[fixture()]}
-        with patch.dict(api.os.environ,{"API_FOOTBALL_KEYS":"test","SETTLEMENT_APIF_ADJACENT_DAYS":"0"}), \
-             patch.object(api.requests,"get",return_value=payload) as get:
+        def response(body,remaining):
+            res=Mock(ok=True,status_code=200,headers={
+                'x-ratelimit-requests-limit':'75000','x-ratelimit-requests-remaining':str(remaining),
+                'x-ratelimit-limit':'450','x-ratelimit-remaining':str(449-(70000-remaining))})
+            res.json.return_value=body
+            return res
+        status=response({'get':'status','errors':[],'response':{'requests':{'current':5000,'limit_day':75000},'subscription':{'active':True}}},70000)
+        payload=response({'errors':[],'response':[fixture()]},69999)
+        with patch.dict(api.os.environ,{"API_FOOTBALL_KEYS":"test","SETTLEMENT_APIF_ADJACENT_DAYS":"0","SETTLEMENT_APIF_MAX_CALLS":"150"}), \
+             patch.object(transport.requests,"get",side_effect=[status,payload]) as get:
             rows,players=api.collect([tip()],settle.match_parts,settle.row_date,lambda a,b:a==b,lambda *a:None)
-        self.assertEqual(get.call_count,1);self.assertEqual(players,[])
+        self.assertEqual(get.call_count,2);self.assertEqual(players,[])
+        self.assertEqual([c.args[0].rsplit('/',1)[-1] for c in get.call_args_list],['status','fixtures'])
         self.assertEqual(rows[0]["_native_learning_result"],receipt.native_apif_receipt(fixture()))
 
     def test_single_original_card_legs_unchanged_but_learning_proof_retained(self):

@@ -7,6 +7,7 @@ import os
 import unittest
 import pytest
 import netrattler_apif_settlement as api
+import netrattler_apif_result_transport as transport
 import netrattler_settlement_v16_final as s
 import netrattler_candidate_dispatch as d
 from netrattler_scorer_result_receipt import RECEIPT,TRANSIENT
@@ -41,12 +42,19 @@ def run_pattern(second=False, partial=False, stored_first=False, edit_sibling=No
          "prop_market":"score","prop_line":0.5,"prop_side":"over","odds":3.25 if second else 6.0,
          "status":"pending","telegram_chat_id":"-1001","telegram_msg_id":msg}
     tip.update(tip_extra or {})
-    def response(rows):
-        res=Mock(ok=True);res.json.return_value={"errors":[],"response":rows};return res
-    with patch.dict("os.environ",{"API_FOOTBALL_KEYS":"synthetic","SETTLEMENT_APIF_ADJACENT_DAYS":"0"}), \
-         patch.object(api.requests,"get",side_effect=[response([fx]),response(roster),response([])]) as get:
+    def response(rows, remaining, *, status=False):
+        res=Mock(ok=True,status_code=200,headers={
+            'x-ratelimit-requests-limit':'75000','x-ratelimit-requests-remaining':str(remaining),
+            'x-ratelimit-limit':'450','x-ratelimit-remaining':str(449-(70000-remaining))})
+        res.json.return_value=({'get':'status','errors':[],'response':{
+            'requests':{'current':75000-remaining,'limit_day':75000},
+            'subscription':{'active':True}}} if status else {'errors':[],'response':rows})
+        return res
+    with patch.dict("os.environ",{"API_FOOTBALL_KEYS":"synthetic","SETTLEMENT_APIF_ADJACENT_DAYS":"0","SETTLEMENT_APIF_MAX_CALLS":"150"}), \
+         patch.object(transport.requests,"get",side_effect=[response([],70000,status=True),response([fx],69999),response(roster,69998),response([],69997)]) as get:
         results,people=api.collect([tip],s.match_parts,s.row_date,lambda a,b:a==b,lambda x:None)
-    assert get.call_count==3
+    assert get.call_count==4
+    assert [c.args[0].rsplit('/',1)[-1] for c in get.call_args_list]==['status','fixtures','players','statistics']
     if stored_first:
         prior={"source":"espn","_result_table":"match_results","event_id":"123456",
                "match_date":day,"home_team":home,"away_team":away,
