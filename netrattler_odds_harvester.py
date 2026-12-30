@@ -242,6 +242,37 @@ def _is_btts_over25_combo(criterion: str, outcome: str, line: Any) -> bool:
     return abs(ln - 2.5) < 0.01 and out in {"yes & over", "yes and over", "ja & over"}
 
 
+_KAMBI_TEAM_NATIVE_KEY = "kambi_team_native_v1"
+_KAMBI_TEAM_NATIVE_FIELDS = frozenset(("brand", "event_id", "offer_id", "offer_event_id",
+                                       "outcome_id", "outcome_offer_id"))
+
+
+def _kambi_native_id(value: Any) -> str:
+    if type(value) is int:
+        # Optional provenance is bounded; never stringify an enormous integer.
+        if value <= 0 or value.bit_length() > 107:
+            return ""
+    elif type(value) is not str:
+        return ""
+    value = str(value)
+    return value if len(value) <= 32 and re.fullmatch(r"[1-9][0-9]*", value) else ""
+
+
+def _kambi_team_native(brand: str, event: Mapping[str, Any],
+                       offer: Mapping[str, Any], outcome: Mapping[str, Any]) -> Optional[Dict[str, str]]:
+    """Retain only explicit linked provider IDs, never an official fixture or quote receipt."""
+    eid, oid, offer_event, sid, outcome_offer = (
+        _kambi_native_id(value) for value in
+        (event.get("id"), offer.get("id"), offer.get("eventId"),
+         outcome.get("id"), outcome.get("betOfferId")))
+    if (not isinstance(brand, str) or not re.fullmatch(r"[a-z0-9]{1,40}", brand)
+            or not all((eid, oid, offer_event, sid, outcome_offer))
+            or offer_event != eid or outcome_offer != oid):
+        return None
+    return {"brand": brand, "event_id": eid, "offer_id": oid,
+            "offer_event_id": offer_event, "outcome_id": sid, "outcome_offer_id": outcome_offer}
+
+
 def _kambi_rows(brand: str, ev: Mapping[str, Any], offers: Sequence[Mapping[str, Any]], league: str) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     home, away, start = ev.get("homeName"), ev.get("awayName"), ev.get("start") or ""
@@ -275,9 +306,13 @@ def _kambi_rows(brand: str, ev: Mapping[str, Any], offers: Sequence[Mapping[str,
                 market, sel, line = "btts_over_2_5", "yes", 2.5
             if not market:
                 continue
+            raw = {"brand": brand}
+            native = _kambi_team_native(brand, ev, bo, oc)
+            if native is not None:
+                raw[_KAMBI_TEAM_NATIVE_KEY] = native
             row = _row(source="kambi", bookmaker=f"kambi_{brand}", event_id=ev.get("id"), league=league,
                        home=home, away=away, commence_time=start, market=market, selection=sel,
-                       odds=price, line=line, raw={"brand": brand})
+                       odds=price, line=line, raw=raw)
             if row:
                 out.append(row)
     return out
@@ -821,6 +856,17 @@ def _slim_raw(row: Mapping[str, Any]) -> Dict[str, Any]:
     out = dict(row)
     if isinstance(out.get("raw"), dict):
         out["raw"] = {k: v for k, v in out["raw"].items() if k not in _RAW_DB_DROP and v not in (None, "")}
+        # No provenance from an unselected brand may pass the DB boundary.
+        native = out["raw"].pop(_KAMBI_TEAM_NATIVE_KEY, None)
+        if (out.get("source") == "kambi" and isinstance(native, dict)
+                and set(native) == _KAMBI_TEAM_NATIVE_FIELDS
+                and isinstance(native["brand"], str) and re.fullmatch(r"[a-z0-9]{1,40}", native["brand"])
+                and out.get("bookmaker") == f"kambi_{native['brand']}"
+                and all(type(native[k]) is str and bool(_kambi_native_id(native[k])) and _kambi_native_id(native[k]) == native[k]
+                        for k in _KAMBI_TEAM_NATIVE_FIELDS - {"brand"})
+                and str(out.get("match_id")) == native["event_id"] == native["offer_event_id"]
+                and native["offer_id"] == native["outcome_offer_id"]):
+            out["raw"][_KAMBI_TEAM_NATIVE_KEY] = dict(native)
     return out
 
 
