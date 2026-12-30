@@ -5,8 +5,8 @@ from netrattler_private_oneshot_draft import (
     execute_once,recover_db_only,_claim_key,digest,sha,
 )
 
-def package():
-    original,k=fixture(sorted(TEMPLATES)[0],(0,2))
+def package(score=(0,2)):
+    original,k=fixture(sorted(TEMPLATES)[0],score)
     k["tip"]["id"]=123
     k["card"]["card_id"]="synthetic-card"
     preview=render_reviewed_result_strip(original,**k)["preview_png"]
@@ -196,3 +196,11 @@ def run_tests():
     print("Synthetic exact one-shot protocol checks passed:",checks)
     return checks
 if __name__=="__main__":run_tests()
+
+# A winning sporting proof is never authority to use this synthetic loss-only ledger writer.
+win_plan,win_original,win_preview=package((1,1))
+win_io=FakeIO(win_plan)
+assert execute_once(win_plan,win_original,win_preview,win_io)=="preflight_blocked"
+assert not win_io.claims and win_io.edit_calls==0 and win_io.commits==0
+assert recover_db_only(win_plan,win_original,win_preview,win_io)=="recovery_blocked"
+assert win_io.edit_calls==0 and win_io.commits==0

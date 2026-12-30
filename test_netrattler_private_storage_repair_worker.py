@@ -8,8 +8,9 @@ from netrattler_private_oneshot_draft import digest,exact
 from test_netrattler_private_oneshot_draft import package
 def sha(b):return sha256(b).hexdigest()
 class Fake:
-    def __init__(self,mode):
-        self.mode=mode;self.plan,self.original,self.preview=package()
+    def __init__(self,mode,score=(0,2)):
+        self.mode=mode;self.plan,self.original,self.preview=package(score)
+        self.want_card_result={"marks":{"0":"win" if score[0]>0 and score[1]>0 else "loss"},"ft":f"{score[0]}-{score[1]}","ht":""}
         self.claim=False;self.storage_claim=False;self.edits=0;self.ack=False;self.commits=0
         self.plan["expected"]["card"]["entries"][0][1].update(probability=62,units=2)
         self.plan["snapshot_sha256"]=digest(self.plan["expected"])
@@ -113,7 +114,7 @@ class Fake:
         assert self.ack
         if self.mode=="cas_fail":return False
         assert self.state==expected
-        self.state["card"]["result"]={"marks":{"0":"loss"},"ft":"0-2","ht":""};self.commits+=1;return True
+        self.state["card"]["result"]=deepcopy(self.want_card_result);self.commits+=1;return True
     def edit_original(self,p,png):
         assert self.claim and self.edits==0 and png==self.preview
         self.edits+=1
@@ -138,26 +139,30 @@ cases=[
 ("ack_store_fail","consumed_receipt_unavailable",1,0),("recompressed","acknowledged_photo_readback_needs_review",1,0),
 ("writer_after_ack","ack_writer_exclusion_unverified",1,0),("cas_fail","ack_card_cas_failed",1,0),
 ("db_readback_fail","ack_card_readback_mismatch",1,1)]
-for mode,want,edits,commits in cases:
-    io=Fake(mode);SimulatedDatetime.shift=timedelta(0)
-    with patch("netrattler_private_storage_repair_worker.datetime",SimulatedDatetime):
-        assert run_once(io,io.env,apply=True)==want,(mode,want)
-        assert io.edits==edits and io.commits==commits
-        assert io.state["tip"]==io.plan["expected"]["tip"] and io.state["settlements"]==io.plan["expected"]["settlements"]
-        if mode=="no_activation":assert io.private_reads==io.writer_checks==0 and not io.storage_claim
-        if mode=="storage_exception_after_claim":assert io.storage_claim and not io.edits
-        if mode=="ok":assert io.claim_activation==io.ack_activation
-        if mode=="numeric_lexemes":
-            assert type(io.state["card"]["entries"][0][1]["probability"]) is float
-            assert type(io.plan["expected"]["card"]["entries"][0][1]["probability"]) is int
-            assert io.plan["snapshot_sha256"]==digest(io.plan["expected"])
-        if mode=="expiry_before_claim":assert not io.storage_claim
-        if mode=="expiry_after_claim":assert io.storage_claim and not io.edits
-        if mode=="expiry_after_ack":assert io.ack and not io.commits
-        if io.storage_claim:run_once(io,io.env,apply=True);assert io.edits==edits
-    SimulatedDatetime.shift=timedelta(0)
+for score in ((0,2),(1,1)):
+    for mode,want,edits,commits in cases:
+        io=Fake(mode,score);SimulatedDatetime.shift=timedelta(0)
+        with patch("netrattler_private_storage_repair_worker.datetime",SimulatedDatetime):
+            assert run_once(io,io.env,apply=True)==want,(mode,want)
+            assert io.edits==edits and io.commits==commits
+            if commits: assert io.state["card"]["result"]==io.want_card_result
+            assert io.state["tip"]==io.plan["expected"]["tip"] and io.state["settlements"]==io.plan["expected"]["settlements"]
+            if mode=="no_activation":assert io.private_reads==io.writer_checks==0 and not io.storage_claim
+            if mode=="storage_exception_after_claim":assert io.storage_claim and not io.edits
+            if mode=="ok":assert io.claim_activation==io.ack_activation
+            if mode=="numeric_lexemes":
+                assert type(io.state["card"]["entries"][0][1]["probability"]) is float
+                assert type(io.plan["expected"]["card"]["entries"][0][1]["probability"]) is int
+                assert io.plan["snapshot_sha256"]==digest(io.plan["expected"])
+            if mode=="expiry_before_claim":assert not io.storage_claim
+            if mode=="expiry_after_claim":assert io.storage_claim and not io.edits
+            if mode=="expiry_after_ack":assert io.ack and not io.commits
+            if io.storage_claim:run_once(io,io.env,apply=True);assert io.edits==edits
+        SimulatedDatetime.shift=timedelta(0)
 io=Fake("ok");assert run_once(io,io.env,apply=False)=="validated_no_mutations" and not io.claim and not io.edits
 io=Fake("static_dry");assert run_once(io,io.env,apply=False)=="static_validated_no_mutations" and not io.claim and not io.edits
+for mode,want in (("ok","validated_no_mutations"),("static_dry","static_validated_no_mutations")):
+    io=Fake(mode,(1,1));assert run_once(io,io.env,apply=False)==want and not io.claim and not io.edits and not io.commits
 # Renewing activation after uncertain edit does not renew the target-invariant claim.
 io=Fake("timeout");assert run_once(io,io.env,apply=True)=="consumed_unknown" and io.edits==1
 p=json.loads(io.env["NETRATTLER_PRIVATE_REPAIR_PLAN"]);key=p["sha256"];p["activation"]["nonce"]=str(uuid4());p["activation"]["reviewed_head"]="c"*40;io.env["GITHUB_SHA"]="c"*40
@@ -232,6 +237,7 @@ class RestMock:
     sb_headers={"Authorization":"Bearer test"}
     def __init__(self):
         self.calls=[];self.mode="ok"
+        self.expected_result={"marks":{"0":"loss"},"ft":"0-2","ht":""}
         self.card={"card_id":"synthetic","chat_id":"-100123","message_id":10,"match":"A vs B","match_key":"a:b","card_date":"2026-01-01","entries":[["btts",{"tip":"YES","probability":62,"units":2}]],"result":None,"created_at":"2026-01-01T00:00:00+00:00","updated_at":"2026-01-01T00:00:00+00:00"}
     def _json(self,method,url,**kwargs):
         assert url.endswith("/rest/v1/netrattler_match_cards")
@@ -247,12 +253,12 @@ class RestMock:
         assert method=="PATCH" and set(kwargs["json"])=={"result"}
         assert f==self.card_filters(self.card) and len(f)==10 and f["result"]=="is.null"
         assert kwargs["headers"]["Prefer"]=="return=representation"
-        assert kwargs["json"]["result"]=={"marks":{"0":"loss"},"ft":"0-2","ht":""}
+        assert kwargs["json"]["result"]==self.expected_result
         if self.mode=="empty":return []
         row={**actual,**kwargs["json"]}
         if self.mode=="wrong":row["result"]={}
         return [row,row] if self.mode=="duplicate" else [row]
-r=RestMock();expected={"card":r.card};proposal={"home_score":0,"away_score":2}
+r=RestMock();expected={"card":r.card};proposal={"market":"btts","sporting_status":"loss","home_score":0,"away_score":2}
 assert r.check_card_cas_filter(expected) and len(r.calls)==3
 assert r.patch_card_only(expected,proposal)
 for mode in ("empty","wrong","duplicate"):
@@ -260,6 +266,18 @@ for mode in ("empty","wrong","duplicate"):
 r.mode="bad_filter";assert not r.check_card_cas_filter(expected)
 r.mode="numeric";assert r.check_card_cas_filter(expected) and r.patch_card_only(expected,proposal)
 r.mode="numeric_changed";assert not r.check_card_cas_filter(expected) and not r.patch_card_only(expected,proposal)
+r=RestMock();expected={"card":r.card}
+r.expected_result={"marks":{"0":"win"},"ft":"1-1","ht":""}
+win_proposal={"market":"btts","sporting_status":"win","home_score":1,"away_score":1}
+assert r.patch_card_only(expected,win_proposal)
+assert [kw["json"] for m,kw in r.calls if m=="PATCH"]==[{"result":r.expected_result}]
+from netrattler_private_storage_repair_worker import card_result
+for bad in (dict(win_proposal,sporting_status="loss"),dict(win_proposal,away_score=0),
+            dict(win_proposal,home_score=True),dict(win_proposal,market="over25"),
+            dict(win_proposal,sporting_status="push"),dict(win_proposal,home_score=-1)):
+    try:card_result(bad)
+    except ValueError:pass
+    else:raise AssertionError("accepted contradictory/non-BTTS proposal")
 # Actual writer gate, simulated reviewed checked-out files and GitHub run list.
 from unittest.mock import patch
 from types import SimpleNamespace
