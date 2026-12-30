@@ -15,9 +15,10 @@ class OddsLoadTests(unittest.TestCase):
              "bookmaker": "kambi", "selection": "home", "odds": 2.0, "captured_date": "2026-10-10",
              "source": "kambi"},
         ]
-        with mock.patch.object(tm, "_fetch_supabase_rows", return_value=rows) as fetch:
+        with mock.patch.object(tm, "_fetch_odds_history_keyset", return_value=rows) as fetch:
             by_key = tm._load_odds_history(limit_total=1000000)
-        sel = fetch.call_args.kwargs["select"]
+        self.assertEqual(fetch.call_args.args, (1000000,))
+        sel = tm._ODDS_SELECT
         for col in ("match_date", "home_team", "away_team", "market", "bookmaker", "selection", "odds"):
             self.assertIn(col, sel)
         self.assertNotIn("raw", sel)
