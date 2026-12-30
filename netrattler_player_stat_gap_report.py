@@ -103,8 +103,9 @@ def unique_games(rows):
             # never withhold a FPLCI ID on the strength of a malformed
             # source-less ESPN/APIF fixture. An explicit source can veto.
             explicit = r.get("source") not in (None, "")
-            if (p and pid and (p != "fplci" or _day(day))
-                    and (explicit or _identity({**r, "player_id": "1"}))):
+            fixture = r.get("match_id")
+            foreign = type(fixture) is str and fixture.startswith(("espn-", "apif:"))
+            if p and pid and (p != "fplci" or _day(day)) and (explicit or not foreign):
                 blocked.add((p, season_of(day) if p == "fplci" else "", pid))
             continue
         cohort, fixture = identity
