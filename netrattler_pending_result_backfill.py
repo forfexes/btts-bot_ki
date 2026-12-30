@@ -403,6 +403,7 @@ def run() -> Dict[str, int]:
     stats["deep_days"] = deep_pick
     ht_budget = MAX_HT
     apif_budget = APIF_MAX_DAYS
+    apif_transport = apif.make_transport(apif_budget)
     found_all: List[Dict[str, Any]] = []
     for day in sorted(by_day):
         if day >= today:
@@ -425,9 +426,9 @@ def run() -> Dict[str, int]:
             stats["stored"] = stats.get("stored", 0) + len(extra)
             hits = hits + extra
             rest = unmatched([r for r, _ in hits], rest)
-        if rest and apif_budget > 0 and day >= (datetime.now(timezone.utc).date() - timedelta(days=APIF_LOOKBACK_DAYS)).isoformat():  # explicit account-plan lookback
+        if rest and apif_budget > 0 and not apif_transport.guard.stopped and day >= (datetime.now(timezone.utc).date() - timedelta(days=APIF_LOOKBACK_DAYS)).isoformat():  # explicit account-plan lookback
             apif_budget -= 1
-            alt = apif.fetch_day(day)
+            alt = apif.fetch_day(day, apif_transport)
             extra = select_rows(alt, rest)
             stats["apif"] = stats.get("apif", 0) + len(extra)
             hits = hits + extra
@@ -490,3 +491,4 @@ def run() -> Dict[str, int]:
 
 if __name__ == "__main__":
     run()
+

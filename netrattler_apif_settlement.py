@@ -4,8 +4,8 @@ import os
 import re
 import time
 from datetime import datetime,timedelta,timezone
-import requests
-from netrattler_apif_response import checked_response,number
+from netrattler_apif_result_transport import ResultTransport
+from netrattler_apif_response import number
 from netrattler_apif_history import player_rows,corner_row
 from netrattler_learning_receipts import native_apif_receipt
 
@@ -61,21 +61,16 @@ def collect(tips,match_parts,row_date,same,log=print):
             if today-timedelta(days=lookback)<=actual<=today:
                 wanted.setdefault(actual.isoformat(),set()).update(pairs)
     calls=0;results=[];players=[];seen=set()
-    def api(path,params):
+    transport = ResultTransport(key, ceiling, deadline=deadline, timeout=8)
+    def api(path, params):
         nonlocal calls
-        if calls>=ceiling or time.monotonic()>deadline:return []
-        calls+=1
-        if calls>250:time.sleep(0.12)  # stay below the per-minute limit on long backlog runs
         try:
-            response=requests.get(BASE+path,params=params,headers={'x-apisports-key':key},timeout=8)
-            return checked_response(response)
-        except Exception as exc:
-            # Never log request URLs or credentials from exception text.
-            log('API settlement request unavailable: '+type(exc).__name__)
-            return []
+            return transport.fetch(path, params)
+        finally:
+            calls = transport.calls
     for day in sorted(wanted,key=lambda d:(d in original_days,d),reverse=True):
         pairs=wanted[day]
-        if calls>=ceiling or time.monotonic()>deadline:break
+        if calls>=ceiling or transport.guard.stopped or time.monotonic()>deadline:break
         for fx in api('/fixtures',{'date':day}):
             fixture=fx.get('fixture') or {};teams=fx.get('teams') or {}
             home=(teams.get('home') or {}).get('name');away=(teams.get('away') or {}).get('name')
@@ -97,7 +92,7 @@ def collect(tips,match_parts,row_date,same,log=print):
             native_learning_result=native_apif_receipt(fx)
             if native_learning_result:
                 row['_native_learning_result']=native_learning_result
-            if need_players and calls<ceiling:
+            if need_players and calls<ceiling and not transport.guard.stopped:
                 try:
                     payload=api('/fixtures/players',{'fixture':fid})
                     from netrattler_scorer_result_receipt import measurements, TRANSIENT
@@ -110,11 +105,14 @@ def collect(tips,match_parts,row_date,same,log=print):
                                  fouls_won=p.get('fouls_drawn'),yellow_cards=p.get('yellow'),red_cards=p.get('red'))
                         players.append(p)
                 except (KeyError,TypeError,ValueError):log('API settlement player payload incomplete')
-            if need_corners and calls<ceiling:
+            if need_corners and calls<ceiling and not transport.guard.stopped:
                 try:
                     corners=corner_row(api('/fixtures/statistics',{'fixture':fid}),fx)
                     if corners:row.update(home_corners=corners['home_corners'],away_corners=corners['away_corners'])
                 except (KeyError,TypeError,ValueError):log('API settlement match statistics incomplete')
             results.append(row)
+    if transport.guard.stopped:
+        log('API settlement quota paused: ' + transport.guard.stopped)
     log(f'API settlement evidence: fixtures={len(results)} player_rows={len(players)} calls={calls}/{ceiling} db_writes=0')
     return results,players
+
