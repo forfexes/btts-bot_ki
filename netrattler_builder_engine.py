@@ -546,6 +546,7 @@ def select_player_enrichment_candidates(rows, cap, normalize_name, *, now=None, 
                 count("translation_over_contract_not_supported")
                 continue
             label = " ".join(market[:over.start()].casefold().split())
+            original_label = label
             if row.get("fixture_provider") == "apifootball":
                 player = " ".join(str(row.get("player") or "").casefold().split())
                 prefixed_player = bool(player and label.startswith(player + " "))
@@ -576,6 +577,28 @@ def select_player_enrichment_candidates(rows, cap, normalize_name, *, now=None, 
                 }
                 if label not in contracts[row["category"]]:
                     count("translation_kambi_label_not_supported")
+                    # Fixed shape buckets only: never a label, name or ID.
+                    # Exactly one name-form and one contract-form bucket per row.
+                    if original_label.endswith(" (settled using opta data)"):
+                        count("translation_kambi_unsupported_opta_suffix")
+                    words = label.split()
+                    if any(len(t) > 1 and t in words for t in tokens):
+                        count("translation_kambi_unsupported_name_token_residual")
+                    elif "," in label:
+                        count("translation_kambi_unsupported_name_comma_residual")
+                    elif reversed_name:
+                        count("translation_kambi_unsupported_name_surname_first")
+                    elif prefixed_player:
+                        count("translation_kambi_unsupported_name_prefixed")
+                    else:
+                        count("translation_kambi_unsupported_name_not_prefixed")
+                    padded = " " + label + " "
+                    if any(label in forms for cat, forms in contracts.items() if cat != row["category"]):
+                        count("translation_kambi_unsupported_contract_other_category")
+                    elif any(" " + form + " " in padded for form in contracts[row["category"]]):
+                        count("translation_kambi_unsupported_contract_with_extra_words")
+                    else:
+                        count("translation_kambi_unsupported_contract_other_form")
                     continue
                 if reversed_name:
                     count("translation_kambi_exact_surname_first")

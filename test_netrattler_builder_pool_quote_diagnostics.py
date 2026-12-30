@@ -587,6 +587,8 @@ def test_native_coverage_only_counts_selected_receipts_and_fixed_contracts():
         "selected_sot_line_1":1, "selected_shots_line_1":1,
         "translated_exact_native_line":3,
         "translation_kambi_label_not_supported":1,
+        "translation_kambi_unsupported_name_prefixed":1,
+        "translation_kambi_unsupported_contract_other_form":1,
         "translation_category_not_supported":1,
         "translation_over_contract_not_supported":1,
     }
