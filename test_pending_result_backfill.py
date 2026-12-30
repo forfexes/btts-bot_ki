@@ -133,7 +133,7 @@ class DeepWindowAndEspnTests(unittest.TestCase):
             (m.fr, "_fetch_json"): lambda *a, **k: None,
             (m.fr, "fetch_halftime"): lambda eid: calls.append(eid) or (0, 0),
             (m.fr, "persist"): lambda rows: saved.extend(rows) or len(rows),
-            (m.apif, "fetch_day"): lambda day: [apif_row] if day == "2026-09-07" else [],
+            (m.apif, "fetch_day"): lambda day, transport: [apif_row] if day == "2026-09-07" else [],
             (m, "espn_day"): lambda day: [espn_row] if day == "2026-09-08" else [],
             (m.time, "sleep"): lambda s: None,
             (m.requests, "post"): lambda *a, **k: None,
@@ -156,3 +156,4 @@ class DeepWindowAndEspnTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

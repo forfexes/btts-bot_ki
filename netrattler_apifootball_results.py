@@ -1,7 +1,7 @@
 """API-Football day feed as a fallback result source for pending tips (1 request = all leagues of a day).
 Rows use the same shape as netrattler_fotmob_results.parse_daily_payload (table match_results)."""
 import os
-import requests
+from netrattler_apif_result_transport import ResultTransport
 
 B = "https://v3.football.api-sports.io"
 FINISHED = {"FT", "AET", "PEN"}
@@ -33,12 +33,12 @@ def parse_fixtures(resp, day):
     return rows
 
 
-def fetch_day(day):
-    k = _key()
-    if not k:
-        return []
+def make_transport(cap):
+    return ResultTransport(_key(), cap)
+
+
+def fetch_day(day, transport):
     try:
-        r = requests.get(B + "/fixtures", headers={"x-apisports-key": k}, params={"date": day}, timeout=30)
-        return parse_fixtures(r.json().get("response"), day) if r.ok else []
-    except Exception:
+        return parse_fixtures(transport.fetch("/fixtures", {"date": day}), day)
+    except (KeyError, ValueError, TypeError, AttributeError):
         return []

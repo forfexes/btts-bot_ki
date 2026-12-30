@@ -1,0 +1,39 @@
+name: NETRATTLER result quota guard offline QA
+on:
+  pull_request:
+    paths:
+      - 'netrattler_apif_result_transport.py'
+      - 'netrattler_apif_history.py'
+      - 'netrattler_apifootball_results.py'
+      - 'netrattler_apif_settlement.py'
+      - 'netrattler_pending_result_backfill.py'
+      - 'test_netrattler_apif_result_transport.py'
+      - 'test_netrattler_apif_settlement.py'
+      - 'test_pending_result_backfill.py'
+      - '.github/workflows/netrattler_result_quota_qa.yml'
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install pytest requests
+      - name: Run real result path regressions with networking denied
+        run: |
+          mkdir -p /tmp/result-qa-no-network
+          cat > /tmp/result-qa-no-network/sitecustomize.py <<'PY'
+          import socket
+          import requests
+          def blocked(*args, **kwargs):
+              raise AssertionError('offline test attempted network')
+          socket.create_connection = blocked
+          socket.socket.connect = blocked
+          socket.socket.connect_ex = blocked
+          requests.sessions.Session.request = blocked
+          PY
+          PYTHONPATH="/tmp/result-qa-no-network:$PWD" python -m pytest -q test_netrattler_apif_result_transport.py test_netrattler_apif_settlement.py test_pending_result_backfill.py test_apifootball_results.py
