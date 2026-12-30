@@ -70,3 +70,35 @@ def test_wrapper_rechecks_reserved_cost_before_transport():
         assert response.status_code==429
         native.assert_not_called()
         assert b._STATE["used"]==6
+
+
+def test_harvester_stops_on_local_budget_without_counting_provider_http():
+    import netrattler_odds_harvester as h
+    blocked = Mock(status_code=429, headers={"x-netrattler-budget": "blocked"},
+                   text='{"message":"netrattler budget: reserve"}')
+    diag = {"calls": 1, "status": {"200": 1}, "remaining": "22", "last_error": "",
+            "local_budget_blocks": 0}
+    with patch.object(h, "ODDS_API_DIAG", diag), patch.object(h, "ODDS_API_EXHAUSTED", False), \
+         patch.object(h, "_keys", return_value=["offline-a", "offline-b"]), \
+         patch.object(h, "_soccer_sport_keys", return_value=["soccer_a", "soccer_b"]), \
+         patch.object(h, "ODDS_API_MAX_SPORTS", 2), patch.object(h.requests, "get", return_value=blocked) as get:
+        assert h.collect_the_odds_api("2026-12-30") == []
+        assert h._odds_api_get("sports/soccer_c/odds/", {}, ["offline-b"]) == (None, None)
+        assert get.call_count == 1
+        assert h.ODDS_API_EXHAUSTED is True
+        assert diag["calls"] == 1 and diag["status"] == {"200": 1}
+        assert diag["remaining"] == "22" and diag["local_budget_blocks"] == 1
+
+
+def test_harvester_does_not_mislabel_real_provider_429_as_local():
+    import netrattler_odds_harvester as h
+    refused = Mock(status_code=429, headers={}, text="quota", ok=False)
+    available = Mock(status_code=200, headers={"x-requests-remaining": "50"}, ok=True)
+    available.json.return_value = ["offline"]
+    diag = {"calls": 0, "status": {}, "remaining": None, "last_error": "", "local_budget_blocks": 0}
+    with patch.object(h, "ODDS_API_DIAG", diag), patch.object(h, "ODDS_API_EXHAUSTED", False), \
+         patch.object(h.requests, "get", side_effect=[refused, available]) as get:
+        assert h._odds_api_get("sports/soccer_a/odds/", {}, ["offline-a", "offline-b"]) == (["offline"], "offline-b")
+        assert get.call_count == 2
+        assert diag["calls"] == 2 and diag["status"] == {"429": 1, "200": 1}
+        assert diag["local_budget_blocks"] == 0
