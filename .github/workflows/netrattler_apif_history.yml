@@ -92,7 +92,8 @@ jobs:
           APIF_HISTORY_WINDOW_PILOT: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && steps.empty-cache-quota.outputs.allowed == 'true' && steps.empty-cache-restore.outcome == 'success' && '1' || '0' }}
           APIF_HISTORY_MAX_MB: '6000'
           APIF_HISTORY_MAX_CALLS: '5000'
-          APIF_HISTORY_MAX_TEAMS: ${{ github.event_name == 'schedule' && '32' || '200' }}
+          APIF_HISTORY_MAX_TEAMS: ${{ github.event_name == 'schedule' && (github.event.schedule == '43 21 * * *' && '32' || '16') || '200' }}
+          APIF_HISTORY_SCHEDULE_SLOT: ${{ github.event_name == 'schedule' && github.event.schedule || '' }}
           APIF_HISTORY_MAX_PLAYER_ROWS: '40000'
         run: python netrattler_apif_history.py
       - name: Recheck cache allowance before saving changed state

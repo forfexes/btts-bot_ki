@@ -910,6 +910,44 @@ class HistoryQuotaGuard:
             self.stop("minute_reserve")
 
 
+# Scheduled runs divide only the former 32-target priority prefix. Exact
+# cron strings determine a UTC lane; no actual start timestamp, retry or
+# provider counter is used as a selector. Both lanes run daily.
+SCHEDULE_TARGET_SLOTS = (
+    "11 6 * * *", "27 8 * * *", "37 11 * * *", "53 13 * * *",
+    "19 16 * * *", "31 19 * * *", "43 21 * * *",
+)
+
+
+def scoped_history_targets(targets, max_teams, schedule_slot=""):
+    """Select a bounded, explicit cohort, not a claim about omitted fixtures."""
+    if not schedule_slot:
+        return targets[:min(200, max_teams)], set(), None
+    if schedule_slot == SCHEDULE_TARGET_SLOTS[-1] and max_teams == 32:
+        return targets[:32], set(), 2
+    if schedule_slot not in SCHEDULE_TARGET_SLOTS[:-1] or max_teams != 16:
+        raise ValueError("Invalid scheduled history target scope")
+    former = targets[:32]
+    phase = SCHEDULE_TARGET_SLOTS.index(schedule_slot) % 2
+    if len(former) <= 16:
+        phase = 0
+    selected = former[phase*16:(phase+1)*16]
+    omitted = {(tid,lid) for tid,lid,_ in former if (tid,lid) not in {(t,l) for t,l,_ in selected}}
+    return selected, omitted, phase
+
+
+def omitted_opponent_fixture_ids(fixtures, omitted):
+    """Defer known cross-cohort opponent copies rather than asserting parity.
+
+    Prior full sweep could have exposed disagreements from those team/league
+    requests. This does not establish full old-32 cross-copy equivalence for
+    fixtures with a different native identity in an unseen response.
+    """
+    return {fid for fid, fx in fixtures.items()
+            if any((fx["teams"][side]["id"], fx["league"]["id"]) in omitted
+                   for side in ("home", "away"))}
+
+
 class Importer:
     def __init__(self):
         self.sb = os.environ['SUPABASE_URL'].rstrip('/')
@@ -1077,6 +1115,10 @@ class Importer:
     def _run(self):
         self._empty_detail_envelopes = {}
         self._window_pilot_call_ceiling = None
+        max_teams = int(os.getenv('APIF_HISTORY_MAX_TEAMS', '16'))
+        schedule_slot = os.getenv('APIF_HISTORY_SCHEDULE_SLOT', '')
+        # Validate malformed scheduled config before any provider request.
+        scoped_history_targets([], max_teams, schedule_slot)
         today = datetime.now(timezone.utc).date()
         upcoming, upcoming_seen, upcoming_conflicts = {}, {}, set()
         for d in range(3):
@@ -1113,11 +1155,16 @@ class Importer:
                 if request_key not in teams:
                     targets.append(target)
                     teams.add(request_key)
-        targets = targets[:min(200, int(os.getenv('APIF_HISTORY_MAX_TEAMS', '16')))]
+        targets, omitted_targets, schedule_phase = scoped_history_targets(targets, max_teams, schedule_slot)
         player_history, corner_history, conflicts, history_seen = {}, {}, set(), {}
         team_windows={}
         extension_enabled=os.getenv("APIF_HISTORY_PLAYER_EXTENSION","0")=="1"
-        window_pilot_enabled=os.getenv("APIF_HISTORY_WINDOW_PILOT","0")=="1"
+        window_pilot_requested=os.getenv("APIF_HISTORY_WINDOW_PILOT","0")=="1"
+        # A split has not seen the other half's team histories. A fresh league
+        # window could nominate a conflicting native fixture not present in the
+        # selected team lists, so keep pilot discovery on full/unomitted scopes.
+        window_pilot_scope_deferred=window_pilot_requested and bool(omitted_targets)
+        window_pilot_enabled=window_pilot_requested and not window_pilot_scope_deferred
         for tid, lid, season in targets:
             if self.calls >= self.max_calls:
                 break
@@ -1136,6 +1183,11 @@ class Importer:
                 if fid in corner_history and corner_history[fid] != fx:
                     conflicts.add(fid)
                 corner_history[fid] = fx
+        # Keep full conflict inventory for the selected cohort; explicitly
+        # withhold histories whose known opposing request is in the omitted
+        # half of the old scheduled scope. No detail or storage for these.
+        scope_deferred = omitted_opponent_fixture_ids(corner_history, omitted_targets)
+        conflicts.update(scope_deferred)
         for fid in conflicts:
             player_history.pop(fid, None)
             corner_history.pop(fid, None)
@@ -1320,10 +1372,12 @@ class Importer:
                         note_yield(fx,"/fixtures/statistics")
                 elif window_pilot_enabled and not pilot_endpoint and existing == []:
                     primary_missing["/fixtures/statistics"].add(fid)
-        report = dict(probe='apif_history', teams=len(targets), available_history_fixtures=len(history),
+        report = dict(probe='apif_history', teams=len(targets), schedule_target_phase=schedule_phase,
+                      omitted_opponent_fixtures_deferred=len(scope_deferred), available_history_fixtures=len(history),
                       available_player_fixtures=len(player_history), available_corner_fixtures=len(corner_history),
                       api_calls=self.calls, player_calls=player_calls, corner_calls=corner_calls,
-                      window_pilot_enabled=window_pilot_enabled, window_pilot_discovery_calls=pilot_discovery,
+                      window_pilot_enabled=window_pilot_enabled, window_pilot_scope_deferred=window_pilot_scope_deferred,
+                      window_pilot_discovery_calls=pilot_discovery,
                       window_pilot_planned_details=pilot_planned, window_pilot_player_calls=pilot_players,
                       window_pilot_corner_calls=pilot_corners,
                       explicitly_empty_deferred=empty_deferred,

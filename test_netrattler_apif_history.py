@@ -948,18 +948,20 @@ def test_window_pilot_actual_importer_only_observed_missing_and_positive_yield(t
         return [{"team":{"id":fx["teams"][side]["id"]},"statistics":[{"type":"Corner Kicks","value":2}]}
                 for side in ("home","away")]
 
-    def cycle(enabled, *, yield_ok=True, coverage_ok=True, marker_unknown=False, cache_enabled=True):
+    def cycle(enabled, *, yield_ok=True, coverage_ok=True, marker_unknown=False, cache_enabled=True, scheduled_scope=None):
         imp=Importer.__new__(Importer);imp.calls=0;imp.max_calls=200;imp.initial_mb=100
         imp.empty_cache=h.EmptyHistoryCache(str(tmp_path/"pilot-cache") if cache_enabled else "",
                                             "offline-synthetic")
         imp.capacity=Mock(return_value=100)
         calls=[]
+        extra_upcoming=[_extension_fixture(9810+i,now+timedelta(hours=2),100+2*i,101+2*i,"NS")
+                        for i in range(8)] if scheduled_scope else []
         def api(path,params,*,return_envelope=False):
             calls.append((path,dict(params),return_envelope));imp.calls+=1
             imp._last_api_outcome="provider_response"
             if path=="/fixtures" and not return_envelope:
-                return [good,missing] if "team" in params else (
-                    [upcoming] if params["date"]==upcoming["fixture"]["date"][:10] else [])
+                return ([good,missing] if params["team"] in (10,20) else []) if "team" in params else (
+                    [upcoming,*extra_upcoming] if params["date"]==upcoming["fixture"]["date"][:10] else [])
             if path=="/leagues":
                 assert return_envelope
                 rows=[{"league":{"id":39},"seasons":[{"year":2026,"coverage":{"fixtures":{
@@ -985,7 +987,9 @@ def test_window_pilot_actual_importer_only_observed_missing_and_positive_yield(t
         imp.rest=Mock(side_effect=rest)
         imp.save=Mock(side_effect=lambda table,rows,conflict:len(rows))
         with patch.dict(os.environ,{"APIF_HISTORY_WINDOW_PILOT":"1" if enabled else "0",
-                                   "APIF_HISTORY_PLAYER_EXTENSION":"0","APIF_CAPTURE_COMPACT_PROOF":"0"}):
+                                   "APIF_HISTORY_PLAYER_EXTENSION":"0","APIF_CAPTURE_COMPACT_PROOF":"0",
+                                   "APIF_HISTORY_SCHEDULE_SLOT":h.SCHEDULE_TARGET_SLOTS[0] if scheduled_scope=="split" else h.SCHEDULE_TARGET_SLOTS[-1] if scheduled_scope=="full" else "",
+                                   "APIF_HISTORY_MAX_TEAMS":"32" if scheduled_scope=="full" else "16"}):
             report=imp.run()
         return report,calls,imp
     report,calls,imp=cycle(True)
@@ -1004,6 +1008,19 @@ def test_window_pilot_actual_importer_only_observed_missing_and_positive_yield(t
     assert [(p,raw) for p,_,raw in calls if raw]==[("/leagues",True)]
     assert report["window_pilot_planned_details"]==0
 
+
+    # New older windows can contain unseen cross-cohort opponent fixtures.
+    # Do not discover them after a partial sweep, even with positive yield/gaps.
+    report,calls,_=cycle(True,scheduled_scope="split")
+    assert report["window_pilot_scope_deferred"] is True
+    assert report["window_pilot_enabled"] is False
+    assert report["window_pilot_discovery_calls"]==0 and not any(c[2] for c in calls)
+    assert report["inserted_corners"]==1  # normal selected team history unchanged
+    report,calls,_=cycle(True,scheduled_scope="full")
+    assert report["window_pilot_scope_deferred"] is False
+    assert report["window_pilot_enabled"] is True
+    assert report["window_pilot_discovery_calls"]==2 and report["window_pilot_corner_calls"]==1
+    assert report["inserted_corners"]==2
 
 def test_window_detail_envelope_cannot_accept_wrong_fixture():
     import netrattler_apif_history as h
@@ -1568,7 +1585,7 @@ def test_scheduled_smaller_team_cap_keeps_complete_conflict_inventory_before_wri
     from datetime import timedelta
     from copy import deepcopy
     workflow=(Path(__file__).with_name(".github")/"workflows"/"netrattler_apif_history.yml").read_text()
-    assert "APIF_HISTORY_MAX_TEAMS: ${{ github.event_name == 'schedule' && '32' || '200' }}" in workflow
+    assert "APIF_HISTORY_MAX_TEAMS: ${{ github.event_name == 'schedule' && (github.event.schedule == '43 21 * * *' && '32' || '16') || '200' }}" in workflow
     assert "APIF_HISTORY_MAX_CALLS: '5000'" in workflow
     assert "APIF_HISTORY_MAX_PLAYER_ROWS: '40000'" in workflow
 
@@ -1742,3 +1759,82 @@ def test_history_elapsed_headroom_wait_does_not_authorize_if_clock_misses_bounda
             with pytest.raises(h.HistoryQuotaPaused,match=reason):
                 imp.api("/fixtures/players",{"fixture":2})
     assert imp.calls==session.get.call_count==2 and imp.quota_guard.refresh_attempts==0
+
+
+def test_scheduled_scope_phases_keep_old_prefix_and_manual_unchanged():
+    import netrattler_apif_history as h
+    from pathlib import Path
+    targets=[(i,39,2026) for i in range(50)]
+    scopes=[h.scoped_history_targets(targets,16,slot) for slot in h.SCHEDULE_TARGET_SLOTS[:-1]]
+    assert scopes[0][0]==targets[:16] and scopes[1][0]==targets[16:32]
+    assert {t for selected,_,_ in scopes for t in selected}==set(targets[:32])
+    for selected,omitted,phase in scopes:
+        assert len(selected)==16 and len(omitted)==16 and phase in (0,1)
+        assert {(t,l) for t,l,_ in selected}.isdisjoint(omitted)
+    assert h.scoped_history_targets(targets,32,h.SCHEDULE_TARGET_SLOTS[-1])==(targets[:32],set(),2)
+    assert h.scoped_history_targets(targets,200,'')==(targets,set(),None)
+    assert h.scoped_history_targets(targets[:7],16,h.SCHEDULE_TARGET_SLOTS[1])==(targets[:7],set(),0)
+    for cap,slot in [(16,'invalid'),(32,h.SCHEDULE_TARGET_SLOTS[1]),(16,h.SCHEDULE_TARGET_SLOTS[-1])]:
+        with pytest.raises(ValueError):
+            h.scoped_history_targets(targets,cap,slot)
+    workflow=(Path(__file__).with_name(".github")/"workflows"/"netrattler_apif_history.yml").read_text()
+    # Exact seven existing schedule strings; no new execution slot.
+    assert {line.split("'")[1] for line in workflow.splitlines() if line.strip().startswith("- cron: ")}==set(h.SCHEDULE_TARGET_SLOTS)
+    assert "APIF_HISTORY_SCHEDULE_SLOT: ${{ github.event_name == 'schedule' && github.event.schedule || '' }}" in workflow
+
+
+@pytest.mark.parametrize('lane',[None,0,1,2])
+def test_actual_quota_434_boundary_and_scope_opponent_deferral(lane):
+    from datetime import timedelta
+    from copy import deepcopy
+    import netrattler_apif_history as h
+    now=datetime.now(timezone.utc)
+    upcoming=[_extension_fixture(10000+i,now,100+2*i,101+2*i,'NS') for i in range(20)]
+    past=now-timedelta(days=2)
+    history={tid:_extension_fixture(20000+tid,past,tid,1000+tid) for tid in range(100,140)}
+    cross=_extension_fixture(9999,past,100,116);other=deepcopy(cross);other['goals']['home']=2
+    bad0=_extension_fixture(9998,past,100,101);bad0_other=deepcopy(bad0);bad0_other['goals']['home']=2
+    bad1=_extension_fixture(9997,past,116,117);bad1_other=deepcopy(bad1);bad1_other['goals']['home']=2
+    extras={100:[cross,bad0],101:[bad0_other],116:[other,bad1],117:[bad1_other]}
+    imp,clock=_quota_importer(cap=5000);imp.capacity=Mock(return_value=100);imp.rest=Mock(return_value=[])
+    writes=[]
+    def save(table,rows,conflict):
+        writes.append((table,deepcopy(rows),conflict));return len(rows)
+    imp.save=Mock(side_effect=save);traffic=[]
+    def transport(url,**kwargs):
+        path=url[len(h.BASE):];params=kwargs['params'];traffic.append((path,dict(params)));index=len(traffic)
+        if path=='/status':
+            assert index==1
+            return _quota_status(_quota_headers(left=71746,minute_left=449),current=3254)
+        assert index<=37
+        left=71745-(index-1) if index<37 else 71745
+        minute_left=450-(index-1) if index<37 else 449
+        if 'date' in params: rows=upcoming if params['date']==now.date().isoformat() else []
+        elif 'team' in params:
+            tid=params['team'];rows=[history[tid],*extras.get(tid,[])]
+        else:
+            fid=params['fixture'];assert fid not in (9999,9998,9997)
+            fx=history[fid-20000];ids=[fx['teams'][s]['id'] for s in ('home','away')]
+            if path=='/fixtures/players':
+                rows=[{'team':{'id':tid},'players':[{'player':{'id':tid*100+i,'name':f'Player {tid} {i}'},'statistics':[{'games':{'minutes':90},'shots':{'total':0}}]} for i in range(1,12)]} for tid in ids]
+            else: rows=[{'team':{'id':tid},'statistics':[{'type':'Corner Kicks','value':2}]} for tid in ids]
+        return Mock(status_code=200,ok=True,headers=_quota_headers(left=left,minute_left=minute_left),json=lambda:{'get':path[1:],'parameters':{k:str(v) for k,v in params.items()},'results':len(rows),'errors':[],'paging':{'current':1,'total':1},'response':rows})
+    session=Mock();session.get.side_effect=transport
+    with patch.object(h.requests,'Session',return_value=session),patch.dict(os.environ,{
+        'APIF_HISTORY_MAX_TEAMS':'32' if lane in (None,2) else '16',
+        'APIF_HISTORY_SCHEDULE_SLOT':'' if lane is None else h.SCHEDULE_TARGET_SLOTS[-1 if lane==2 else lane],
+        'APIF_HISTORY_MAX_PLAYER_ROWS':'40000','APIF_HISTORY_PLAYER_EXTENSION':'0',
+        'APIF_HISTORY_WINDOW_PILOT':'0','APIF_CAPTURE_COMPACT_PROOF':'0'}):
+        with pytest.raises(h.HistoryQuotaPaused,match='quota_changed_reset_or_stale'): imp.run()
+    assert len(traffic)==imp.calls==37
+    assert imp.quota_guard.stopped=='quota_changed_reset_or_stale' and imp.quota_guard.snapshot[1]==71710
+    assert imp.quota_guard.refresh_attempts==0
+    detail=[(p,x) for p,x in traffic if 'fixture' in x]
+    players={r['match_id'] for table,rows,_ in writes if table=='fplci_player_match' for r in rows}
+    corners={r['fixture_id'] for table,rows,_ in writes if table=='netrattler_api_corner_history' for r in rows}
+    if lane in (None,2): assert len(detail)==1 and not players and not corners
+    else:
+        assert [x['team'] for _,x in traffic if 'team' in x]==list(range(100+lane*16,116+lane*16))
+        assert len(detail)==17 and len(players)==8 and len(corners)==8
+    assert not ({9999,9998,9997} & corners)
+    assert not ({'apif:9999','apif:9998','apif:9997'} & players)
