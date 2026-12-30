@@ -120,7 +120,7 @@ def collect_date(day: str) -> int:
                 print(f"  {name}: FAILED {str(exc)[:160]}")
 
     clean = scraper._dedupe_rows(rows, "source,event_id,player_id,stat_name")
-    saved = scraper.write_player_game_log(clean)
+    saved = scraper.write_player_game_log(clean, _pre_dedupe_rows=rows)
     print(f"  raw={len(rows)} unique={len(clean)} saved={saved}")
     return int(saved or 0)
 

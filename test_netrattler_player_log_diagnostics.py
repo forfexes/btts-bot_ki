@@ -51,6 +51,156 @@ class DiagTests(unittest.TestCase):
             self.assertEqual(g["write_player_game_log"](rows),len(expect))
         self.assertEqual(log,[("player_game_log",expect,{"conflict":"player_key,event_id","base_url":"https://invalid","api_key":"fake","ignore_duplicates":True})])
 
+
+class NativeCollisionTests(unittest.TestCase):
+    def test_same_storage_key_distinct_ids_hold_all_rows_in_either_order(self):
+        g,_=ns()
+        batch=[row(player_id="1",stat_name="shots",stat_value=2),
+               row(player_id="2",player_name=" example ",team=" t ",stat_name="sot",stat_value=1)]
+        for conflict in (batch,batch[::-1]):
+            rows=conflict+[row(event_id="2",player_id="3")]
+            out=g["_long_to_wide"](rows)
+            self.assertEqual([r["event_id"] for r in out],["2"])
+            d=g["_game_log_diagnostics"](rows)
+            self.assertEqual(d["reasons"],{"accepted":1,"conflicting_player_id":2})
+            self.assertEqual((d["wide_candidates"],d["held_conflict_keys"]),(1,1))
+
+    def test_missing_id_does_not_mask_two_known_ids_or_infer_one(self):
+        g,_=ns()
+        prefix=row(player_id=None,stat_name="minutes",stat_value=90)
+        tail=row(player_id="1",stat_name="shots",stat_value=2)
+        safe=g["_long_to_wide"]([prefix,tail])
+        self.assertEqual(len(safe),1)
+        self.assertIsNone(safe[0]["player_id"])  # unchanged legacy output
+        self.assertEqual(safe[0]["shots"],2)
+        self.assertEqual(g["_long_to_wide"]([prefix,tail,row(player_id="2",stat_name="goals")]),[])
+
+    def test_divergent_stat_is_not_last_write_wins(self):
+        g,_=ns()
+        for values in ((0,2),(2,0),(True,1)):
+            rows=[row(stat_value=values[0]),row(stat_value=values[1]),
+                  row(stat_name="minutes",stat_value=90)]
+            self.assertEqual(g["_long_to_wide"](rows),[])
+            d=g["_game_log_diagnostics"](rows)
+            self.assertEqual(d["reasons"],{"conflicting_stat_value":3})
+            self.assertEqual((d["wide_candidates"],d["held_conflict_keys"]),(0,1))
+
+    def test_duplicate_equal_observation_keeps_valid_shape(self):
+        g,_=ns()
+        rows=[row(player_id=7,stat_value=0),row(player_id="7",stat_value=0.0),
+              row(player_id=7,stat_name="sot",stat_value=0)]
+        out=g["_long_to_wide"](rows)
+        self.assertEqual(len(out),1)
+        self.assertEqual(out[0]["player_key"],"example|t")
+        self.assertEqual(out[0]["player_id"],7)
+        self.assertEqual(out[0]["shots"],0)
+        self.assertEqual(out[0]["sot"],0)
+        self.assertIsNone(out[0]["minutes"])
+        self.assertTrue(all(s in out[0] for s in WIDE))
+        d=g["_game_log_diagnostics"](rows)
+        self.assertEqual(d["reasons"],{"accepted":3})
+        self.assertEqual(d["wide_candidates"],1)
+        self.assertEqual(d["held_conflict_keys"],0)
+
+    def test_selected_source_conflict_cannot_promote_other_source(self):
+        g,_=ns()
+        rows=[row(source="espn"),row(source="fotmob",player_id="1"),
+              row(source="fotmob",player_id="2")]
+        self.assertEqual(g["_long_to_wide"](rows),[])
+        d=g["_game_log_diagnostics"](rows)
+        self.assertEqual(d["chosen"],"fotmob")
+        self.assertEqual(d["reasons"],{"conflicting_player_id":2,"other_source":1})
+
+    def test_actual_module_writer_only_submits_nonconflicted_keys(self):
+        from unittest.mock import patch
+        import requests, socket
+        def blocked(*args,**kwargs):
+            raise AssertionError("network forbidden in offline writer regression")
+        with patch.object(requests.sessions.Session,"request",side_effect=blocked), \
+             patch.object(socket,"create_connection",side_effect=blocked):
+            import scrape_player_stats as actual
+            rows=[row(player_id="1",stat_name="shots",stat_value=2),
+                  row(player_id="2",stat_name="sot",stat_value=1),
+                  row(event_id="2",stat_value=1),row(event_id="2",stat_value=4),
+                  row(event_id="3",stat_value=0),row(event_id="3",stat_name="minutes",stat_value=90)]
+            with patch.object(actual,"_league_wanted",return_value=True), \
+                 patch.object(actual,"PLAYERS_DB_URL","https://invalid"), \
+                 patch.object(actual,"PLAYERS_DB_KEY","fake"), \
+                 patch.object(actual,"_sb_post",side_effect=lambda _,rs,**kw:len(rs)) as post, \
+                 contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(actual.write_player_game_log(rows),1)
+            self.assertEqual(post.call_count,1)
+            args,kw=post.call_args
+            self.assertEqual(args[0],"player_game_log")
+            self.assertEqual([r["event_id"] for r in args[1]],["3"])
+            self.assertEqual(kw,{"conflict":"player_key,event_id","base_url":"https://invalid","api_key":"fake","ignore_duplicates":True})
+
+    def test_actual_daily_preserves_pre_dedupe_conflict_evidence(self):
+        from unittest.mock import patch
+        import requests, socket
+        def blocked(*args,**kwargs):
+            raise AssertionError("network forbidden in offline daily regression")
+        with patch.object(requests.sessions.Session,"request",side_effect=blocked), \
+             patch.object(socket,"create_connection",side_effect=blocked):
+            import scrape_player_stats as actual
+            rows=[row(player_id="7",event_id="conflict",stat_value=1),
+                  row(player_id="7",event_id="conflict",stat_value=3),
+                  row(player_id="7",event_id="safe",stat_value=0)]
+            # Demonstrate that ordinary EAV deduplication alone would conceal
+            # the conflicting first value. Keep that EAV contract unchanged.
+            clean=actual._dedupe_rows(rows,"source,event_id,player_id,stat_name")
+            self.assertEqual([r["stat_value"] for r in clean],[3,0])
+            with patch.object(actual,"fetch_identity_maps_for_normalization",return_value=0), \
+                 patch.object(actual,"USE_ODDSHARVESTER_STYLE",False), \
+                 patch.object(actual,"USE_STATSBOMB",False), \
+                 patch.object(actual,"BACKFILL_ONLY_PLAYERS_DB",False), \
+                 patch.object(actual,"scrape_espn_players_date",return_value=rows), \
+                 patch.object(actual,"scrape_sofascore_date",return_value=[]), \
+                 patch.object(actual,"scrape_fotmob_date",return_value=[]), \
+                 patch.object(actual,"scrape_github_player_datasets",return_value=[]), \
+                 patch.object(actual,"scrape_fbref_playwright",return_value=[]), \
+                 patch.object(actual,"scrape_soccerdata_fallback",return_value=[]), \
+                 patch.object(actual,"PLAYERS_DB_URL","https://invalid"), \
+                 patch.object(actual,"PLAYERS_DB_KEY","fake"), \
+                 patch.object(actual,"SUPABASE_URL",""), \
+                 patch.object(actual,"SUPABASE_KEY",""), \
+                 patch.object(actual,"_league_wanted",return_value=True), \
+                 patch.dict(actual.os.environ,{"PLAYER_EAV_WRITE":"0","DAILY_STATS_PARALLEL_WORKERS":"1"}), \
+                 patch.object(actual,"_sb_post",side_effect=lambda _,rs,**kw:len(rs)) as post, \
+                 contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(actual.scrape_player_stats("2026-12-28"),1)
+            self.assertEqual(post.call_count,1)
+            self.assertEqual([r["event_id"] for r in post.call_args.args[1]],["safe"])
+            self.assertIn("Konflikt-Schlüssel=1",output.getvalue())
+            self.assertIn("conflicting_stat_value",output.getvalue())
+
+    def test_actual_history_collector_preserves_pre_dedupe_evidence(self):
+        from unittest.mock import patch
+        import requests, socket, os
+        def blocked(*args,**kwargs):
+            raise AssertionError("network forbidden in offline history regression")
+        with patch.object(requests.sessions.Session,"request",side_effect=blocked), \
+             patch.object(socket,"create_connection",side_effect=blocked), \
+             patch.dict(os.environ,{}):
+            import netrattler_player_history as history
+            actual=history.scraper
+            rows=[row(source="fotmob",player_id="7",event_id="conflict",stat_value=1),
+                  row(source="fotmob",player_id="7",event_id="conflict",stat_value=3),
+                  row(source="fotmob",player_id="7",event_id="safe",stat_value=0)]
+            with patch.object(actual,"USE_FOTMOB",True), \
+                 patch.object(actual,"USE_SOFASCORE",False), \
+                 patch.object(actual,"scrape_fotmob_date",return_value=rows), \
+                 patch.object(actual,"PLAYERS_DB_URL","https://invalid"), \
+                 patch.object(actual,"PLAYERS_DB_KEY","fake"), \
+                 patch.object(actual,"_league_wanted",return_value=True), \
+                 patch.object(actual,"_sb_post",side_effect=lambda _,rs,**kw:len(rs)) as post, \
+                 contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(history.collect_date("2026-12-28"),1)
+            self.assertEqual(post.call_count,1)
+            self.assertEqual([r["event_id"] for r in post.call_args.args[1]],["safe"])
+            self.assertIn("Konflikt-Schlüssel=1",output.getvalue())
+            self.assertIn("conflicting_stat_value",output.getvalue())
+
 class DailyReturnContract(unittest.TestCase):
     def test_actual_daily_contract_eav_off_on_and_backfill(self):
         from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -77,7 +227,7 @@ class DailyReturnContract(unittest.TestCase):
                          scrape_soccerdata_fallback=lambda _: [],
                          _dedupe_rows=lambda rows, key: rows,
                          _sb_post=lambda table, rows, **kw: (calls.append(("eav", table, rows, kw)) or 9),
-                         write_player_game_log=lambda rows: (calls.append(("wide", rows)) or 3),
+                         write_player_game_log=lambda rows, **kw: (calls.append(("wide", rows, kw)) or 3),
                          requests=SimpleNamespace(post=lambda url, **kw: calls.append(("diag", url))),
                          _CORNER_PATCHES={}, _UNMAPPED_KEYS={})
                 exec(compile(ast.Module(body=[fn], type_ignores=[]), "scraper-extract", "exec"), g)
@@ -88,7 +238,7 @@ class DailyReturnContract(unittest.TestCase):
                 if active:
                     self.assertEqual(calls[0][1:], ("player_match_stats", batch,
                                      {"conflict": "source,event_id,player_id,stat_name"}))
-                self.assertEqual(calls[-2], ("wide", batch))
+                self.assertEqual(calls[-2], ("wide", batch, {"_pre_dedupe_rows": batch}))
                 self.assertEqual(calls[-1], ("diag", "https://example.invalid/rest/v1/netrattler_card_diag"))
                 self.assertIn(f"EAV player_match_stats: {9 if active else 0}", out.getvalue())
                 self.assertIn("player_game_log: 3 Insert-Versuche bestätigt", out.getvalue())
