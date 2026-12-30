@@ -7,7 +7,7 @@ permission to create cards, backfill legacy keys, or pool model inputs.
 """
 from collections import defaultdict, Counter
 from contextlib import redirect_stdout
-from datetime import date
+from datetime import date, datetime, timezone
 from io import StringIO
 
 from netrattler_game_log_sync import (
@@ -157,7 +157,7 @@ def _native_audit(rows, as_of, *, coverage_verified):
 
 
 def _past_snapshot(raw_snapshot, as_of, complete_snapshot, *, run_local_observation=False):
-    if (complete_snapshot is not True and run_local_observation is not True) or type(as_of) is not date or as_of>date.today():
+    if (complete_snapshot is not True and run_local_observation is not True) or type(as_of) is not date or as_of>datetime.now(timezone.utc).date():
         raise ValueError("complete reviewed snapshot and non-future date required")
     if not isinstance(raw_snapshot,(list,tuple)):
         raise ValueError("snapshot shape")

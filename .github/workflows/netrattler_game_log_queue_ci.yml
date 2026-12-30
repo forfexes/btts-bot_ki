@@ -9,6 +9,7 @@ on:
       - 'test_netrattler_game_log_queue.py'
       - 'netrattler_game_log_sync.py'
       - 'test_game_log_sync.py'
+      - 'test_netrattler_game_log_raw_inventory.py'
       - 'netrattler_native_recovery_audit.py'
       - 'test_netrattler_native_recovery_audit.py'
       - 'test_netrattler_game_log_capacity.py'
@@ -41,4 +42,9 @@ jobs:
           t.test_strict_native_inputs()
           t.test_optional_runtime_observation()
           t.test_first_observed_reason_order_and_day_collision()
+          import unittest
+          import test_netrattler_game_log_raw_inventory as p
+          result = unittest.TextTestRunner(verbosity=1).run(unittest.defaultTestLoader.loadTestsFromModule(p))
+          if not result.wasSuccessful():
+              raise SystemExit(1)
           PY

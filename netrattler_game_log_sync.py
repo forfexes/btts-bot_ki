@@ -369,25 +369,90 @@ class QuotaPaused(RuntimeError):
     pass
 
 
+class RawInventoryError(RuntimeError):
+    """An incomplete or inconsistent raw inventory must never reach the writer."""
+
+
+def _raw_pk(row):
+    # Match the PostgreSQL primary-key types, not inferred provider IDs.
+    # Legacy text/negative IDs are retained for the existing identity audit.
+    if not isinstance(row, dict) or type(row.get("match_id")) is not str:
+        raise RawInventoryError("invalid raw primary key")
+    pid = row.get("player_id")
+    if type(pid) is str and re.fullmatch(r"-?(?:0|[1-9][0-9]{0,18})", pid):
+        pid = int(pid)
+    if type(pid) is not int or not -(2**63) <= pid < 2**63:
+        raise RawInventoryError("invalid raw primary key")
+    return row["match_id"], pid
+
+
 def fetch_all():
-    """Liest nur das aktive Fenster (Egress-Schutz: frueher komplette 347k-Zeilen-Tabelle 2x/Tag)."""
+    """Observed complete-count window; separate REST pages are not transactional."""
     from datetime import timedelta
     days = int(os.getenv("GAME_LOG_FETCH_DAYS", "540"))
     since = (datetime.now(timezone.utc) - timedelta(days=days)).date().isoformat()
-    rows, off = [], 0
+    rows, off, total, last_size = [], 0, None, None
+    closed_matches, last_match, last_pid = set(), None, None
     while True:
-        r = requests.get(f"{SB}/rest/v1/fplci_player_match", headers=H, timeout=60, params={
-            "select": SELECT, "order": "match_id.asc,player_id.asc", "limit": "1000", "offset": str(off),
+        # Count exactly at the first and predicted final page, not every
+        # page of the large table. Intermediate pages cannot reach the known
+        # total even if the server-side page cap increases mid-run.
+        exact = total is None or total - off <= last_size
+        limit = 1000 if total is None else min(1000, total - off - (not exact))
+        headers = {**H, "Prefer": "count=exact"} if exact else H
+        r = requests.get(f"{SB}/rest/v1/fplci_player_match", headers=headers, timeout=60, params={
+            "select": SELECT, "order": "match_id.asc,player_id.asc", "limit": str(limit), "offset": str(off),
             "match_date": f"gte.{since}"})
         if r.status_code == 402:
             raise QuotaPaused("Supabase-Quota (402)")
-        if not r.ok:
-            raise RuntimeError(f"lesen fehlgeschlagen {r.status_code}")
-        part = r.json()
+        if r.status_code not in (200, 206):
+            raise RawInventoryError(f"raw inventory HTTP {r.status_code}")
+        try:
+            part = r.json()
+            cr = r.headers.get("Content-Range")
+        except (ValueError, AttributeError, TypeError):
+            raise RawInventoryError("malformed raw inventory response") from None
+        if not isinstance(part, list) or len(part) > limit or type(cr) is not str:
+            raise RawInventoryError("malformed raw inventory page")
         if not part:
-            return rows
+            if off == 0 and cr == "*/0":
+                return rows
+            raise RawInventoryError("raw inventory ended before exact count")
+        match = re.fullmatch(r"([0-9]{1,12})-([0-9]{1,12})/([0-9]{1,12}|\*)", cr)
+        if match is None:
+            raise RawInventoryError("raw inventory Content-Range required")
+        first, last = map(int, match.groups()[:2])
+        page_total = int(match.group(3)) if match.group(3) != "*" else None
+        if exact and page_total is None:
+            raise RawInventoryError("raw inventory exact count required")
+        if total is None:
+            total = page_total
+        if (first != off or last != off + len(part) - 1 or last >= total
+                or (page_total is not None and page_total != total)):
+            raise RawInventoryError("raw inventory range or total inconsistent")
+        for row in part:
+            match_id, pid = _raw_pk(row)
+            # PostgreSQL text ordering uses its locale; do not compare Python
+            # lexical text order. The ordered query must keep each match group
+            # contiguous and bigint athlete IDs strictly increasing within it.
+            if match_id != last_match:
+                if match_id in closed_matches:
+                    raise RawInventoryError("raw inventory match group reopened")
+                if last_match is not None:
+                    closed_matches.add(last_match)
+                last_match, last_pid = match_id, pid
+            else:
+                if pid <= last_pid:
+                    raise RawInventoryError("raw inventory primary key order or duplicate")
+                last_pid = pid
         rows.extend(part)
-        off += 1000
+        last_size = len(part)
+        off += last_size
+        if off == total:
+            if not exact or page_total != total:
+                raise RawInventoryError("raw inventory final exact count missing")
+            # Exact reported count reached, so no additional empty sentinel GET.
+            return rows
 
 
 def fetch_existing_keys(out, today, refresh_days):
@@ -810,6 +875,8 @@ def main():
         rows = fetch_all()
     except QuotaPaused as e:
         print(f"::warning::CAPACITY_PAUSED: {e}"); return 75
+    except RawInventoryError as e:
+        print(f"READ_FAILED: {e}; refusing bulk writes and prune"); return 1
     out = trim_rows(_build_canonical_with_optional_audit(rows), int(os.getenv('GAME_LOG_MAX_GAMES', '25')), int(os.getenv('GAME_LOG_ACTIVE_DAYS', '60')))
     if not out:
         print("NO_CANDIDATES: no player history to sync")
