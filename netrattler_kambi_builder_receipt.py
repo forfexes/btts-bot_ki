@@ -719,6 +719,14 @@ def attach_kambi_receipts(rows, *, get, same_club, get_envelope=None, now=None, 
         if len(exact) != 1 or not exact[0][0]:
             rejected["official_player_not_found" if not exact else "official_player_ambiguous" if len(exact) != 1 else "official_player_id_invalid"] += 1
             continue
+        # A unique display name cannot prove unique native membership if
+        # the selected player ID also occurs under a different name in
+        # either cached squad. Keep the existing exact-name ambiguity
+        # reason above and block only this selected native ID conflict.
+        selected_id = exact[0][0]
+        if sum(_id(p.get("id")) == selected_id for players in (hs, as_) for p in players) != 1:
+            rejected["official_player_native_id_conflict"] += 1
+            continue
         finish(row, rec, fixture_id, home_id, away_id, exact[0], seen, start, shared_native)
 
     for row, rec, fixture_id, home_id, away_id, lid, season, hs, as_, h, a, seen, start, shared_native in pending_alias:
