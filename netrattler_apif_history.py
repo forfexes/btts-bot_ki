@@ -1071,6 +1071,41 @@ class Importer:
         r.raise_for_status()
         return r.json()
 
+    _HISTORY_WRITE_KEYS = {
+        "fplci_player_match": ("match_id", "player_id"),
+        "player_game_log": ("player_key", "event_id"),
+        "netrattler_api_corner_history": ("fixture_id",),
+    }
+
+    def _note_history_write_reply(self, table, rows, conflict, reply):
+        """Observe exact PostgREST representations; never authorize a write."""
+        stats = getattr(self, "_history_write_receipts", None)
+        if stats is None or table not in stats:
+            return
+        try:
+            columns = self._HISTORY_WRITE_KEYS[table]
+            if conflict != ",".join(columns):
+                raise ValueError("unexpected history conflict columns")
+
+            def identity(row):
+                if not isinstance(row, dict):
+                    raise ValueError("invalid representation row")
+                key = tuple(row[c] for c in columns)
+                if any(type(v) not in (str, int) or not str(v).strip() for v in key):
+                    raise ValueError("invalid representation identity")
+                return key
+
+            requested = {identity(row) for row in rows}
+            if not isinstance(reply, list) or len(reply) > len(rows):
+                raise ValueError("invalid representation")
+            returned = [identity(row) for row in reply]
+            if len(set(returned)) != len(returned) or not set(returned) <= requested:
+                raise ValueError("unconfirmed representation identity")
+            stats[table]["acknowledged_rows"] += len(returned)
+        except Exception:
+            # Diagnostics never change the original save return/exception path.
+            stats[table]["unconfirmed_replies"] += 1
+
     def save(self, table, rows, conflict):
         if not rows:
             return 0
@@ -1079,9 +1114,16 @@ class Importer:
                           headers={**self.h, 'Prefer': 'resolution=ignore-duplicates,return=representation'},
                           json=rows, timeout=40)
         r.raise_for_status()
-        return len(r.json())
+        reply = r.json()
+        count = len(reply)
+        self._note_history_write_reply(table, rows, conflict, reply)
+        return count
 
     def run(self):
+        self._history_write_receipts = {
+            table: {"acknowledged_rows": 0, "unconfirmed_replies": 0}
+            for table in self._HISTORY_WRITE_KEYS
+        }
         try:
             return self._run()
         except HistoryQuotaPaused:
@@ -1102,6 +1144,17 @@ class Importer:
                 guard.pause_after_status_increase = False
                 guard.pause_after_data_nonmonotonic = False
                 cache.persist()
+            try:
+                print(json.dumps({
+                    "probe": "apif_history_quota_paused_writes",
+                    "local_attempts": self.calls,
+                    "accepted_data_quota_responses_since_status": (
+                        guard._diag_accepted_data_since_status
+                        if isinstance(guard, HistoryQuotaGuard) else None),
+                    "write_receipts": self._history_write_receipts,
+                }), flush=True)
+            except Exception:
+                pass  # Best-effort diagnostics; re-raise original quota pause.
             raise
         finally:
             guard = getattr(self, "quota_guard", None)
