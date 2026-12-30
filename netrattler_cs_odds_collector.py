@@ -3,6 +3,7 @@ und traegt spaeter die Endstaende nach. Erzeugt keine Tipps und sendet nichts.""
 import os, time, requests
 import re
 from datetime import datetime, timedelta, timezone
+from netrattler_apif_history import HistoryQuotaGuard, HistoryQuotaPaused
 
 BASE = "https://v3.football.api-sports.io"
 MAX_CALLS = int(os.getenv("CS_MAX_CALLS", "250"))
@@ -156,15 +157,51 @@ class Collector:
         keys = os.environ["API_FOOTBALL_KEYS"].replace("\n", ",").split(",")
         self.ak = next(x.strip() for x in keys if x.strip())
         self.calls = 0
+        self.quota_guard = HistoryQuotaGuard()
+
+    def _quota_get(self, path, params):
+        guard = self.quota_guard
+        if guard.stopped:
+            guard.stop(guard.stopped)
+        if self.calls >= MAX_CALLS:
+            guard.stop("local_request_cap")
+        self.calls += 1
+        started = guard.clock()
+        try:
+            r = requests.get(BASE + path, headers={"x-apisports-key": self.ak},
+                             params=params, timeout=guard.TIMEOUT, allow_redirects=False)
+        except requests.RequestException:
+            guard.stop("provider_transport_error")
+        guard.observe(r, started, status=path == "/status")
+        return r
 
     def api(self, path, params):
-        if self.calls >= MAX_CALLS:
-            raise RuntimeError("budget")
-        self.calls += 1
-        r = requests.get(BASE + path, headers={"x-apisports-key": self.ak}, params=params, timeout=40)
-        r.raise_for_status()
-        time.sleep(0.15)
-        return r.json()
+        if path not in ("/fixtures", "/odds"):
+            raise ValueError("Unsupported Correct Score endpoint")
+        guard = self.quota_guard
+        if guard.stopped:
+            guard.stop(guard.stopped)
+        # This secondary collector shares the paid account. Verify the actual
+        # provider subscription and daily headroom before spending any data call.
+        if guard.snapshot is None:
+            self._quota_get("/status", {})
+        if self.calls + 1 < MAX_CALLS:
+            guard.wait_for_refresh_window()
+        if guard.refresh_needed():
+            if self.calls + 1 >= MAX_CALLS:
+                guard.stop("local_request_cap")
+            guard.before_refresh()
+            self._quota_get("/status", {})
+        guard.before_data()
+        r = self._quota_get(path, params)
+        try:
+            body = r.json()
+        except ValueError:
+            guard.stop("invalid_json")
+        if (not isinstance(body, dict) or body.get("errors")
+                or not isinstance(body.get("response"), list)):
+            guard.stop("provider_response_error")
+        return body
 
     def upsert(self, rows):
         # API-Seiten koennen dasselbe Spiel doppelt liefern; Postgres bricht den ganzen
@@ -310,7 +347,11 @@ class Collector:
         done = 0
         for i in range(0, len(ids), 20):
             batch = ids[i:i + 20]
-            js = self.api("/fixtures", {"ids": "-".join(map(str, batch))})
+            try:
+                js = self.api("/fixtures", {"ids": "-".join(map(str, batch))})
+            except HistoryQuotaPaused as exc:
+                print(f"CS_APIF_PAUSED: {exc}", flush=True)
+                break
             if not isinstance(js, dict) or js.get("errors") or not isinstance(js.get("response"), list):
                 # Provider-declared failures (including quota) and invalid envelopes
                 # halt this result pass. Preserve earlier successful PATCHes; no retry.
@@ -355,10 +396,16 @@ if __name__ == "__main__":
     c = Collector()
     try:
         n = c.snapshot()
+    except HistoryQuotaPaused as exc:
+        print(f"CS_APIF_PAUSED: {exc}", flush=True)
+        n = "paused"
     except RuntimeError:
         n = "budget"
-    try:
-        m = c.results()
-    except RuntimeError:
-        m = "budget"
+    if c.quota_guard.stopped:
+        m = "paused"
+    else:
+        try:
+            m = c.results()
+        except RuntimeError:
+            m = "budget"
     print(f"CS-Snapshot: {n} Spiele mit Quoten | Endstaende nachgetragen: {m} (PATCH-Bestaetigungen, keine Zeilenzahl) | API-Calls {c.calls}")
