@@ -5,6 +5,7 @@ on:
     paths:
       - 'netrattler_settlement_v16_final.py'
       - 'test_settlement_adjacent_day_load.py'
+      - 'test_settlement_public_fallback_coverage.py'
       - '.github/workflows/netrattler_public_fallback_fairness_qa.yml'
 
 permissions:
@@ -38,6 +39,7 @@ jobs:
           requests.sessions.Session.request = forbidden
           raise SystemExit(pytest.main(["-q",
               "test_settlement_adjacent_day_load.py",
+              "test_settlement_public_fallback_coverage.py",
               "test_settlement_adjacent_day.py",
               "test_pending_stored_results.py",
               "test_settlement_corner_evidence.py",
