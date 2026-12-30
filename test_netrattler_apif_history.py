@@ -948,18 +948,20 @@ def test_window_pilot_actual_importer_only_observed_missing_and_positive_yield(t
         return [{"team":{"id":fx["teams"][side]["id"]},"statistics":[{"type":"Corner Kicks","value":2}]}
                 for side in ("home","away")]
 
-    def cycle(enabled, *, yield_ok=True, coverage_ok=True, marker_unknown=False, cache_enabled=True):
+    def cycle(enabled, *, yield_ok=True, coverage_ok=True, marker_unknown=False, cache_enabled=True, scheduled_scope=None):
         imp=Importer.__new__(Importer);imp.calls=0;imp.max_calls=200;imp.initial_mb=100
         imp.empty_cache=h.EmptyHistoryCache(str(tmp_path/"pilot-cache") if cache_enabled else "",
                                             "offline-synthetic")
         imp.capacity=Mock(return_value=100)
         calls=[]
+        extra_upcoming=[_extension_fixture(9810+i,now+timedelta(hours=2),100+2*i,101+2*i,"NS")
+                        for i in range(8)] if scheduled_scope else []
         def api(path,params,*,return_envelope=False):
             calls.append((path,dict(params),return_envelope));imp.calls+=1
             imp._last_api_outcome="provider_response"
             if path=="/fixtures" and not return_envelope:
-                return [good,missing] if "team" in params else (
-                    [upcoming] if params["date"]==upcoming["fixture"]["date"][:10] else [])
+                return ([good,missing] if params["team"] in (10,20) else []) if "team" in params else (
+                    [upcoming,*extra_upcoming] if params["date"]==upcoming["fixture"]["date"][:10] else [])
             if path=="/leagues":
                 assert return_envelope
                 rows=[{"league":{"id":39},"seasons":[{"year":2026,"coverage":{"fixtures":{
@@ -985,7 +987,9 @@ def test_window_pilot_actual_importer_only_observed_missing_and_positive_yield(t
         imp.rest=Mock(side_effect=rest)
         imp.save=Mock(side_effect=lambda table,rows,conflict:len(rows))
         with patch.dict(os.environ,{"APIF_HISTORY_WINDOW_PILOT":"1" if enabled else "0",
-                                   "APIF_HISTORY_PLAYER_EXTENSION":"0","APIF_CAPTURE_COMPACT_PROOF":"0"}):
+                                   "APIF_HISTORY_PLAYER_EXTENSION":"0","APIF_CAPTURE_COMPACT_PROOF":"0",
+                                   "APIF_HISTORY_SCHEDULE_SLOT":h.SCHEDULE_TARGET_SLOTS[0] if scheduled_scope=="split" else h.SCHEDULE_TARGET_SLOTS[-1] if scheduled_scope=="full" else "",
+                                   "APIF_HISTORY_MAX_TEAMS":"32" if scheduled_scope=="full" else "16"}):
             report=imp.run()
         return report,calls,imp
     report,calls,imp=cycle(True)
@@ -1004,6 +1008,19 @@ def test_window_pilot_actual_importer_only_observed_missing_and_positive_yield(t
     assert [(p,raw) for p,_,raw in calls if raw]==[("/leagues",True)]
     assert report["window_pilot_planned_details"]==0
 
+
+    # New older windows can contain unseen cross-cohort opponent fixtures.
+    # Do not discover them after a partial sweep, even with positive yield/gaps.
+    report,calls,_=cycle(True,scheduled_scope="split")
+    assert report["window_pilot_scope_deferred"] is True
+    assert report["window_pilot_enabled"] is False
+    assert report["window_pilot_discovery_calls"]==0 and not any(c[2] for c in calls)
+    assert report["inserted_corners"]==1  # normal selected team history unchanged
+    report,calls,_=cycle(True,scheduled_scope="full")
+    assert report["window_pilot_scope_deferred"] is False
+    assert report["window_pilot_enabled"] is True
+    assert report["window_pilot_discovery_calls"]==2 and report["window_pilot_corner_calls"]==1
+    assert report["inserted_corners"]==2
 
 def test_window_detail_envelope_cannot_accept_wrong_fixture():
     import netrattler_apif_history as h

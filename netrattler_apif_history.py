@@ -1159,7 +1159,12 @@ class Importer:
         player_history, corner_history, conflicts, history_seen = {}, {}, set(), {}
         team_windows={}
         extension_enabled=os.getenv("APIF_HISTORY_PLAYER_EXTENSION","0")=="1"
-        window_pilot_enabled=os.getenv("APIF_HISTORY_WINDOW_PILOT","0")=="1"
+        window_pilot_requested=os.getenv("APIF_HISTORY_WINDOW_PILOT","0")=="1"
+        # A split has not seen the other half's team histories. A fresh league
+        # window could nominate a conflicting native fixture not present in the
+        # selected team lists, so keep pilot discovery on full/unomitted scopes.
+        window_pilot_scope_deferred=window_pilot_requested and bool(omitted_targets)
+        window_pilot_enabled=window_pilot_requested and not window_pilot_scope_deferred
         for tid, lid, season in targets:
             if self.calls >= self.max_calls:
                 break
@@ -1371,7 +1376,8 @@ class Importer:
                       omitted_opponent_fixtures_deferred=len(scope_deferred), available_history_fixtures=len(history),
                       available_player_fixtures=len(player_history), available_corner_fixtures=len(corner_history),
                       api_calls=self.calls, player_calls=player_calls, corner_calls=corner_calls,
-                      window_pilot_enabled=window_pilot_enabled, window_pilot_discovery_calls=pilot_discovery,
+                      window_pilot_enabled=window_pilot_enabled, window_pilot_scope_deferred=window_pilot_scope_deferred,
+                      window_pilot_discovery_calls=pilot_discovery,
                       window_pilot_planned_details=pilot_planned, window_pilot_player_calls=pilot_players,
                       window_pilot_corner_calls=pilot_corners,
                       explicitly_empty_deferred=empty_deferred,
