@@ -652,6 +652,14 @@ def _snapshot_x1_player_markets(host: str, val: Dict[str, Any], match_name: str,
                         count("subgame_decoded_rows", len(decoded))
                         if not decoded:
                             count("subgame_decoded_zero")
+            # Even shadow rows must not be attributed to a different fixture.
+            # Missing team fields remain unverified shadow evidence; an explicit
+            # contradictory ordered team is never safe to attach to this match.
+            if any(str(val.get(k) or "").strip() and str(sv.get(k) or "").strip()
+                   and str(val[k]).strip() != str(sv[k]).strip() for k in ("O1", "O2")):
+                count("subgame_snapshot_identity_conflict")
+                count("subgame_snapshot_zero")
+                continue
             before_rows = len(X1_SNAPSHOT)
             flat_events = sv.get("E") or []
             if not isinstance(flat_events, list) or not flat_events:

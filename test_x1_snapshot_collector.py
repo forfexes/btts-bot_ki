@@ -155,3 +155,27 @@ def test_snapshot_distinguishes_schema_or_identity_missing_from_decoded_zero(mon
     assert diag["subgame_response_ok"]==2
     assert diag["subgame_decoder_schema_missing"]==1 and diag["subgame_decoder_identity_mismatch"]==1
     assert "subgame_decoded_zero" not in diag and diag["subgame_snapshot_zero"]==2
+
+
+def test_explicit_subgame_team_conflict_never_emits_shadow_rows(monkeypatch):
+    import netrattler_prop_sources as ps
+    val = {"O1": "Home", "O2": "Away",
+           "SG": [{"TG": "Players' stats", "CI": 1}]}
+    event = {"G": 7, "T": 1, "P": 0.5, "C": 1.9, "PL": {"N": "Test Player", "T": 1}}
+    for subteams, expect in [
+        ({"O1": "Wrong", "O2": "Away"}, 0),
+        ({"O1": "Away", "O2": "Home"}, 0),
+        ({"O2": "Wrong"}, 0),
+        ({"O1": "Home", "O2": "Away"}, 1),
+        ({}, 1),  # Missing identity is still unverified shadow data, not a decoded prop.
+    ]:
+        payload = {"Value": {"E": [event], **subteams}}
+        monkeypatch.setattr(ps, "_get_json", lambda *a, **k: payload)
+        for diagnostics in (None, {}):
+            monkeypatch.setattr(ps, "X1_SNAPSHOT", [])
+            monkeypatch.setattr(ps, "_X1_SNAPSHOT_SEEN", set())
+            ps._snapshot_x1_player_markets("https://example.test", val, "Home vs Away",
+                                           diagnostics=diagnostics)
+            assert len(ps.X1_SNAPSHOT) == expect
+            if diagnostics is not None:
+                assert diagnostics.get("subgame_snapshot_identity_conflict", 0) == 1 - expect
