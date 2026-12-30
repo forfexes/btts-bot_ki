@@ -1,5 +1,6 @@
 """Public result fallback must run when DB rows do not cover the day's pending fixtures."""
 import unittest
+from datetime import datetime, timezone
 from unittest import mock
 
 import netrattler_settlement_v16_final as s
@@ -42,9 +43,14 @@ class PublicFallbackCoverageTests(unittest.TestCase):
     def test_budget_limits_days(self):
         tips = [{"match": "Leeds United vs Newcastle United", "date": "2026-11-20"},
                 {"match": "Leeds United vs Newcastle United", "date": "2026-11-25"}]
-        with mock.patch.dict("os.environ", {"RESULT_PUBLIC_FALLBACK_UNCOVERED_MAX_DAYS": "1"}):
-            _, pub = self._run(tips, dates=("2026-11-20", "2026-11-25"))
-        self.assertEqual([c.args[0] for c in pub.call_args_list], ["2026-11-25"])
+        # With one slot, old and new uncovered dates must rotate; never use
+        # wall-clock time or permanently starve the older fixture.
+        for hour, expected in ((13, "2026-11-20"), (23, "2026-11-25")):
+            with self.subTest(hour=hour), \
+                    mock.patch.object(s, "NOW", datetime(2026, 12, 30, hour, 20, tzinfo=timezone.utc)), \
+                    mock.patch.dict("os.environ", {"RESULT_PUBLIC_FALLBACK_UNCOVERED_MAX_DAYS": "1"}):
+                _, pub = self._run(tips, dates=("2026-11-20", "2026-11-25"))
+                self.assertEqual([c.args[0] for c in pub.call_args_list], [expected])
 
 
 if __name__ == "__main__":
