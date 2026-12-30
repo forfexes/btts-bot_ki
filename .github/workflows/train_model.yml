@@ -36,6 +36,7 @@ jobs:
           python test_netrattler_autolearn_promotion.py
           python test_netrattler_learning_receipts.py
           python test_train_causal_features.py
+          python test_train_model_odds_keyset.py
           python test_train_honest_eval.py
           python test_model_quality.py
       - name: Train from all normalized source tables and bookmaker odds

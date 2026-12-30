@@ -416,17 +416,161 @@ def _load_supabase_match_table(table: str, limit_total: int = 100000):
     return rows
 
 
+_ODDS_KEYS = ("match_date", "captured_date", "source", "match_id", "market", "bookmaker", "selection")
+_ODDS_TEXT_KEYS = _ODDS_KEYS[2:]
+_ODDS_SELECT = "match_date,home_team,away_team,market,bookmaker,selection,odds"
+_ODDS_ORDER = ",".join(f"{key}.asc" for key in _ODDS_KEYS)
+
+
+def _pgrst_quote(value):
+    """Double-quoted PostgREST literal; reserved , . ( ) : stay data."""
+    return '"' + str(value).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _odds_cursor_filter(cursor, keys):
+    """Keyset predicate (k1,...,kn) > cursor as nested PostgREST and/or.
+
+    Comparisons run server-side with the column collation, exactly like ORDER BY;
+    the client never compares strings itself.
+    """
+    branches = []
+    for i, key in enumerate(keys):
+        terms = [f"{k}.eq.{_pgrst_quote(cursor[k])}" for k in keys[:i]] + [f"{key}.gt.{_pgrst_quote(cursor[key])}"]
+        branches.append(terms[0] if len(terms) == 1 else "and(" + ",".join(terms) + ")")
+    return "(" + ",".join(branches) + ")"
+
+
+def _iso_date(value, *, nullable=False):
+    """Strict real calendar date 'YYYY-MM-DD' (no collation involved)."""
+    if value is None and nullable:
+        return None
+    if type(value) is str and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        try:
+            return datetime.strptime(value, "%Y-%m-%d").date()
+        except ValueError:
+            pass
+    raise TrainingReadError("Supabase odds_history invalid ISO date in keyset row")
+
+
+def _odds_row_key(row):
+    """Validated full ordering key (superset of the primary key); match_date may be NULL."""
+    key = tuple(row.get(k) for k in _ODDS_KEYS)
+    _iso_date(key[0], nullable=True)
+    _iso_date(key[1])
+    if any(type(v) is not str for v in key[2:]):
+        raise TrainingReadError("Supabase odds_history invalid cursor text key")
+    return key
+
+
+def _odds_pk_digest(key):
+    """Table primary key (source, match_id, market, bookmaker, captured_date, selection)."""
+    import hashlib
+    pk = (key[2], key[3], key[4], key[5], key[1], key[6])
+    return hashlib.blake2b(json.dumps(pk, ensure_ascii=False).encode(), digest_size=16).digest()
+
+
+def _content_range_total(response):
+    content_range = str(getattr(response, "headers", {}).get("content-range") or "")
+    suffix = content_range.rsplit("/", 1)[-1] if "/" in content_range else ""
+    return int(suffix) if suffix.isdigit() else None
+
+
+def _fetch_odds_history_keyset(limit_total):
+    """Same rows and order as OFFSET paging over _ODDS_ORDER, without OFFSET.
+
+    Phase 1 pages non-NULL match_date rows (PostgreSQL ASC puts NULLs last),
+    phase 2 the NULL match_date rows, each by keyset over the full unique
+    order. A redundant match_date lower bound lets the existing
+    (match_date, captured_date) index start at the cursor.
+
+    Every page is proven: HTTP/JSON/size/projection (_training_rows), strict ISO
+    dates, global primary-key uniqueness, date monotonicity (dates only; text
+    order stays server-side), phase membership, and the end of a phase: a short
+    page contradicting a numeric Content-Range total aborts; without a total a
+    non-empty short page is confirmed by one narrow limit=1 probe after its last
+    row that must be empty. Any failure aborts with no partial input. The row
+    cap is unchanged and stops without a probe.
+    """
+    if not SUPABASE_URL or not SUPABASE_KEY:
+        return []
+    headers = {"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}"}
+    select = _ODDS_SELECT + ",captured_date,source,match_id"
+    rows, seen_pk = [], set()
+
+    def request(phase, cursor, page_limit):
+        params = {"select": select, "order": _ODDS_ORDER, "limit": page_limit}
+        if phase == "not_null":
+            keys = _ODDS_KEYS
+            params["match_date"] = "not.is.null" if cursor is None else f"gte.{cursor['match_date']}"
+        else:
+            keys = _ODDS_KEYS[1:]
+            params["match_date"] = "is.null"
+            if cursor is not None:
+                params["captured_date"] = f"gte.{cursor['captured_date']}"
+        if cursor is not None:
+            params["or"] = _odds_cursor_filter(cursor, keys)
+        r = requests.get(f"{SUPABASE_URL}/rest/v1/odds_history", headers=headers, params=params, timeout=45)
+        return r, _training_rows(r, "odds_history", page_limit, select=select)
+
+    for phase in ("not_null", "null"):
+        cursor, last_dates = None, None
+        while len(rows) < limit_total:
+            page_limit = min(1000, limit_total - len(rows))
+            where = f"{phase} after {len(rows)} rows"
+            try:
+                r, batch = request(phase, cursor, page_limit)
+                page_keys = []
+                for row in batch:
+                    key = _odds_row_key(row)
+                    if (key[0] is None) != (phase == "null"):
+                        raise TrainingReadError("Supabase odds_history row outside keyset phase")
+                    dates = (_iso_date(key[0], nullable=True), _iso_date(key[1]))
+                    if phase == "not_null":
+                        monotone = last_dates is None or dates >= last_dates
+                    else:
+                        monotone = last_dates is None or dates[1] >= last_dates[1]
+                    if not monotone:
+                        raise TrainingReadError("Supabase odds_history keyset date order regressed")
+                    last_dates = dates
+                    digest = _odds_pk_digest(key)
+                    if digest in seen_pk:
+                        raise TrainingReadError("Supabase odds_history duplicate primary key across pages")
+                    seen_pk.add(digest)
+                    page_keys.append(key)
+                total = _content_range_total(r)
+                short = len(batch) < page_limit
+                if short and total is not None and total > len(batch):
+                    raise TrainingReadError("Supabase odds_history short page contradicts Content-Range")
+                if short and batch and total is None:
+                    probe_cursor = dict(zip(_ODDS_KEYS, page_keys[-1]))
+                    probe_response, probe = request(phase, probe_cursor, 1)
+                    probe_total = _content_range_total(probe_response)
+                    if probe or (probe_total is not None and probe_total != 0):
+                        raise TrainingReadError("Supabase odds_history short page is not the proven end")
+            except TrainingReadError:
+                raise
+            except Exception as exc:
+                raise TrainingReadError(f"Supabase odds_history keyset page failed ({where}); no partial input") from exc
+            rows.extend(batch)
+            if short:
+                break
+            cursor = dict(zip(_ODDS_KEYS, page_keys[-1]))
+        if len(rows) >= limit_total:
+            break
+    if limit_total > 0 and len(rows) == limit_total:
+        print(f"   ⚠️ Supabase odds_history: intentional training row cap {limit_total} reached")
+    # Return exactly the previously projected columns.
+    wanted = _ODDS_SELECT.split(",")
+    return [{k: row[k] for k in wanted} for row in rows]
+
+
 def _load_odds_history(limit_total: int = 200000):
     print("📥 Lade Supabase odds_history (alle Bookies)...")
     # Only the seven columns the merge below reads; captured_date/source
     # still determine server ordering but are not needed in the payload. Ordered oldest-first, so the row cap must
     # stay above the table size or the NEWEST odds are silently dropped
     # (odds_history passed 250k rows in Oct 2026 once live sources landed).
-    raw = _fetch_supabase_rows(
-        "odds_history",
-        select="match_date,home_team,away_team,market,bookmaker,selection,odds",
-        order="match_date.asc,captured_date.asc,source.asc,match_id.asc,market.asc,bookmaker.asc,selection.asc", limit_total=limit_total,
-    )
+    raw = _fetch_odds_history_keyset(limit_total)
     by_key = {}
     for row in raw:
         dt = _parse_match_date(row.get("match_date"))

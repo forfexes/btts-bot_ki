@@ -242,7 +242,12 @@ class TrainingInputTransport(unittest.TestCase):
             if t == "odds_history":
                 self.assertNotIn("raw",kwargs["params"]["select"])
                 self.assertEqual(kwargs["params"]["order"],"match_date.asc,captured_date.asc,source.asc,match_id.asc,market.asc,bookmaker.asc,selection.asc")
-                return (self.response(body=[dict.fromkeys(kwargs["params"]["select"].split(","))] * 1000) if kwargs["params"]["offset"] == 0
+                self.assertNotIn("offset", kwargs["params"])  # keyset paging, no OFFSET scan
+                first = [dict.fromkeys(kwargs["params"]["select"].split(",")) |
+                         {"match_date":"2026-12-01","captured_date":"2026-11-30","source":"s",
+                          "match_id":str(i),"market":"1x2","bookmaker":"b","selection":"home"}
+                         for i in range(1000)]
+                return (self.response(body=first) if "or" not in kwargs["params"]
                         else self.response(402))
             self.fail("unexpected extra request")
         with patch.object(mod, "_quick_input_guard", return_value=(True,"fixture","",0)), \
@@ -270,6 +275,11 @@ class TrainingInputTransport(unittest.TestCase):
         odds += [dict(odds[0], odds=2.2, captured_date="2026-11-30")] * 2
         odds += [dict(odds[0], market="total", selection="over_2_5", odds=1.9),
                  dict(odds[0], home_team="C", away_team="D", odds=3.1)]
+        # The table primary key (source,match_id,market,bookmaker,captured_date,
+        # selection) makes every row unique; repeated offers differ by match_id.
+        odds = [dict(row, match_id=f"m{i:04d}") for i, row in enumerate(odds)]
+        from test_train_model_odds_keyset import FakePostgrest
+        server = FakePostgrest(odds)
         requests_by_path = []
         original_fetch = mod._fetch_supabase_rows
         def run(legacy):
@@ -291,17 +301,13 @@ class TrainingInputTransport(unittest.TestCase):
                     return self.response(body=rows)
                 self.assertEqual(table,"odds_history")
                 calls.append(dict(params))
-                offset, limit = params["offset"], params["limit"]
-                batch = odds[offset:offset+limit]
-                return self.response(body=[{col:r[col] for col in params["select"].split(",")}
-                                           for r in batch],
-                                     headers={"content-range":f"{offset}-{offset+len(batch)-1}/{len(odds)}"})
-            def fetch_projection(table, **kwargs):
-                if legacy and table == "odds_history":
-                    kwargs["select"] = old_select
-                return original_fetch(table, **kwargs)
+                return server.get(url, params=params)
+            def legacy_offset_reader(limit_total):
+                return original_fetch("odds_history", select=old_select, order=mod._ODDS_ORDER,
+                                      limit_total=limit_total)
             with patch.object(mod.requests,"get",side_effect=fetch), \
-                 patch.object(mod,"_fetch_supabase_rows",side_effect=fetch_projection):
+                 patch.object(mod,"_fetch_odds_history_keyset",
+                              side_effect=legacy_offset_reader if legacy else mod._fetch_odds_history_keyset):
                 frame = mod.load_all_matches()
             requests_by_path.append(calls)
             return frame, training_fingerprint(rows=len(frame),columns=list(frame.columns),
@@ -312,12 +318,22 @@ class TrainingInputTransport(unittest.TestCase):
         self.assertEqual(old_fp,new_fp)
         self.assertEqual(len(new),2)
         self.assertEqual(new.loc[new.home=="A","pinnacle_home"].iloc[0],2.2)
-        for calls, projection in zip(requests_by_path,(old_select,new_select)):
-            self.assertEqual([p["select"] for p in calls],[projection,projection])
-            self.assertEqual([p["offset"] for p in calls],[0,1000])
-            self.assertEqual([p["limit"] for p in calls],[1000,1000])
-            self.assertEqual([p["order"] for p in calls],[
-                "match_date.asc,captured_date.asc,source.asc,match_id.asc,market.asc,bookmaker.asc,selection.asc"]*2)
+        order = "match_date.asc,captured_date.asc,source.asc,match_id.asc,market.asc,bookmaker.asc,selection.asc"
+        legacy_calls, keyset_calls = requests_by_path
+        self.assertEqual([p["select"] for p in legacy_calls],[old_select]*2)
+        self.assertEqual([p["offset"] for p in legacy_calls],[0,1000])
+        self.assertEqual([p["limit"] for p in legacy_calls],[1000,1000])
+        self.assertEqual([p["order"] for p in legacy_calls],[order]*2)
+        # Keyset: same order and page size, projected cursor keys, no OFFSET.
+        # The short non-NULL page is proven by one limit=1 probe after its last
+        # row, then one (empty) NULL match_date phase page.
+        self.assertEqual([p["select"] for p in keyset_calls],[new_select + ",captured_date,source,match_id"]*4)
+        self.assertEqual([p["order"] for p in keyset_calls],[order]*4)
+        self.assertEqual([p["limit"] for p in keyset_calls],[1000,1000,1,1000])
+        self.assertTrue(all("offset" not in p for p in keyset_calls))
+        self.assertEqual([p["match_date"] for p in keyset_calls],
+                         ["not.is.null","gte.2026-12-01","gte.2026-12-01","is.null"])
+        self.assertEqual(["or" in p for p in keyset_calls],[False,True,True,False])
 
     def test_only_expressly_absent_optional_table_is_allowed(self):
         for table, body, success in (("football_historical_matches",{"code":"PGRST205"},True),
