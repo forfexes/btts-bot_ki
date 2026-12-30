@@ -89,7 +89,7 @@ jobs:
       - name: Replay exact Kambi workflow import order and native receipt path offline
         run: python -m unittest -v test_netrattler_kambi_workflow_import_order
       - name: Core operational failure regression offline before merge
-        run: python -m pytest -q test_netrattler_operational_failures.py test_netrattler_post_run_check.py test_netrattler_scheduled_tip_window.py
+        run: python -m pytest -q test_netrattler_operational_failures.py test_netrattler_post_run_check.py test_netrattler_scheduled_tip_window.py test_netrattler_combo_cap.py
       - name: FPLCI source-native team identity and import capacity offline
         run: python -m pytest -q test_fplci_import.py test_netrattler_fplci_import_capacity.py
       - name: ESPN and World Cup source fixture identity offline

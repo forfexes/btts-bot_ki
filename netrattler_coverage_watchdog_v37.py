@@ -165,6 +165,11 @@ def build_report(
                 problems[market] = "edge_or_probability_filter"
             else:
                 problems[market] = "post_filter_unreported" if after_filter is None or market not in after_filter else "filtered_out"
+    cap = (stage_diag or {}).get("combo_cap")
+    if isinstance(cap, Mapping) and problems.get("combo_multi") == "no_candidates":
+        used, limit = cap.get("used"), cap.get("limit")
+        if type(used) is int and type(limit) is int and used >= limit > 0:
+            problems["combo_multi"] = "daily_limit_reached"
     return {
         "version": "V37",
         "run_id": run_id or _hash(_utc())[:24],
