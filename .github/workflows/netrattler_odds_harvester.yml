@@ -43,6 +43,8 @@ jobs:
       - name: Verify 22bet full-match corner isolation
         run: python test_netrattler_22bet_corners.py
       - name: Collect Bet365 and every available bookmaker
+        # Code pushes run parser QA only; scheduled or explicit manual runs collect.
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
