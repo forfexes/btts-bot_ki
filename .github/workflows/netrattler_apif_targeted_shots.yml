@@ -1,0 +1,47 @@
+name: APIF explicit fixture shots repair (manual only)
+on:
+  workflow_dispatch:
+    inputs:
+      fixture_ids:
+        description: Comma-separated 1–4 verified unresolved native fixture IDs
+        type: string
+        required: true
+      apply:
+        description: Apply only after confirming no shared-account writer active
+        type: boolean
+        default: false
+permissions:
+  contents: read
+# Serializes with targeted history only. Other account writers have separate
+# groups; operator must confirm they are idle before selecting apply.
+concurrency:
+  group: netrattler-apif-history
+  cancel-in-progress: false
+jobs:
+  repair:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install --prefer-binary requests
+      - name: Exact history-guard integration tests, offline
+        run: python test_netrattler_apif_targeted_shots.py
+      - name: Explicit target inventory or guarded repair
+        env:
+          FIXTURE_IDS: ${{ inputs.fixture_ids }}
+          APPLY_REPAIR: ${{ toJSON(inputs.apply) == 'true' && 'true' || 'false' }}
+          API_FOOTBALL_KEYS: ${{ inputs.apply && secrets.API_FOOTBALL_KEYS || '' }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          NETRATTLER_QUOTA_RETRY: '0'
+          NETRATTLER_QUOTA_RETRIES: '0'
+        run: |
+          args=(--fixture-ids "$FIXTURE_IDS")
+          if [ "$APPLY_REPAIR" = true ]; then args+=(--apply); fi
+          python netrattler_apif_targeted_shots.py "${args[@]}"
