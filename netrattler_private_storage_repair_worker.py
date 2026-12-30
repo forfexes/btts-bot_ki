@@ -332,7 +332,15 @@ class RequestsIO:
         return sha(data)
 
 def card_result(proposal):
-    return {"marks":{"0":"loss"},"ft":str(proposal["home_score"])+"-"+str(proposal["away_score"]),"ht":""}
+    if type(proposal) is not dict or proposal.get("market")!="btts":
+        raise ValueError("card result market")
+    hs,aw=proposal.get("home_score"),proposal.get("away_score")
+    if any(type(x) is not int or not 0<=x<=99 for x in (hs,aw)):
+        raise ValueError("card result score")
+    status="win" if hs>0 and aw>0 else "loss"
+    if proposal.get("sporting_status")!=status:
+        raise ValueError("contradictory sporting status")
+    return {"marks":{"0":status},"ft":str(hs)+"-"+str(aw),"ht":""}
 
 def _static_manifest(raw):
     """Immutable evidence. Legacy timing fields remain hash-bound but are not authority."""
@@ -426,7 +434,7 @@ def run_once(io,env,apply=False):
         preview=io.private_object(objects["preview"]["path"],MAX_FILE)
         if sha(original)!=objects["original"]["sha256"] or sha(preview)!=objects["preview"]["sha256"]:
             return "private_asset_hash_mismatch"
-        plan=manifest["plan"];proposal=_validate(plan,original,preview)
+        plan=manifest["plan"];proposal=_validate(plan,original,preview,card_only=True)
         if proposal["chat_id"]!=env.get("TELEGRAM_GROUP_BTTS"):return "original_group_mismatch"
         if not exact_snapshot(io.read_snapshot(plan["expected"]),plan["expected"]):
             return "snapshot_changed"

@@ -31,7 +31,7 @@ def exact(a,b):
     return type(a) is type(b) and digest(a)==digest(b)
 
 
-def _proof(plan):
+def _proof(plan,*,card_only=False):
     # No live transport or real plan content appears in this module.
     keys=("expected","visual","official","alternatives","proposal","media_review",
           "original_sha256","preview_sha256","snapshot_sha256")
@@ -45,7 +45,9 @@ def _proof(plan):
         raise ValueError("one existing exact settlement required")
     settlement=rows[0]
     p=review_basic_original(tip,card,plan["visual"],plan["official"],plan["alternatives"])
-    if p is None or not exact(p,plan["proposal"]) or p["sporting_status"]!="loss":
+    allowed={"win","loss"} if card_only is True else {"loss"}
+    if (p is None or not exact(p,plan["proposal"]) or p["sporting_status"] not in allowed or
+            card_only is True and p["market"]!="btts"):
         raise ValueError("unsupported or conflicting sporting proof")
     raw=settlement.get("raw")
     binding=settlement.get("tip_payload")
@@ -75,8 +77,8 @@ def _proof(plan):
     return p
 
 
-def _validate(plan, original, preview):
-    p=_proof(plan)
+def _validate(plan, original, preview, *, card_only=False):
+    p=_proof(plan,card_only=card_only)
     if (type(original) is not bytes or type(preview) is not bytes or
             len(original)>5_000_000 or len(preview)>5_000_000 or
             not re.fullmatch(r"[0-9a-f]{64}",str(plan["original_sha256"])) or
