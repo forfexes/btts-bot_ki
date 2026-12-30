@@ -38,6 +38,7 @@ DEEP_DAYS = int(os.getenv("BACKFILL_DEEP_DAYS", "120"))
 DEEP_MAX_DAYS = int(os.getenv("BACKFILL_DEEP_MAX_DAYS", "8"))
 ESPN_FALLBACK = os.getenv("BACKFILL_ESPN", "1").lower() in {"1", "true", "yes", "on"}
 ESPN_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard"
+ESPN_SUMMARY_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/all/summary"
 
 _STOP = {"fc", "cf", "sc", "ac", "afc", "cd", "ud", "sd", "fk", "sk", "if", "bk", "club", "de", "the"}
 _PAIR = re.compile(r"<b>\s*([^<]+?)\s+vs\.?\s+([^<]+?)\s*</b>", re.I)
@@ -191,8 +192,8 @@ def pending_tips(since_days: int = None, until_days: float = None) -> List[Dict[
     return tips + builders
 
 
-def plan(tips: List[Dict[str, Any]]):
-    """Return {day: [(home, away, needs_ht)]} including adjacent days."""
+def plan(tips: List[Dict[str, Any]], offsets=(0, 1, -1)):
+    """Return {day: [(home, away, needs_ht)]} for the requested day offsets."""
     by_day: Dict[str, List[Tuple[str, str, bool]]] = {}
     expanded = []
     for t in tips:
@@ -213,7 +214,7 @@ def plan(tips: List[Dict[str, Any]]):
         except ValueError:
             continue
         variant = category_variant(t.get("league"), *pair)
-        for off in (0, 1, -1):
+        for off in offsets:
             wanted = by_day.setdefault((base + timedelta(days=off)).isoformat(), [])
             wanted.append((pair[0], pair[1], needs_ht))
             if variant:  # additional only; settlement still enforces the category
@@ -255,7 +256,17 @@ def select_rows(rows: List[Dict[str, Any]], wanted: List[Tuple[str, str, bool]])
                 continue
         # Identical feed duplicates count as one real fixture and inherit the
         # strongest halftime-evidence requirement across pending tips.
-        out.append((group[0][0], any(need for _, need in group)))
+        chosen = group[0][0]
+        # Multiple native HT observations may disagree even when FT and ID agree.
+        # Keep the FT receipt, but never silently select a conflicting HT score.
+        halves = {(row.get("ht_home"), row.get("ht_away")) for row, _ in group
+                  if _valid_ht((row.get("ht_home"), row.get("ht_away")), row)}
+        if len(halves) > 1:
+            chosen = dict(chosen)
+            chosen.pop("ht_home", None)
+            chosen.pop("ht_away", None)
+            chosen["_conflicting_ht"] = True
+        out.append((chosen, any(need for _, need in group)))
     return out
 
 
@@ -302,8 +313,42 @@ def rotate_days(days: List[str], limit: int, ordinal: int) -> List[str]:
     return [days[(start + i) % len(days)] for i in range(limit)]
 
 
+def _goal_count(value):
+    if type(value) is int and value >= 0:
+        return value
+    if type(value) is float and value >= 0 and value.is_integer():
+        return int(value)
+    if isinstance(value, str) and re.fullmatch(r"[0-9]+", value.strip()):
+        return int(value)
+    return None
+
+
+def _valid_ht(ht, row):
+    return (isinstance(ht, (list, tuple)) and len(ht) == 2
+            and all(type(n) is int and n >= 0 for n in ht)
+            and all(type(f) is int and h <= f for h, f in
+                    zip(ht, (row.get("home_score"), row.get("away_score")))))
+
+
+def _espn_first_period(side):
+    """Read explicit first-period goals; never derive them from the final score."""
+    lines = side.get("linescores")
+    if not isinstance(lines, list) or len(lines) < 2:
+        return None
+    if not all(isinstance(entry, dict) for entry in lines[:2]):
+        return None
+    # Native ESPN ordered linescores put first and second periods first. If
+    # explicit period markers are supplied they must agree with that ordering.
+    for idx, entry in enumerate(lines[:2], 1):
+        if "period" in entry and _goal_count(entry["period"]) != idx:
+            return None
+    observations = [_goal_count(lines[0][key]) for key in ("value", "displayValue")
+                    if key in lines[0]]
+    return observations[0] if observations and None not in observations and len(set(observations)) == 1 else None
+
+
 def parse_espn_payload(payload: Any, day: str) -> List[Dict[str, Any]]:
-    """Completed fixtures from ESPN's public scoreboard (full-time only)."""
+    """Completed ESPN fixtures; include half-time only when explicitly reported."""
     out: List[Dict[str, Any]] = []
     if not isinstance(payload, dict):
         return out
@@ -322,10 +367,14 @@ def parse_espn_payload(payload: Any, day: str) -> List[Dict[str, Any]]:
         an = (a.get("team") or {}).get("displayName") or ""
         if not ev_id or not hn or not an:
             continue
-        out.append({"source": "espn", "event_id": ev_id, "match_date": day, "home_team": hn,
-                    "away_team": an, "home_score": hs, "away_score": as_,
-                    "league": ((ev.get("season") or {}).get("slug") or ""), "country": "",
-                    "status": "finished"})
+        row = {"source": "espn", "event_id": ev_id, "match_date": day, "home_team": hn,
+               "away_team": an, "home_score": hs, "away_score": as_,
+               "league": ((ev.get("season") or {}).get("slug") or ""), "country": "",
+               "status": "finished"}
+        ht = (_espn_first_period(h), _espn_first_period(a))
+        if len(comp.get("competitors") or []) == 2 and _valid_ht(ht, row):
+            row["ht_home"], row["ht_away"] = ht
+        out.append(row)
     return out
 
 
@@ -336,6 +385,47 @@ def espn_day(day: str) -> List[Dict[str, Any]]:
         return parse_espn_payload(r.json() if r.ok else None, day)
     except Exception:
         return []
+
+
+def _same_score_fixture(left, right):
+    return (left.get("match_date") == right.get("match_date")
+            and team_match(left.get("home_team"), right.get("home_team"))
+            and team_match(left.get("away_team"), right.get("away_team"))
+            and (left.get("home_score"), left.get("away_score")) ==
+                (right.get("home_score"), right.get("away_score")))
+
+
+def espn_ht_detail(row):
+    """Try the already-supported free ESPN summary using only its native event ID."""
+    if row.get("source") != "espn" or not re.fullmatch(r"[0-9]+", str(row.get("event_id") or "")):
+        return None
+    try:
+        r = requests.get(ESPN_SUMMARY_URL, params={"event": row["event_id"]},
+                         headers=fr.HEADERS, timeout=15)
+        header = r.json().get("header") if r.ok else None
+        if not isinstance(header, dict):
+            return None
+        # Both header and its sole competition must identify the requested event.
+        comps = header.get("competitions") or []
+        if len(comps) != 1 or str(comps[0].get("id") or "") != str(row["event_id"]):
+            return None
+        if header.get("id") is not None and str(header["id"]) != str(row["event_id"]):
+            return None
+        candidates = parse_espn_payload({"events": [header]}, row["match_date"])
+        if len(candidates) != 1 or not _same_score_fixture(row, candidates[0]):
+            return None
+        ht = (candidates[0].get("ht_home"), candidates[0].get("ht_away"))
+        return ht if _valid_ht(ht, row) else None
+    except Exception:
+        return None
+
+
+def paid_ht_match(row, free_rows):
+    """Use paid HT only as additional evidence for a unique, agreeing free fixture."""
+    if not _valid_ht((row.get("ht_home"), row.get("ht_away")), row):
+        return False
+    matching = select_rows(free_rows, [(row.get("home_team"), row.get("away_team"), True)])
+    return len(matching) == 1 and _same_score_fixture(matching[0][0], row)
 
 
 def parse_stored(table: str, items: Any, day: str) -> List[Dict[str, Any]]:
@@ -377,6 +467,21 @@ def unmatched(rows, wanted):
     return [w for w in wanted if not select_rows(rows, [w])]
 
 
+def reserve_wanted(day, gaps, actual_days, known_by_day, today):
+    """A D +/- 1 search is useful only while at least one actual tip date lacks FT.
+
+    Never spend reserve on a neighbouring date just because the actual fixture
+    was not repeated there. Keep the original adjacent-day fallback for genuinely
+    unresolved fixtures, including repeated pairs with different actual dates.
+    """
+    date = datetime.fromisoformat(day).date()
+    relevant = [(date + timedelta(days=off)).isoformat() for off in (-1, 0, 1)]
+    return [w for w in gaps if any(
+        d < today and w in actual_days.get(d, [])
+        and not select_rows(known_by_day.get(d, []), [w])
+        for d in relevant)]
+
+
 def run() -> Dict[str, int]:
     stats = {"days": 0, "matched": 0, "ht": 0, "saved": 0}
     if not SB or not SK:
@@ -386,7 +491,9 @@ def run() -> Dict[str, int]:
         recent = pending_tips()
         by_day = plan(recent)
         own = own_day_pairs(recent)
-        deep_by_day = plan(pending_tips(DEEP_DAYS, MAX_DAYS)) if DEEP_MAX_DAYS > 0 and DEEP_DAYS > MAX_DAYS else {}
+        deep = pending_tips(DEEP_DAYS, MAX_DAYS) if DEEP_MAX_DAYS > 0 and DEEP_DAYS > MAX_DAYS else []
+        deep_by_day = plan(deep) if deep else {}
+        actual_days = plan(recent + deep, offsets=(0,))
     except QuotaThrottled as exc:
         print(f"WARN pending backfill uebersprungen (Supabase-Quota): {exc}")
         stats["quota_throttled"] = str(exc)
@@ -403,7 +510,10 @@ def run() -> Dict[str, int]:
     stats["deep_days"] = deep_pick
     ht_budget = MAX_HT
     apif_budget = APIF_MAX_DAYS
-    apif_transport = apif.make_transport(apif_budget)
+    paid_since = (datetime.fromisoformat(today).date() - timedelta(days=APIF_LOOKBACK_DAYS)).isoformat()
+    gaps_by_day = {}
+    known_by_day = {}
+    espn_ht_gaps = {}
     found_all: List[Dict[str, Any]] = []
     for day in sorted(by_day):
         if day >= today:
@@ -426,58 +536,151 @@ def run() -> Dict[str, int]:
             stats["stored"] = stats.get("stored", 0) + len(extra)
             hits = hits + extra
             rest = unmatched([r for r, _ in hits], rest)
-        if rest and apif_budget > 0 and not apif_transport.guard.stopped and day >= (datetime.now(timezone.utc).date() - timedelta(days=APIF_LOOKBACK_DAYS)).isoformat():  # explicit account-plan lookback
-            apif_budget -= 1
-            alt = apif.fetch_day(day, apif_transport)
-            extra = select_rows(alt, rest)
-            stats["apif"] = stats.get("apif", 0) + len(extra)
-            hits = hits + extra
-        rest = unmatched([r for r, _ in hits], rest)
         if rest and ESPN_FALLBACK:
             extra = select_rows(espn_day(day), rest)
             stats["espn"] = stats.get("espn", 0) + len(extra)
             hits = hits + extra
             rest = unmatched([r for r, _ in hits], rest)
             time.sleep(0.5)
-        stats.setdefault("unmatched", []).extend(f"{day} {h} vs {a}" for h, a, _ in rest[:6])
-        found_all.extend(r for r, _ in hits)
+        gaps_by_day[day] = rest
+        known_by_day[day] = [r for r, _ in hits]
+        found_all.extend(known_by_day[day])
         save = []
         for row, need_ht in hits:
             row = dict(row)
-            if row.get("ht_home") is None or row.get("ht_away") is None:
+            ht_conflict = row.pop("_conflicting_ht", False)
+            if ht_conflict:
+                stats["ht_conflicts_held"] = stats.get("ht_conflicts_held", 0) + 1
+            if not _valid_ht((row.get("ht_home"), row.get("ht_away")), row):
                 row.pop("ht_home", None)
                 row.pop("ht_away", None)  # never overwrite a stored HT score with null
             # FotMob match details are keyed by FotMob IDs only. An ESPN /
             # API-Football / RapidAPI event id would fetch a DIFFERENT match.
-            if need_ht and ht_budget > 0 and row.get("source") == "fotmob" and "ht_home" not in row:
+            if need_ht and not ht_conflict and ht_budget > 0 and row.get("source") == "fotmob" and "ht_home" not in row:
                 ht_budget -= 1
                 ht = fr.fetch_halftime(row.get("event_id"))
-                if ht is not None:
+                if _valid_ht(ht, row):
                     row["ht_home"], row["ht_away"] = ht
                     stats["ht"] += 1
                 time.sleep(0.15)
+            if need_ht and not ht_conflict and row.get("source") == "espn" and "ht_home" not in row:
+                # Older/adjacent-date ESPN rows are already serviced by the
+                # dedicated free HT backfill. Only reserve-eligible own dates
+                # get a summary attempt here, sharing the existing HT cap.
+                actual_ht = select_rows([row], [w for w in actual_days.get(day, []) if w[2]])
+                if ht_budget > 0 and apif_budget > 0 and day >= paid_since and actual_ht:
+                    ht_budget -= 1
+                    ht = espn_ht_detail(row)
+                    if _valid_ht(ht, row):
+                        row["ht_home"], row["ht_away"] = ht
+                        stats["ht"] += 1
+                    else:
+                        # Only after the free summary was tried. Only real
+                        # tip dates, not adjacent-date probes, can spend on HT.
+                        espn_ht_gaps.setdefault(day, []).append(row)
+                        # Defer persistence until the paid check (if admitted)
+                        # so a known disagreement cannot be published as FT.
+                        time.sleep(0.15)
+                        continue
+                    time.sleep(0.15)
             save.append(row)
+        known_by_day[day] = save + espn_ht_gaps.get(day, [])
         stats["matched"] += len(save)
         stats["saved"] += fr.persist(save)
         time.sleep(0.3)
-    # Last resort, rate limited (free plan): only real match days; older tips remain PENDING.
+    # Quota-limited free source, before spending API-Football reserve. Only
+    # actual match days with remaining gaps are eligible.
     today_date = datetime.now(timezone.utc).date()
     candidates = rapid_candidate_days(own, found_all, today_date)
     for day in rotate_days(candidates, RAPID_MAX_DAYS, rotation_slot()):
-        wanted = [(h, a, False) for h, a in sorted(own[day])]
+        # Rapid supplies FT only; it cannot fill a missing HT result. Do not
+        # let an FT-only match suppress the reserve for a required HT score.
+        day_gaps = gaps_by_day.get(day, [])
+        wanted = [w for w in day_gaps if (w[0], w[1]) in own[day]
+                  and not any(ht and team_match(w[0], h) and team_match(w[1], a)
+                              for h, a, ht in day_gaps)]
+        if not wanted:
+            continue
         rows = rapid.fetch_day(day)
         extra = select_rows(rows, wanted)
+        known_by_day[day].extend(r for r, _ in extra)
+        gaps_by_day[day] = unmatched([r for r, _ in extra], gaps_by_day[day])
         stats["rapid"] = stats.get("rapid", 0) + len(extra)
         stats["rapid_day"], stats["rapid_rows"] = day, len(rows)
         save = []
         for row, _ in extra:
             row = dict(row)
+            row.pop("_conflicting_ht", None)
             if row.get("ht_home") is None or row.get("ht_away") is None:
                 row.pop("ht_home", None)
                 row.pop("ht_away", None)
             save.append(row)
         stats["matched"] += len(save)
         stats["saved"] += fr.persist(save)
+    # API-Football is a reserve, not a daily consumption target. All enabled
+    # free score sources above have had their bounded chance. A verified FT
+    # result with unresolved ESPN HT may use reserve only after a free native
+    # event summary attempt, and only if the paid FT agrees exactly.
+    apif_transport = None
+    for day, rest in sorted(gaps_by_day.items()):
+        paid_wanted = reserve_wanted(day, rest, actual_days, known_by_day, today)
+        missing_espn_ht = espn_ht_gaps.get(day, [])
+        ht_wanted = [w for w in actual_days.get(day, []) if w[2]
+                     and select_rows(missing_espn_ht, [w])]
+        stats["espn_ht_reserve_candidates"] = stats.get("espn_ht_reserve_candidates", 0) + len(set(ht_wanted))
+        held_espn = set()
+        replaced_espn = set()
+        if (paid_wanted or ht_wanted) and apif_budget > 0 and day >= paid_since:
+            if apif_transport is None:
+                apif_transport = apif.make_transport(apif_budget)
+            if not apif_transport.guard.stopped:
+                apif_budget -= 1
+                paid_rows = apif.fetch_day(day, apif_transport)
+                raw = select_rows(paid_rows, paid_wanted + ht_wanted)
+                extra = []
+                # Hold BOTH sides when a paid check reveals an unambiguous or
+                # ambiguous conflicting score for the same provisional fixture.
+                for free in missing_espn_ht:
+                    same = [r for r in paid_rows if r.get("match_date") == day
+                            and team_match(r.get("home_team"), free.get("home_team"))
+                            and team_match(r.get("away_team"), free.get("away_team"))]
+                    if any(not _same_score_fixture(free, r) for r in same):
+                        held_espn.add(free["event_id"])
+                        stats["espn_apif_conflict_held"] = stats.get("espn_apif_conflict_held", 0) + 1
+                for row, need_ht in raw:
+                    match = select_rows(missing_espn_ht, [(row.get("home_team"), row.get("away_team"), True)])
+                    if match:
+                        free = match[0][0]
+                        if free["event_id"] in held_espn or not paid_ht_match(row, missing_espn_ht):
+                            continue
+                        replaced_espn.add(free["event_id"])
+                        stats["apif_ht"] = stats.get("apif_ht", 0) + 1
+                    elif not select_rows([row], paid_wanted):
+                        continue
+                    extra.append((row, need_ht))
+                stats["apif"] = stats.get("apif", 0) + len(extra)
+                # Keep the existing unique FT anchor for supplemental HT hits.
+                known_by_day[day].extend(r for r, _ in extra if select_rows([r], paid_wanted))
+                rest = unmatched([r for r, _ in extra], rest)
+                save = []
+                for row, _ in extra:
+                    row = dict(row)
+                    row.pop("_conflicting_ht", None)
+                    if not _valid_ht((row.get("ht_home"), row.get("ht_away")), row):
+                        row.pop("ht_home", None)
+                        row.pop("ht_away", None)
+                    save.append(row)
+                stats["matched"] += len(save)
+                stats["saved"] += fr.persist(save)
+        # No paid evidence (or guarded transport stopped): retain the exact FT
+        # anchor for the existing dedicated free HT job. Never save known
+        # conflicts or an FT-only duplicate of a successful paid HT receipt.
+        deferred = [r for r in missing_espn_ht
+                    if r["event_id"] not in held_espn | replaced_espn]
+        if deferred:
+            stats["matched"] += len(deferred)
+            stats["saved"] += fr.persist(deferred)
+        stats.setdefault("unmatched", []).extend(f"{day} {h} vs {a}" for h, a, _ in rest[:6])
     print(f"Pending result backfill: {stats}")
     try:
         requests.post(f"{SB}/rest/v1/netrattler_card_diag", timeout=20,
