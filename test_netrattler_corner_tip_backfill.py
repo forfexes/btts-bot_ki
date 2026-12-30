@@ -1,3 +1,4 @@
+from test_netrattler_apif_result_transport import guarded_get
 from netrattler_corner_tip_backfill import split_match, pick_fixture
 
 def fx(i, h, a, st="FT"):
@@ -91,7 +92,7 @@ def test_actual_main_never_repeats_empty_stats_and_discards_late_conflict(monkey
     monkeypatch.setenv("API_FOOTBALL_KEYS","offline")
     monkeypatch.setattr(backfill,"DRY",False)
     monkeypatch.setattr(backfill,"MAX_CALLS",100)
-    monkeypatch.setattr(backfill.requests,"get",fake_get)
+    monkeypatch.setattr(backfill.requests,"get",guarded_get(fake_get))
     monkeypatch.setattr(backfill.requests,"post",fake_post)
     monkeypatch.setattr(backfill.time,"sleep",lambda _:None)
     backfill.main()
@@ -103,6 +104,17 @@ def test_actual_main_never_repeats_empty_stats_and_discards_late_conflict(monkey
     assert posts[0]["json"]==[dict(fixture_id=3,league_id=88,match_date="2020-01-02",
         home_team="Example Home",away_team="Example Away",home_corners=0,away_corners=7,
         home_goals=2,away_goals=1)]
+
+    # A paid response with an equal daily counter must discard all staged
+    # writes even when a previous detail response already measured corners.
+    import pytest
+    stats_calls.clear(); posts.clear()
+    trace=[]
+    monkeypatch.setattr(backfill.requests,"get",guarded_get(fake_get,trace,anomaly_at=12))
+    with pytest.raises(backfill.HistoryQuotaPaused,match="quota_changed_reset_or_stale"):
+        backfill.main()
+    assert stats_calls=={2:1,3:1,5:1}
+    assert not posts and len(trace)==13
 
 
 def test_main_aborts_on_tip_http_or_malformed_source_envelope(monkeypatch):
@@ -151,7 +163,7 @@ def test_main_aborts_on_tip_http_or_malformed_source_envelope(monkeypatch):
                 # writes should occur if a later source response is invalid.
                 return answer(bad)
             return answer({"errors":[],"response":[good] if day=="2020-01-02" else []})
-        monkeypatch.setattr(backfill.requests,"get",fake_get)
+        monkeypatch.setattr(backfill.requests,"get",guarded_get(fake_get))
         with pytest.raises(ValueError,match="API-Football response"):
             backfill.main()
         assert not posts
@@ -160,8 +172,17 @@ def test_main_aborts_on_tip_http_or_malformed_source_envelope(monkeypatch):
         if kw.get("params",{}).get("date")=="2020-01-06":
             return SimpleNamespace(json=lambda:{"errors":[],"response":[]},raise_for_status=no_status)
         return previous_get(url,**kw)
-    monkeypatch.setattr(backfill.requests,"get",http_failure)
+    monkeypatch.setattr(backfill.requests,"get",guarded_get(http_failure))
     with pytest.raises(RuntimeError,match="HTTP"):
+        backfill.main()
+    assert not posts
+
+    def quota_denial(url,**kw):
+        if kw.get("params",{}).get("date")=="2020-01-06":
+            return SimpleNamespace(status_code=429,ok=False,json=lambda:[],raise_for_status=no_status)
+        return previous_get(url,**kw)
+    monkeypatch.setattr(backfill.requests,"get",guarded_get(quota_denial))
+    with pytest.raises(backfill.HistoryQuotaPaused,match="provider_http_429"):
         backfill.main()
     assert not posts
 
@@ -209,7 +230,7 @@ def test_retained_exact_skips_only_native_proof(monkeypatch,capsys):
     monkeypatch.setenv("API_FOOTBALL_KEYS","offline")
     monkeypatch.setattr(b,"DRY",False)
     monkeypatch.setattr(b,"MAX_CALLS",100)
-    monkeypatch.setattr(b.requests,"get",get)
+    monkeypatch.setattr(b.requests,"get",guarded_get(get))
     monkeypatch.setattr(b.requests,"post",lambda *a,**k:(posts.append(k),ans({}))[1])
     monkeypatch.setattr(b.time,"sleep",lambda _:None)
     b.main()
@@ -248,7 +269,7 @@ def test_retained_read_failure_never_falls_back_to_provider(monkeypatch):
             else:
                 body={"errors":[],"response":[fixture] if kw["params"]["date"]=="2020-02-02" else []}
             return SimpleNamespace(json=lambda:body,raise_for_status=lambda:None)
-        monkeypatch.setattr(b.requests,"get",get)
+        monkeypatch.setattr(b.requests,"get",guarded_get(get))
         with pytest.raises((RuntimeError,ValueError)):
             b.main()
 
@@ -274,13 +295,26 @@ def test_diagnostic_budget_no_extra_requests(monkeypatch,capsys):
     monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY","offline")
     monkeypatch.setenv("API_FOOTBALL_KEYS","offline")
     monkeypatch.setattr(b,"DRY",False)
-    monkeypatch.setattr(b,"MAX_CALLS",3)
-    monkeypatch.setattr(b.requests,"get",get)
+    monkeypatch.setattr(b,"MAX_CALLS",4)
+    trace=[]
+    monkeypatch.setattr(b.requests,"get",guarded_get(get, trace))
     monkeypatch.setattr(b.requests,"post",lambda *a,**kw:(_ for _ in ()).throw(AssertionError("unexpected post")))
     monkeypatch.setattr(b.time,"sleep",lambda _:None)
     b.main()
     out=capsys.readouterr().out
     assert "API-Budget erreicht" in out
     assert "CTB_DIAG date_calls=3 stats_calls=0 unique_selected=1 stats_empty=0 stats_rejected=0 stats_measured=0" in out
-    assert "API-Calls 3" in out
+    assert "API-Calls 4" in out
     assert len(requests)==5
+    assert len(trace)==4 and trace[0].endswith('/status')
+
+    # Status counts within the original cap. An incomplete discovery must
+    # not read retained proof or query measurements, even for an earlier hit.
+    requests.clear(); trace.clear()
+    monkeypatch.setattr(b,"MAX_CALLS",3)
+    monkeypatch.setattr(b.requests,"get",guarded_get(get,trace))
+    b.main()
+    assert len(trace)==3 and len(requests)==3
+    assert not any('netrattler_api_corner_history' in url for url,_ in requests)
+    assert "API-Calls 3" in capsys.readouterr().out
+

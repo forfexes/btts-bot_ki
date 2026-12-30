@@ -3,6 +3,10 @@ on:
   pull_request:
     paths:
       - 'netrattler_apif_result_transport.py'
+      - 'netrattler_corner_tip_backfill.py'
+      - 'netrattler_apif_side_backfill.py'
+      - 'test_netrattler_corner_tip_backfill.py'
+      - 'test_netrattler_apif_side_backfill.py'
       - 'netrattler_apif_history.py'
       - 'netrattler_apifootball_results.py'
       - 'netrattler_apif_settlement.py'
@@ -38,4 +42,5 @@ jobs:
           socket.socket.connect_ex = blocked
           requests.sessions.Session.request = blocked
           PY
-          PYTHONPATH="/tmp/result-qa-no-network:$PWD" python -m pytest -q test_netrattler_apif_result_transport.py test_netrattler_apif_settlement.py test_pending_result_backfill.py test_apifootball_results.py test_netrattler_scorer_native_result_receipt.py test_netrattler_learning_receipts.py
+          PYTHONPATH="/tmp/result-qa-no-network:$PWD" python -m pytest -q test_netrattler_apif_result_transport.py test_netrattler_apif_settlement.py test_pending_result_backfill.py test_apifootball_results.py test_netrattler_scorer_native_result_receipt.py test_netrattler_learning_receipts.py test_netrattler_corner_tip_backfill.py test_netrattler_apif_side_backfill.py
+

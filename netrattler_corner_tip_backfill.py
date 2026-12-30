@@ -4,7 +4,8 @@ per Vereinsidentitaet gleich, Datum +-1 Tag, genau ein Spiel. Nichts wird gescha
 import os, time, requests
 from datetime import date, timedelta
 from netrattler_crest_identity import identity
-from netrattler_apif_history import corner_row, _record_fixture_copy, _native_fixture_id
+from netrattler_apif_history import corner_row, _record_fixture_copy, _native_fixture_id, HistoryQuotaPaused
+from netrattler_apif_result_transport import ResultTransport
 
 BASE = "https://v3.football.api-sports.io"
 MAX_CALLS = int(os.getenv("CTB_MAX_CALLS", "1500"))
@@ -92,19 +93,24 @@ def main():
     k = os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.environ["SUPABASE_KEY"]
     h = {"apikey": k, "Authorization": "Bearer " + k}
     ak = next(x.strip() for x in os.environ["API_FOOTBALL_KEYS"].replace("\n", ",").split(",") if x.strip())
+    transport = ResultTransport(ak, MAX_CALLS, timeout=40)
     calls = 0
     date_calls = stats_calls = stats_empty = stats_rejected = stats_measured = 0
 
     def api(path, params):
         nonlocal calls, date_calls, stats_calls
-        if calls >= MAX_CALLS:
-            raise _BudgetReached("budget")
-        calls += 1
+        try:
+            r = transport.fetch_response(path, params)
+        except HistoryQuotaPaused:
+            if transport.guard.stopped == 'local_request_cap':
+                raise _BudgetReached("budget") from None
+            raise
+        finally:
+            calls = transport.calls
         if path == "/fixtures":
             date_calls += 1
         elif path == "/fixtures/statistics":
             stats_calls += 1
-        r = requests.get(BASE + path, headers={"x-apisports-key": ak}, params=params, timeout=40)
         r.raise_for_status(); time.sleep(0.12)
         body = r.json()
         if (not isinstance(body, dict) or body.get("errors") not in ([], {})
@@ -204,3 +210,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

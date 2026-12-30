@@ -42,32 +42,40 @@ class ResultTransport:
         self.guard.observe(response, started, status=path == '/status')
         return response
 
+    def fetch_response(self, path, params):
+        """Strict raw response; caller retains its original envelope checks."""
+        if not self.key:
+            self.guard.stop('missing_key')
+        if path not in ('/fixtures', '/fixtures/players', '/fixtures/statistics'):
+            raise ValueError('Unsupported result endpoint')
+        self._admit()
+        guard = self.guard
+        if guard.snapshot is None:
+            if self.calls + 1 >= self.cap:
+                guard.stop('local_request_cap')
+            self._request('/status', {})
+        if self.calls + 1 < self.cap:
+            guard.wait_for_refresh_window()
+        if guard.refresh_needed() is True:
+            if self.calls + 1 >= self.cap:
+                guard.stop('local_request_cap')
+            guard.before_refresh()
+            self._request('/status', {})
+        guard.before_data()
+        return self._request(path, params)
+
     def fetch(self, path, params):
         if not self.key or self.guard.stopped:
             return []
         if path not in ('/fixtures', '/fixtures/players', '/fixtures/statistics'):
             raise ValueError('Unsupported result endpoint')
         try:
-            self._admit()
-            guard = self.guard
-            if guard.snapshot is None:
-                if self.calls + 1 >= self.cap:
-                    guard.stop('local_request_cap')
-                self._request('/status', {})
-            if self.calls + 1 < self.cap:
-                guard.wait_for_refresh_window()
-            if guard.refresh_needed() is True:
-                if self.calls + 1 >= self.cap:
-                    guard.stop('local_request_cap')
-                guard.before_refresh()
-                self._request('/status', {})
-            guard.before_data()
-            response = self._request(path, params)
+            response = self.fetch_response(path, params)
             try:
                 return checked_response(response)
             except PlanLimitError:
                 return []
             except (RuntimeError, ValueError, KeyError, TypeError, AttributeError):
-                guard.stop('provider_response_error')
+                self.guard.stop('provider_response_error')
         except HistoryQuotaPaused:
             return []
