@@ -257,3 +257,78 @@ def test_invalid_or_changing_page_set_blocks_all_provider_and_patch_calls(monkey
 def test_empty_snapshot_set_costs_no_provider_call(monkeypatch):
     count, get, api, patch = _paged_run(monkeypatch, [([], "*/0")])
     assert count == 0 and get.call_count == 1 and not api.called and not patch.called
+
+
+def _cs_quota_fixture(daily_left, *, status=False, code=200, errors=None):
+    from unittest.mock import Mock
+    r = Mock(status_code=code)
+    r.headers = {"x-ratelimit-requests-limit": "75000",
+                 "x-ratelimit-requests-remaining": str(daily_left),
+                 "x-ratelimit-limit": "450", "x-ratelimit-remaining": "449"}
+    if status:
+        r.json.return_value = {"get": "status", "errors": [],
+            "response": {"requests": {"current": 75000-daily_left, "limit_day": 75000},
+                         "subscription": {"active": True}}}
+    else:
+        r.json.return_value = {"errors": errors or [], "response": [], "paging": {"total": 1}}
+    return r
+
+
+def _cs_quota_collector():
+    import netrattler_cs_odds_collector as m
+    c = m.Collector.__new__(m.Collector)
+    c.ak, c.calls = "test", 0
+    now = [100.0]
+    c.quota_guard = m.HistoryQuotaGuard(clock=lambda: now[0],
+                                        sleep=lambda delay: now.__setitem__(0, now[0]+delay))
+    return c
+
+
+def test_cs_quota_status_precedes_paid_calls_and_retains_reserve():
+    import netrattler_cs_odds_collector as m
+    from unittest.mock import patch
+    c = _cs_quota_collector()
+    with patch.object(m.requests, "get", side_effect=[
+            _cs_quota_fixture(73844, status=True), _cs_quota_fixture(73843),
+            _cs_quota_fixture(73842)]) as get:
+        assert c.api("/fixtures", {})["response"] == []
+        assert c.api("/odds", {})["response"] == []
+    assert c.calls == 3
+    assert [x.args[0].split("/")[-1] for x in get.call_args_list] == ["status", "fixtures", "odds"]
+    assert all(x.kwargs["allow_redirects"] is False for x in get.call_args_list)
+
+
+def test_cs_quota_reserve_denial_and_stale_headers_stop_without_more_calls():
+    import netrattler_cs_odds_collector as m
+    from unittest.mock import patch
+    for replies, reason, count in [
+        ([_cs_quota_fixture(10000, status=True)], "daily_reserve", 1),
+        ([_cs_quota_fixture(73844, status=True, code=429)], "provider_http_429", 1),
+        ([_cs_quota_fixture(73844, status=True), _cs_quota_fixture(73844)], "quota_changed_reset_or_stale", 2),
+        ([_cs_quota_fixture(73844, status=True), _cs_quota_fixture(73843, errors={"access":"suspended"})], "provider_response_error", 2),
+    ]:
+        c = _cs_quota_collector()
+        with patch.object(m.requests, "get", side_effect=replies) as get:
+            for _ in range(2):
+                try:
+                    c.api("/fixtures", {})
+                except m.HistoryQuotaPaused as exc:
+                    assert str(exc) == reason
+                else:
+                    raise AssertionError("quota denial was not sticky")
+            assert get.call_count == count
+
+
+def test_cs_quota_counts_status_against_local_cap():
+    import netrattler_cs_odds_collector as m
+    from unittest.mock import patch
+    c = _cs_quota_collector()
+    with patch.object(m, "MAX_CALLS", 1), patch.object(m.requests, "get",
+            return_value=_cs_quota_fixture(73844, status=True)) as get:
+        try:
+            c.api("/fixtures", {})
+        except m.HistoryQuotaPaused as exc:
+            assert str(exc) == "local_request_cap"
+        else:
+            raise AssertionError("data request exceeded local cap")
+        get.assert_called_once()
