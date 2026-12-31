@@ -92,6 +92,33 @@ class SportScoreSQLiteShadowTest(unittest.TestCase):
         payload["matches"][0].update(live_minute=72)
         self.assertEqual(sm.live_rows(payload,self.now.isoformat())[0]["source_live_minute"],72)
 
+    def test_explicit_halves_disallow_conflicts_or_ambiguous_stoppage(self):
+        examples=(
+            ("1st half","live",24,24),
+            ("  First   Half  ","live",45,45),
+            ("1st half","live",69,None),
+            ("1st half","live",46,None),
+            ("2nd half","live",12,None),
+            ("Second Half","live",69,69),
+            ("2nd half","live",45,45),
+            ("2nd half","live",90,90),
+            ("2nd half","live",91,None),
+            ("45+2'","live",47,None),
+            ("90+3'","live",93,None),
+            ("Half-time","live",45,None),
+            ("HT","live",45,None),
+            ("1st half","second_half",24,None),
+            ("12'","second_half",12,None),
+            ("72'","second_half",72,72),
+        )
+        for phase,status,minute,expected in examples:
+            with self.subTest(phase=phase,status=status,minute=minute):
+                payload=sample()
+                payload["matches"][0].update(status_text=phase,status=status,live_minute=minute)
+                row,=sm.live_rows(payload,self.now.isoformat())
+                self.assertEqual(row["source_event_id"],"123")
+                self.assertEqual(row["source_live_minute"],expected)
+
     def test_native_identity_requires_exact_path_and_explicit_id_agreement(self):
         payload=sample()
         payload["matches"][0].update(live_minute="72",id="different")

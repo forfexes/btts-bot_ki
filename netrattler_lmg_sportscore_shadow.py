@@ -60,8 +60,24 @@ def _source_live_minute(item):
         return None
     # A simultaneous explicit clock in status_text may corroborate, but
     # conflicting minute values must not become a reliable observation.
-    clock = re.fullmatch(r"([0-9]{1,3})[’']?", str(item.get("status_text") or "").strip())
+    status_text = str(item.get("status_text") or "").strip()
+    clock = re.fullmatch(r"([0-9]{1,3})[’']?", status_text)
     if clock and int(clock.group(1)) != value:
+        return None
+    if re.fullmatch(r"[0-9]{1,3}\s*\+\s*[0-9]{1,3}[’']?", status_text):
+        return None  # The relationship of bare live_minute to added time is unverified.
+    phase = " ".join(status_text.casefold().split())
+    if phase in ("ht", "half time", "half-time", "halftime"):
+        return None
+    first = phase in ("1st half", "first half")
+    second = (phase in ("2nd half", "second half")
+              or str(item.get("status") or "").casefold() == "second_half")
+    # Explicit phase only: a bare integer outside a regulation half may be
+    # extended stoppage or stale/conflicting data. With no stoppage encoding
+    # we cannot distinguish them. Keep it unknown, never invent a correction.
+    if first and (second or value > 45):
+        return None
+    if second and not 45 <= value <= 90:
         return None
     return value
 
