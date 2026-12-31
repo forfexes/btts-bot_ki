@@ -129,6 +129,7 @@ def main():
     selected, league_mismatch = {}, 0
     retained_hits, retained_conflicts = 0, 0
     seen_fixtures, fixture_conflicts = {}, set()
+    phase = "inventory"
     try:
         for t in tips:
             home, away = split_match(t.get("match"))
@@ -159,6 +160,7 @@ def main():
                 selected[fid] = fx
 
         # Inventory the unique native IDs first, then batch-read compact proof.
+        phase = "retained"
         retained = {}
         fids = sorted(selected)
         for pos in range(0, len(fids), 100):
@@ -177,6 +179,7 @@ def main():
             for row in batch:
                 retained.setdefault(row["fixture_id"],[]).append(row)
 
+        phase = "measurement"
         for fid in fids:
             fx = selected[fid]
             if fid in retained:
@@ -197,6 +200,16 @@ def main():
                 rows[fid] = row
     except _BudgetReached:
         print("API-Budget erreicht")
+    except HistoryQuotaPaused:
+        # The existing fail-closed contract discards all staged rows on a
+        # provider quota pause. Report their count without changing it.
+        try:
+            print(f"CTB_QUOTA_PAUSE phase={phase} local_attempts={calls} "
+                  f"accepted_date_calls={date_calls} accepted_stats_calls={stats_calls} "
+                  f"staged_rows_discarded={len(rows)} writes_attempted=0")
+        except Exception:
+            pass  # The diagnostic must not replace the original failure.
+        raise
     if rows and not DRY:
         r = requests.post(sb + "/rest/v1/netrattler_api_corner_history", params={"on_conflict": "fixture_id"},
                           headers={**h, "Content-Type": "application/json", "Prefer": "resolution=ignore-duplicates,return=minimal"},

@@ -115,6 +115,15 @@ def test_actual_main_never_repeats_empty_stats_and_discards_late_conflict(monkey
         backfill.main()
     assert stats_calls=={2:1,3:1,5:1}
     assert not posts and len(trace)==13
+    out=capsys.readouterr().out
+    assert "CTB_QUOTA_PAUSE phase=measurement local_attempts=13 accepted_date_calls=9 accepted_stats_calls=2 staged_rows_discarded=1 writes_attempted=0" in out
+
+    stats_calls.clear(); posts.clear(); trace.clear()
+    monkeypatch.setattr(backfill.requests,"get",guarded_get(fake_get,trace,anomaly_at=2))
+    with pytest.raises(backfill.HistoryQuotaPaused,match="quota_changed_reset_or_stale"):
+        backfill.main()
+    assert not posts and not stats_calls and len(trace)==3
+    assert "CTB_QUOTA_PAUSE phase=inventory local_attempts=3 accepted_date_calls=1 accepted_stats_calls=0 staged_rows_discarded=0 writes_attempted=0" in capsys.readouterr().out
 
 
 def test_main_aborts_on_tip_http_or_malformed_source_envelope(monkeypatch):
