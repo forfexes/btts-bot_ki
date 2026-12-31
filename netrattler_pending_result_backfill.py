@@ -372,15 +372,46 @@ STORED_TABLES = ("sapiai_match", "fdio_match_stats")
 
 
 def stored_day(table: str, day: str) -> List[Dict[str, Any]]:
-    """DB read only (no provider quota). A failed read just leaves the tips pending."""
+    """Read the whole stored result day before matching, without provider quota.
+
+    PostgREST caps each response to 1,000 rows. A partial response is unsafe:
+    the other page may contain a second fixture with the same team names.
+    On a failed, repeated or capped read, leave the entire source/day untrusted.
+    """
+    if table not in STORED_TABLES:
+        return []
     next_day = (datetime.fromisoformat(day).date() + timedelta(days=1)).isoformat()
-    cols = ("fixture_id,league,home_team,away_team,home_score,away_score" if table == "sapiai_match"
+    sap = table == "sapiai_match"
+    key = "fixture_id" if sap else "match_id"
+    cols = ("fixture_id,league,home_team,away_team,home_score,away_score" if sap
             else "match_id,league,home_team,away_team,home_goals,away_goals,ht_home,ht_away")
+    page_size, max_pages = 1000, 30
+    items: List[Dict[str, Any]] = []
+    seen = set()
     try:
-        r = requests.get(f"{SB}/rest/v1/{table}", headers=H, timeout=30, params={
-            "select": cols, "and": f"(match_date.gte.{day},match_date.lt.{next_day})", "limit": "1000"})
-        return parse_stored(table, r.json() if r.ok else None, day)
+        for page in range(max_pages):
+            r = requests.get(f"{SB}/rest/v1/{table}", headers=H, timeout=30, params={
+                "select": cols, "and": f"(match_date.gte.{day},match_date.lt.{next_day})",
+                "order": f"{key}.asc", "limit": str(page_size), "offset": str(page * page_size)})
+            if not r.ok:
+                raise RuntimeError("stored result read failed")
+            data = r.json()
+            if not isinstance(data, list) or len(data) > page_size:
+                raise RuntimeError("invalid stored result page")
+            for item in data:
+                identity = item.get(key) if isinstance(item, dict) else None
+                if type(identity) not in (str, int) or not str(identity).strip():
+                    raise RuntimeError("missing stored result identity")
+                identity = str(identity)
+                if identity in seen:
+                    raise RuntimeError("repeated stored result identity")
+                seen.add(identity)
+                items.append(item)
+            if len(data) < page_size:
+                return parse_stored(table, items, day)
+        raise RuntimeError("stored result page cap reached")
     except Exception:
+        print(f"WARN stored result day incomplete: {table} {day}; no partial match used")
         return []
 
 
