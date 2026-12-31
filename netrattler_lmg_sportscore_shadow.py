@@ -11,6 +11,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import re
 import sqlite3
 from urllib.parse import urlparse
 
@@ -28,14 +29,41 @@ MAX_HEARTBEATS = 1008
 def _event_path(url):
     if not isinstance(url, str) or not url.strip():
         return None
-    parts = urlparse(url.strip())
-    if parts.scheme and (parts.scheme != "https" or
-                         parts.hostname not in ("sportscore.com", "www.sportscore.com")):
+    try:
+        parts = urlparse(url.strip())
+        host = parts.hostname
+        port = parts.port
+    except ValueError:
+        return None
+    if (parts.scheme or parts.netloc) and (
+            parts.scheme != "https" or host not in ("sportscore.com", "www.sportscore.com")
+            or parts.username is not None or parts.password is not None or port not in (None, 443)):
         return None
     path = parts.path.strip("/")
     if not path.startswith("football/match/") or len(path) > 250:
         return None
     return path
+
+
+def _source_event_id(path):
+    """Only take the ID from the observed provider match URL, not a team slug."""
+    match = re.fullmatch(r"football/match/[A-Za-z0-9_-]+/([A-Za-z0-9_-]{1,64})", path)
+    return match.group(1) if match else None
+
+
+def _source_live_minute(item):
+    """Explicit widget minute only; never use kickoff elapsed time or infer it."""
+    value = item.get("live_minute")
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,3}", value):
+        value = int(value)
+    if type(value) is not int or not 0 <= value <= 120:
+        return None
+    # A simultaneous explicit clock in status_text may corroborate, but
+    # conflicting minute values must not become a reliable observation.
+    clock = re.fullmatch(r"([0-9]{1,3})[’']?", str(item.get("status_text") or "").strip())
+    if clock and int(clock.group(1)) != value:
+        return None
+    return value
 
 
 def _text(value, limit=120):
@@ -55,20 +83,26 @@ def live_rows(payload, now):
     rows = payload.get("matches") if isinstance(payload, dict) else None
     if not isinstance(rows, list):
         raise ValueError("sportscore_matches_missing")
-    found = []
-    seen = set()
+    found = {}
+    conflicted = set()
     for item in rows:
         if not isinstance(item, dict) or str(item.get("status") or "").casefold() not in (
                 "live", "in_play", "second_half"):
             continue
         path = _event_path(item.get("url"))
         home, away = _text(item.get("home")), _text(item.get("away"))
-        if not path or not home or not away or home.casefold() == away.casefold() or path in seen:
+        if not path or not home or not away or home.casefold() == away.casefold():
             continue
-        seen.add(path)
-        found.append({
+        native_id = _source_event_id(path)
+        key = ("id", native_id) if native_id is not None else ("path", path)
+        if item.get("id") is not None and item["id"] != native_id:
+            conflicted.add(key)
+            continue
+        row = {
             "provider": "sportscore",
             "source_event_path": path,
+            "source_event_id": native_id,
+            "source_live_minute": _source_live_minute(item) if native_id is not None else None,
             "observed_at": now,
             "home": home,
             "away": away,
@@ -77,8 +111,16 @@ def live_rows(payload, now):
             "status_text": _text(item.get("status_text"), 40),
             "source_time_text": _text(item.get("time"), 80),
             "league": _text(item.get("competition"), 100),
-        })
-    return found
+        }
+        # A provider ID may reappear under a different display slug. Keep an
+        # exact repeat only once and quarantine disagreeing duplicates.
+        if key in found:
+            prior = found[key]
+            if any(row[k] != prior[k] for k in row if k != "source_event_path"):
+                conflicted.add(key)
+        else:
+            found[key] = row
+    return [row for key, row in found.items() if key not in conflicted]
 
 
 def collect(get=requests.get, *, now=None):
@@ -168,6 +210,10 @@ def save(health,fixtures, *, now=None):
             "total_matches":health["total_matches"],
             "live_matches":health["live_matches"],
             "strictly_matchable":health["strictly_matchable"],
+            # Keep raw additional metadata in memory only. Existing publicly
+            # Git-versioned SQLite state and matching/dispatch are unchanged.
+            "with_source_event_id":sum(item.get("source_event_id") is not None for item in fixtures),
+            "with_source_live_minute":sum(item.get("source_live_minute") is not None for item in fixtures),
             "telegram_messages":0,
             "attribution":ATTRIBUTION}
 

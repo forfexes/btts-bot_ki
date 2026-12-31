@@ -1,0 +1,31 @@
+name: NETRATTLER SportScore Shadow Offline PR
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - netrattler_lmg_sportscore_shadow.py
+      - test_netrattler_lmg_sportscore_shadow.py
+      - .github/workflows/netrattler_sportscore_shadow_pr_ci.yml
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      LMG_SEND: 'false'
+      LMG_SQLITE_SYNC: 'false'
+      TELEGRAM_TOKEN: ''
+      SUPABASE_URL: ''
+      SUPABASE_KEY: ''
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install --prefer-binary requests Pillow
+      - name: Compile and run offline SportScore and SQLite safety tests
+        run: |
+          python -m py_compile netrattler_lmg_sportscore_shadow.py test_netrattler_lmg_sportscore_shadow.py
+          python -m unittest -q test_netrattler_lmg_sportscore_shadow.py test_netrattler_lmg_sportscore.py test_netrattler_lmg_store.py
