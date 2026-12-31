@@ -56,7 +56,7 @@ def _source_live_minute(item):
     value = item.get("live_minute")
     if isinstance(value, str) and re.fullmatch(r"[0-9]{1,3}", value):
         value = int(value)
-    if type(value) is not int or not 0 <= value <= 120:
+    if type(value) is not int or not 0 <= value <= 90:
         return None
     # A simultaneous explicit clock in status_text may corroborate, but
     # conflicting minute values must not become a reliable observation.
@@ -64,7 +64,7 @@ def _source_live_minute(item):
     clock = re.fullmatch(r"([0-9]{1,3})[’']?", status_text)
     if clock and int(clock.group(1)) != value:
         return None
-    if re.fullmatch(r"[0-9]{1,3}\s*\+\s*[0-9]{1,3}[’']?", status_text):
+    if re.fullmatch(r"[0-9]{1,3}[’']?\s*\+\s*[0-9]{1,3}[’']?", status_text):
         return None  # The relationship of bare live_minute to added time is unverified.
     phase = " ".join(status_text.casefold().split())
     if phase in ("ht", "half time", "half-time", "halftime"):
@@ -78,6 +78,10 @@ def _source_live_minute(item):
     if first and (second or value > 45):
         return None
     if second and not 45 <= value <= 90:
+        return None
+    # Without an explicit second half, 46–90 could be first-half added
+    # time encoded as a bare minute. A matching display clock is not phase evidence.
+    if not second and value > 45:
         return None
     return value
 
@@ -99,7 +103,8 @@ def live_rows(payload, now):
     rows = payload.get("matches") if isinstance(payload, dict) else None
     if not isinstance(rows, list):
         raise ValueError("sportscore_matches_missing")
-    found = {}
+    found = {}  # legacy key: first valid observation per exact path
+    first_by_id = {}
     conflicted = set()
     for item in rows:
         if not isinstance(item, dict) or str(item.get("status") or "").casefold() not in (
@@ -110,10 +115,12 @@ def live_rows(payload, now):
         if not path or not home or not away or home.casefold() == away.casefold():
             continue
         native_id = _source_event_id(path)
-        key = ("id", native_id) if native_id is not None else ("path", path)
-        if item.get("id") is not None and item["id"] != native_id:
-            conflicted.add(key)
-            continue
+        explicit_id = item.get("id")
+        if type(explicit_id) is int and explicit_id >= 0:
+            explicit_id = str(explicit_id)
+        if (native_id is not None and explicit_id is not None
+                and (type(explicit_id) is not str or explicit_id != native_id)):
+            conflicted.add(native_id)
         row = {
             "provider": "sportscore",
             "source_event_path": path,
@@ -128,15 +135,23 @@ def live_rows(payload, now):
             "source_time_text": _text(item.get("time"), 80),
             "league": _text(item.get("competition"), 100),
         }
-        # A provider ID may reappear under a different display slug. Keep an
-        # exact repeat only once and quarantine disagreeing duplicates.
-        if key in found:
-            prior = found[key]
+        # Always keep the legacy first row per path, including conflicting
+        # observations. The new ID/minute fields are diagnostic only.
+        found.setdefault(path, row)
+        if native_id is not None:
+            prior = first_by_id.setdefault(native_id, row)
             if any(row[k] != prior[k] for k in row if k != "source_event_path"):
-                conflicted.add(key)
-        else:
-            found[key] = row
-    return [row for key, row in found.items() if key not in conflicted]
+                conflicted.add(native_id)
+
+    # Count a verified native event once, not once per display alias. On any
+    # disagreement, retain ALL legacy paths but withhold the new metadata.
+    for row in found.values():
+        native_id = row["source_event_id"]
+        if native_id is not None and (
+                native_id in conflicted or first_by_id[native_id] is not row):
+            row["source_event_id"] = None
+            row["source_live_minute"] = None
+    return list(found.values())
 
 
 def collect(get=requests.get, *, now=None):
