@@ -89,7 +89,7 @@ class SportScoreSQLiteShadowTest(unittest.TestCase):
         payload=sample()
         payload["matches"][0].update(live_minute="69",status_text="72'")
         self.assertIsNone(sm.live_rows(payload,self.now.isoformat())[0]["source_live_minute"])
-        payload["matches"][0].update(live_minute=72)
+        payload["matches"][0].update(live_minute=72,status="second_half")
         self.assertEqual(sm.live_rows(payload,self.now.isoformat())[0]["source_live_minute"],72)
 
     def test_explicit_halves_disallow_conflicts_or_ambiguous_stoppage(self):
@@ -104,6 +104,16 @@ class SportScoreSQLiteShadowTest(unittest.TestCase):
             ("2nd half","live",90,90),
             ("2nd half","live",91,None),
             ("45+2'","live",47,None),
+            ("45'+2'","live",45,None),
+            ("45' + 2","live",45,None),
+            ("45’ + 2’","live",45,None),
+            ("90'+3'","second_half",90,None),
+            ("90’ + 3","second_half",90,None),
+            ("46'","live",46,None),
+            ("72'","live",72,None),
+            ("","live",90,None),
+            ("","live",91,None),
+            ("120'","in_play",120,None),
             ("90+3'","live",93,None),
             ("Half-time","live",45,None),
             ("HT","live",45,None),
@@ -122,7 +132,16 @@ class SportScoreSQLiteShadowTest(unittest.TestCase):
     def test_native_identity_requires_exact_path_and_explicit_id_agreement(self):
         payload=sample()
         payload["matches"][0].update(live_minute="72",id="different")
-        self.assertEqual(sm.live_rows(payload,self.now.isoformat()),[])
+        row,=sm.live_rows(payload,self.now.isoformat())
+        self.assertIsNone(row["source_event_id"])
+        self.assertIsNone(row["source_live_minute"])
+        self.assertEqual(row["home_goals"],1)
+        for explicit,expected in ((123,"123"),("123","123"),(True,None),(False,None),(123.0,None),("0123",None),(-123,None)):
+            with self.subTest(explicit=explicit):
+                payload["matches"][0].update(id=explicit,status="second_half")
+                row,=sm.live_rows(payload,self.now.isoformat())
+                self.assertEqual(row["source_event_id"],expected)
+                self.assertEqual(row["source_live_minute"],72 if expected else None)
         payload["matches"][0].pop("id")
         payload["matches"][0]["url"]="/football/match/only-display-slug/"
         row,=sm.live_rows(payload,self.now.isoformat())
@@ -136,16 +155,48 @@ class SportScoreSQLiteShadowTest(unittest.TestCase):
                 payload["matches"][0]["url"]=url
                 self.assertEqual(sm.live_rows(payload,self.now.isoformat()),[])
 
-    def test_duplicate_native_event_is_not_double_counted_and_conflict_is_quarantined(self):
-        row={**sample()["matches"][0],"live_minute":"72"}
+    def test_duplicate_native_event_counts_once_without_changing_legacy_paths(self):
+        row={**sample()["matches"][0],"live_minute":"72","status":"second_half"}
         alias={**row,"url":"/football/match/renamed-teams/123/"}
-        payload={"matches":[row,alias]}
-        self.assertEqual(len(sm.live_rows(payload,self.now.isoformat())),1)
+        payload={"matches":[row,alias,row]}
+        items=sm.live_rows(payload,self.now.isoformat())
+        self.assertEqual(len(items),2)
+        self.assertEqual([x["source_event_id"] for x in items],["123",None])
+        self.assertEqual([x["source_live_minute"] for x in items],[72,None])
+        health=sportscore_discovery_report(payload)
+        report=sm.save(health,items,now=self.now)
+        self.assertEqual(report["live_rows"],2)
+        self.assertEqual(report["with_source_event_id"],1)
+        self.assertEqual(report["with_source_live_minute"],1)
+        self.assertEqual(report["telegram_messages"],0)
+        with store._connect() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM source_live_fixtures").fetchone()[0],2)
+
+    def test_conflicts_keep_first_legacy_rows_but_quarantine_new_metadata(self):
+        row={**sample()["matches"][0],"live_minute":"72","status":"second_half"}
+        original,=sm.live_rows({"matches":[row]},self.now.isoformat())
+        legacy=lambda item: {k:v for k,v in item.items() if k not in ("source_event_id","source_live_minute")}
         for change in ({"home_score":"2"},{"live_minute":"73"},{"home":"Different"},
-                       {"time":"21:00"},{"id":"different"}):
-            with self.subTest(change=change):
-                payload={"matches":[row,{**alias,**change},row]}
-                self.assertEqual(sm.live_rows(payload,self.now.isoformat()),[])
+                       {"time":"21:00"},{"id":"different"},{"id":True}):
+            for alias_url in (row["url"],"/football/match/renamed-teams/123/"):
+                with self.subTest(change=change,url=alias_url):
+                    alias={**row,"url":alias_url,**change}
+                    payload={"matches":[row,alias,row]}
+                    items=sm.live_rows(payload,self.now.isoformat())
+                    self.assertEqual(len(items),1 if alias_url==row["url"] else 2)
+                    self.assertEqual(legacy(items[0]),legacy(original))
+                    self.assertTrue(all(x["source_event_id"] is None and x["source_live_minute"] is None for x in items))
+        # Persist only legacy columns; conflicting A,B,A must not lose A.
+        payload={"matches":[row,{**row,"home_score":"2"},row]}
+        report=sm.save(sportscore_discovery_report(payload),sm.live_rows(payload,self.now.isoformat()),now=self.now)
+        self.assertEqual(report["with_source_event_id"],0)
+        self.assertEqual(report["with_source_live_minute"],0)
+        self.assertEqual(report["telegram_messages"],0)
+        with store._connect() as conn:
+            saved=conn.execute("SELECT * FROM source_live_fixtures").fetchall()
+            self.assertEqual(len(saved),1)
+            self.assertEqual(saved[0]["home_goals"],1)
+            self.assertNotIn("source_event_id",saved[0].keys())
 
     def test_no_send_even_if_inadvertently_enabled(self):
         with patch.dict(os.environ,{"LMG_SEND":"true"}):
