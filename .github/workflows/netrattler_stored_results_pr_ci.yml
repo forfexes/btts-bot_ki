@@ -1,0 +1,29 @@
+name: NETRATTLER Stored Results Offline PR
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - netrattler_pending_result_backfill.py
+      - test_pending_stored_results.py
+      - .github/workflows/netrattler_stored_results_pr_ci.yml
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SUPABASE_URL: ''
+      SUPABASE_KEY: ''
+      SUPABASE_SERVICE_ROLE_KEY: ''
+      TELEGRAM_TOKEN: ''
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install --prefer-binary requests pytest
+      - name: Compile and run stored-result and rapid selection regressions
+        run: |
+          python -m py_compile netrattler_pending_result_backfill.py test_pending_stored_results.py
+          python -m pytest -q test_pending_stored_results.py test_rapid_result_day.py
