@@ -130,6 +130,7 @@ def main():
     retained_hits, retained_conflicts = 0, 0
     seen_fixtures, fixture_conflicts = {}, set()
     phase = "inventory"
+    measurement_processed = 0
     try:
         for t in tips:
             home, away = split_match(t.get("match"))
@@ -187,6 +188,7 @@ def main():
                     retained_hits += 1
                 else:
                     retained_conflicts += 1
+                measurement_processed += 1
                 continue
             stats = api("/fixtures/statistics", {"fixture": fid})
             row = corner_row(stats, fx)
@@ -198,15 +200,19 @@ def main():
                 stats_rejected += 1
             if row:
                 rows[fid] = row
+            measurement_processed += 1
     except _BudgetReached:
         print("API-Budget erreicht")
     except HistoryQuotaPaused:
         # The existing fail-closed contract discards all staged rows on a
         # provider quota pause. Report their count without changing it.
         try:
+            remaining = len(fids) - measurement_processed if phase == "measurement" else "unknown"
             print(f"CTB_QUOTA_PAUSE phase={phase} local_attempts={calls} "
                   f"accepted_date_calls={date_calls} accepted_stats_calls={stats_calls} "
-                  f"staged_rows_discarded={len(rows)} writes_attempted=0")
+                  f"staged_rows_discarded={len(rows)} writes_attempted=0 "
+                  f"unique_selected={len(selected)} measurement_remaining={remaining} "
+                  f"stats_empty={stats_empty} stats_rejected={stats_rejected}")
         except Exception:
             pass  # The diagnostic must not replace the original failure.
         raise
