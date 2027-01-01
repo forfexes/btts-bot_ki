@@ -67,15 +67,13 @@ def test_aggregator_missing_side_or_line_is_never_defaulted():
     assert line('Bukayo Saka',None,'score','First Goalscorer') is None
 
 
-def test_footymetrics_accepts_only_explicit_side_and_line(monkeypatch):
+def test_footymetrics_disabled_without_network(monkeypatch):
     import netrattler_prop_sources as p
-    monkeypatch.setattr(p,'_FOOTYMETRICS_HOSTS',['https://example.invalid'])
-    monkeypatch.setattr(p,'_get_json',lambda *a,**k:{'props':[
-        {'player':'Bukayo Saka','market':'Player shots','line':1.5,'side':'Over','odds':1.8},
-        {'player':'Cole Palmer','market':'Player shots','line':1.5,'odds':1.9},
-        {'player':'Cole Palmer','market':'Player shots','side':'Over','odds':1.9}]})
-    r=p.fetch_footymetrics_player_props('Arsenal','Chelsea')
-    assert len(r)==1 and r[0]['line']==1.5
+    def forbidden(*args, **kwargs):
+        pytest.fail("FootyMetrics must not be queried without data rights")
+    monkeypatch.setattr(p, '_get_json', forbidden)
+    assert p.fetch_footymetrics_player_props('Arsenal', 'Chelsea') == []
+    assert validate_prop(prop(source='footymetrics'), 'Arsenal', 'Chelsea') == (None, 'source_rights_unverified')
 
 
 def test_runtime_and_team_quote_layers_reject_same_prefix_wrong_team(monkeypatch):

@@ -1245,49 +1245,12 @@ def fetch_oddspedia_player_props(home: str, away: str) -> List[Dict[str, Any]]:
 # ==================================================================
 # QUELLE: FootyMetrics (Fussball-Player-Props)
 # ==================================================================
-_FOOTYMETRICS_HOSTS = ["https://api.footymetrics.com", "https://footymetrics.com"]
-
-
 def fetch_footymetrics_player_props(home: str, away: str) -> List[Dict[str, Any]]:
-    """Best-effort Player-Props von FootyMetrics."""
-    props: List[Dict[str, Any]] = []
-    for host in _FOOTYMETRICS_HOSTS:
-        data = _get_json(
-            f"{host}/v1/props",
-            params={"home": home, "away": away, "sport": "football"},
-        )
-        if not data:
-            continue
-        rows = data.get("props") or data.get("data") or []
-        match_name = f"{home} vs {away}"
-        for r in rows if isinstance(rows, list) else []:
-            label = str(r.get("market") or r.get("type") or "")
-            cat = map_category(label)
-            if cat == "other":
-                continue
-            player = r.get("player") or r.get("name") or ""
-            from netrattler_prop_routing import labelled_over_line
-            side = str(r.get("side") or r.get("selection") or "").lower()
-            line = labelled_over_line(side, r.get("line"), cat, label)
-            if line is None:
-                continue
-            try:
-                odds = float(r.get("odds") or r.get("price") or 0)
-            except (TypeError, ValueError):
-                continue
-            if not player or odds <= 1.20:
-                continue
-            if not _valid_player_candidate(player, home, away):
-                continue
-            props.append({
-                "player": str(player), "team": "", "match": match_name, "league": "",
-                "market": label, "category": cat,
-                "line": line, "side": "over",
-                "odds": odds, "source": "footymetrics",
-            })
-        if props:
-            break
-    return props
+    """Disabled pending a separately verified data license and documented API.
+
+    Keep the callable for compatibility; never probe guessed endpoints.
+    """
+    return []
 
 
 def collect_extra_player_props(
@@ -1299,7 +1262,7 @@ def collect_extra_player_props(
     """Collect real player props with category-depth first, not raw row count.
 
     Kambi brands do not expose identical player markets. We therefore merge a few
-    brands per selected match and then add 1xbet/Oddspedia/FootyMetrics only when
+    brands per selected match and then add 1xbet/Oddspedia only when
     they contribute additional categories. Everything is deduped by player+market+line.
     """
     from collections import Counter
@@ -1433,7 +1396,7 @@ def collect_extra_player_props(
 
         # Aggregator fallbacks only if the match still lacks breadth.
         if desired_depth - local_cats:
-            fallbacks={"oddspedia":fetch_oddspedia_player_props,"footymetrics":fetch_footymetrics_player_props}
+            fallbacks={"oddspedia":fetch_oddspedia_player_props}
             for name in source_order.ordered(list(fallbacks)):
                 if _time_b.time()-_t0 > _budget: break
                 rows = _fetch(name, lambda: fallbacks[name](home, away), home, away)

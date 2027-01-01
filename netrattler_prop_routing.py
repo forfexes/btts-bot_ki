@@ -20,7 +20,7 @@ SOURCE_ROLES={
  'betexplorer':'research_context','livescore':'public_results_research',
  'pinnacle':'observed_quotes','kambi':'observed_quotes','the_odds_api':'configured_observed_quotes',
  'sportsgameodds':'configured_observed_quotes','1xbet':'explicit_labelled_quotes_only',
- 'oddspedia':'explicit_labelled_quotes_only','footymetrics':'explicit_labelled_quotes_only',
+ 'oddspedia':'explicit_labelled_quotes_only','footymetrics':'blocked_unverified_data_rights',
  'fotmob':'player_match_statistics','espn':'player_match_statistics','fpl':'player_match_statistics',
  'fplci':'player_match_statistics','api_football':'configured_player_statistics',
  'sofascore':'availability_limited_statistics','fbref':'availability_limited_statistics',
@@ -48,6 +48,7 @@ def validate_prop(row,home,away):
     """Validate normalized records before coverage or best-price selection."""
     from netrattler_identity_hub import normalize_team_name
     if not isinstance(row,dict):return None,'invalid_shape'
+    if str(row.get('source') or '').strip().lower() == 'footymetrics':return None,'source_rights_unverified'
     cat=row.get('category')
     if cat not in ALLOWED_CATEGORIES:return None,'unknown_category'
     if not valid_market(cat,row.get('market')):return None,'wrong_market_scope'

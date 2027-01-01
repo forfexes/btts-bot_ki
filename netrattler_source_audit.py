@@ -162,8 +162,7 @@ def audit_player_props():
         for fx in fixtures:
             jobs=[(f"kambi_{b}",lambda b=b:ps.fetch_kambi_player_props(fx["home"],fx["away"],b)) for b in ps._KAMBI_BRANDS]
             jobs += [("1xbet",lambda:ps.fetch_1xbet_player_props(fx["home"],fx["away"])),
-                     ("oddspedia",lambda:ps.fetch_oddspedia_player_props(fx["home"],fx["away"])),
-                     ("footymetrics",lambda:ps.fetch_footymetrics_player_props(fx["home"],fx["away"]))]
+                     ("oddspedia",lambda:ps.fetch_oddspedia_player_props(fx["home"],fx["away"]))]
             for name,fn in jobs:
                 if time.monotonic()-started>120:break
                 t=time.monotonic();error=""
