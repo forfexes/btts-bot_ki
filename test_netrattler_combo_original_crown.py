@@ -34,7 +34,8 @@ def test_original_header_and_untinted_stadium_in_actual_send(count):
     labels = [call.args[1] for call in paint.call_args_list]
     assert labels.count("FORMELQUOTE") == 1
     assert labels.count("Beide treffen: Ja") == count
-    assert all(call.args[6] == module.BLUE for call in paint.call_args_list
+    assert all(call.args[6] == module.WHITE and call.kwargs["stroke"] == 3
+               for call in paint.call_args_list
                if call.args[1] == "Beide treffen: Ja")
     assert f'{prod(leg["bookmaker_odds"] for leg in row["legs"]):.2f}'.replace(".", ",") in labels
     assert [x for x in labels if x.startswith("TEST ")] == [

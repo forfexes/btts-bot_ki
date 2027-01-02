@@ -40,7 +40,8 @@ def test_receipt_selects_four_only_and_refreshes_same_photo():
     assert labels.count("FORMELQUOTE") == 1
     assert "10,38" in labels and "AUSWERTUNG: OFFEN" not in labels
     for label in ("Beide treffen: Ja", "Über 2,5 Tore"):
-        assert sum(c.args[1] == label and c.args[6] == card.BLUE for c in paint.call_args_list) == 2
+        assert sum(c.args[1] == label and c.args[6] == card.WHITE and c.kwargs["stroke"] == 3
+                   for c in paint.call_args_list) == 2
     assert [c.args[1] for c in paint.call_args_list if c.args[1].startswith("TEST ")] == [
         leg[k] for leg in row["legs"] for k in ("home", "away")]
     with Image.open(BytesIO(photos[0][2])) as img:
