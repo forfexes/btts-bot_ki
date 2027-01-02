@@ -218,6 +218,7 @@ def log_multi_asset_failure(family, row, label, exc, log):
         if isinstance(exc, ValueError):
             for prefix, code in (
                 ("Missing authentic image bytes: ", "missing_or_size_bytes"),
+                ("Missing verified photo provenance", "missing_photo_provenance"),
                 ("Provider asset must have real transparency", "unsupported_transparency_format"),
                 ("Undecodable authentic image: ", "undecodable"),
                 ("Provider supplied opaque or tiny asset: ", "opaque_or_tiny"),
@@ -227,6 +228,11 @@ def log_multi_asset_failure(family, row, label, exc, log):
                 if str(exc).startswith(prefix):
                     reason = code
                     break
+        if reason == "missing_photo_provenance" and (
+                family not in ("builder", "cross_mix") or label != "player" or
+                not all(_asset_native_id(row.get(key)) for key in
+                        ("fixture_id", "player_id", "player_team_id"))):
+            return
         data = dict(family=family, asset=label, failure_class=reason,
                     home=_asset_name(row.get("home")), away=_asset_name(row.get("away")),
                     fixture_id=_asset_native_id(row.get("fixture_id")))

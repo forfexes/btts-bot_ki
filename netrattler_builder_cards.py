@@ -139,6 +139,12 @@ def send_builder_card(token,chat,pick,log=print,*,cross_chat="",with_receipt=Fal
             for out,leg in zip(record["legs"],checked.legs):
                 out["confirmed_starter"]=getattr(leg,"confirmed_starter",None)
                 out["player_photo_source"]=getattr(leg,"player_photo_source","")
+                if not out["player_photo_source"]:
+                    try:
+                        asset_failure_log(record["category"], out, "player",
+                                          ValueError("Missing verified photo provenance"))
+                    except Exception:
+                        pass  # Optional diagnostics must never change delivery.
             category = record["category"]
             target = cross_chat if with_receipt and category == "cross_mix" else chat
             if not target:

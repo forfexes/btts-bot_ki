@@ -183,6 +183,105 @@ class ProductionTelegramRoutes(unittest.TestCase):
         self.assertEqual(ns["TELEGRAM_GROUPS"]["builder"], "-201")
 
 
+    def test_builder_photo_provenance_diagnostic_preserves_exact_dispatch(self):
+        import ast
+        import json
+        import os
+        import sys
+        from types import ModuleType, SimpleNamespace
+        from unittest.mock import patch
+
+        root = WORKFLOW.parents[2]
+
+        def actual(filename, functions):
+            nodes = ast.parse((root / filename).read_text(encoding="utf-8")).body
+            module = ModuleType(filename.removesuffix(".py"))
+            module.json = json
+            exec(compile(ast.Module(body=[n for n in nodes
+                if isinstance(n, ast.FunctionDef) and n.name in functions],
+                type_ignores=[]), filename, "exec"), module.__dict__)
+            return module
+
+        card = actual("netrattler_builder_cards.py", {"send_builder_card"})
+        dispatcher = actual("netrattler_candidate_dispatch.py",
+                            {"_asset_name", "_asset_native_id", "log_multi_asset_failure"})
+        real_log = dispatcher.log_multi_asset_failure
+
+        def module(name, **attrs):
+            obj = ModuleType(name)
+            obj.__dict__.update(attrs)
+            return obj
+
+        base = dict(home="QA Home", away="QA Away", player_name="QA Athlete",
+                    player_team="QA Home", fixture_id="123", player_id="456",
+                    player_team_id="10", quote_id="https://private.test/secret")
+        for family in ("builder", "cross_mix"):
+            for source, changes, expected, logger_error in (
+                ("", {}, True, False),
+                ("", {"player_name": "https://private.test/secret"}, True, False),
+                ("", {"player_id": "https://private.test/secret"}, False, False),
+                ("", {"fixture_id": "0"}, False, False),
+                ("", {"player_team_id": True}, False, False),
+                ("confirmed-source", {}, False, False),
+                ("", {}, False, True),
+            ):
+                with self.subTest(family=family, source=source, changes=changes,
+                                  logger_error=logger_error):
+                    events, calls = [], []
+                    row = dict(base, **changes)
+                    pick = SimpleNamespace(legs=[SimpleNamespace(
+                        confirmed_starter=True, player_photo_source=source)])
+                    record = {"category": family, "legs": [row]}
+                    def dispatch(cards, token, chat, category, candidate, log):
+                        calls.append((chat, category, candidate))
+                        if not candidate["legs"][0]["player_photo_source"]:
+                            raise ValueError("Verified player identity, photo provenance and starting XI required · fehlt: player_photo_source")
+                        return 123
+                    def emit(*args):
+                        if logger_error:
+                            raise RuntimeError("not a delivery gate")
+                        real_log(*args)
+                    dispatcher.dispatch = dispatch
+                    dispatcher.log_multi_asset_failure = emit
+                    mocks = {
+                        "netrattler_stats_match_cards": module("netrattler_stats_match_cards",
+                            _badge_bytes=None, _player_photo=None),
+                        "netrattler_candidate_dispatch": dispatcher,
+                        "netrattler_premium_live_bridge": module("netrattler_premium_live_bridge",
+                            builder_candidate_record=lambda *a, **k: record),
+                        "netrattler_visual_gate": module("netrattler_visual_gate",
+                            validate_builder=lambda pick: (pick, [])),
+                    }
+                    with patch.dict(sys.modules, mocks), patch.dict(os.environ,
+                            {"NETRATTLER_ORIGINAL_ONLY": "1"}):
+                        result = card.send_builder_card("fake", "-100", pick, events.append,
+                            cross_chat="-200", with_receipt=True)
+                    target = "-100" if family == "builder" else "-200"
+                    if source:
+                        self.assertEqual(result, {"ok": True, "result": {
+                            "message_id": 123, "chat": {"id": target}}})
+                        self.assertTrue(pick.formula_only)
+                    else:
+                        self.assertIsNone(result)
+                        self.assertFalse(hasattr(pick, "formula_only"))
+                        self.assertEqual(events.pop(), "BUILDER_CARD_DEFERRED: Verified player identity, photo provenance and starting XI required · fehlt: player_photo_source")
+                    self.assertEqual(calls, [(target, family, record)])
+                    self.assertEqual(row["player_photo_source"], source)
+                    self.assertIs(row["confirmed_starter"], True)
+                    if not expected:
+                        self.assertEqual(events, [])
+                    else:
+                        self.assertEqual(len(events), 1)
+                        self.assertNotIn("https://", events[0])
+                        actual_data = json.loads(events[0].split(" ", 1)[1])
+                        expected_data = {k: base[k] for k in ("home", "away", "fixture_id",
+                            "player_team", "player_id", "player_team_id")}
+                        if not changes:
+                            expected_data["player_name"] = base["player_name"]
+                        expected_data.update(family=family, asset="player",
+                                             failure_class="missing_photo_provenance")
+                        self.assertEqual(actual_data, expected_data)
+
     def test_builder_cards_route_by_verified_family_and_return_exact_receipt(self):
         import ast
         import os
