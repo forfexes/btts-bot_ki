@@ -1100,7 +1100,7 @@ class OfficialEnvelopeRequest(unittest.TestCase):
                              return_envelope=True))
         self.assertEqual(transport.call_count, 100)
         self.assertTrue(ns["APIFOOTBALL_QUOTA_EXHAUSTED"])
-        self.assertEqual(ns["log"].call_count, 101)  # 100 successes + one reservation + hard cap
+        self.assertEqual(ns["log"].call_count, 102)  # 100 successes + reservation + hard cap
 
     def test_small_caps_do_not_starve_existing_fixture_callbacks(self):
         from unittest.mock import Mock
