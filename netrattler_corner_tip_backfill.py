@@ -9,6 +9,9 @@ from netrattler_apif_result_transport import ResultTransport
 
 BASE = "https://v3.football.api-sports.io"
 MAX_CALLS = int(os.getenv("CTB_MAX_CALLS", "1500"))
+# A bounded rotating measurement window avoids spending every run on the
+# same empty fixtures before a provider-counter pause. The quota guard is unchanged.
+MEASUREMENT_BATCH = 40
 DRY = os.getenv("DRY_RUN", "false") == "true"
 
 
@@ -86,6 +89,27 @@ def retained_exact(row, fx):
         return corner_row(payload,fx)==row
     except (KeyError,TypeError):
         return False
+
+
+def measurement_window(fids, batch, slot):
+    """One deterministic, non-overlapping window per run on a stable ID set."""
+    ordered = sorted(set(fids))
+    if batch <= 0:
+        raise ValueError("measurement batch must be positive")
+    if len(ordered) <= batch:
+        return ordered
+    windows = (len(ordered) + batch - 1) // batch
+    start = (slot % windows) * batch
+    return ordered[start:start + batch]
+
+
+def measurement_slot():
+    # GitHub run_number increments on each new run; re-runs retain their slot.
+    raw = os.getenv("GITHUB_RUN_NUMBER", "")
+    if raw.isascii() and raw.isdecimal():
+        return int(raw)
+    # Local/manual fallback: two slots per UTC day, no persisted state.
+    return int(time.time() // 43200)
 
 
 def main():
@@ -181,7 +205,15 @@ def main():
                 retained.setdefault(row["fixture_id"],[]).append(row)
 
         phase = "measurement"
-        for fid in fids:
+        missing = [fid for fid in fids if fid not in retained]
+        slot = measurement_slot()
+        window = measurement_window(missing, MEASUREMENT_BATCH, slot)
+        print(f"CTB_WINDOW slot={slot} missing_native={len(missing)} "
+              f"selected_for_measurement={len(window)} deferred={len(missing)-len(window)}")
+        # Check every retained receipt, then request only the rotating subset
+        # of native IDs still lacking retained evidence. All inventory and
+        # conflict checks have completed before any measurement.
+        for fid in [fid for fid in fids if fid in retained] + window:
             fx = selected[fid]
             if fid in retained:
                 if len(retained[fid])==1 and retained_exact(retained[fid][0], fx):
