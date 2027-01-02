@@ -1,0 +1,50 @@
+name: NETRATTLER PropLine shadow source audit
+on:
+  pull_request:
+    paths:
+      - propline_shadow.py
+      - propline_espn_shadow_gate.py
+      - propline_shadow_probe.py
+      - test_propline_shadow.py
+      - test_propline_espn_shadow_gate.py
+      - test_propline_shadow_probe.py
+      - .github/workflows/netrattler_propline_shadow.yml
+  workflow_dispatch:
+    inputs:
+      event_id:
+        description: "Explicit numeric PropLine La Liga event ID (pregame)"
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  offline:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m unittest -v test_propline_shadow test_propline_espn_shadow_gate test_propline_shadow_probe
+  source-audit:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install requests
+      - name: Aggregate-only read-only source audit
+        env:
+          PROPLINE_API_KEY: ${{ secrets.PROPLINE_API_KEY }}
+          PROP_EVENT_ID: ${{ inputs.event_id }}
+        run: python propline_shadow_probe.py --league soccer_la_liga --event-id "$PROP_EVENT_ID"
