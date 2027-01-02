@@ -327,3 +327,57 @@ def test_diagnostic_budget_no_extra_requests(monkeypatch,capsys):
     assert not any('netrattler_api_corner_history' in url for url,_ in requests)
     assert "API-Calls 3" in capsys.readouterr().out
 
+
+
+def test_rotating_measurement_window_covers_all_stable_ids():
+    from netrattler_corner_tip_backfill import measurement_window
+    ids = list(reversed(range(1, 216))) + [7, 7]
+    windows = [measurement_window(ids, 40, i) for i in range(6)]
+    assert [len(w) for w in windows] == [40, 40, 40, 40, 40, 15]
+    assert sorted(x for w in windows for x in w) == list(range(1, 216))
+    assert measurement_window(ids, 40, 6) == windows[0]
+    assert measurement_window([4, 2, 3], 40, 123) == [2, 3, 4]
+
+
+def test_main_rotates_bounded_measurements_without_loosening_quota(monkeypatch, capsys):
+    from types import SimpleNamespace
+    import netrattler_corner_tip_backfill as b
+    games, tips, stats, posts = [], [], [], []
+    for i in range(1, 6):
+        h, a = f"Home {i}", f"Away {i}"
+        games.append(dict(fixture=dict(id=i,status={"short":"FT"},date="2020-02-02T15:00:00Z"),
+                          teams={"home":{"id":i*10,"name":h},"away":{"id":i*10+1,"name":a}},
+                          league={"id":88,"country":"Argentina","name":"Primera"},
+                          goals={"home":2,"away":1}))
+        tips.append({"date":"2020-02-02","match":f"{h} vs {a}","league":"Argentina - Primera"})
+    def answer(body):
+        return SimpleNamespace(json=lambda:body,raise_for_status=lambda:None)
+    def get(url, **kw):
+        if url.endswith("/rest/v1/tips"): return answer(tips)
+        if url.endswith("/rest/v1/netrattler_api_corner_history"): return answer([])
+        if url.endswith("/fixtures/statistics"):
+            fid = kw["params"]["fixture"]
+            stats.append(fid)
+            if fid != 4: return answer({"errors":[],"response":[]})
+            return answer({"errors":[],"response":[
+                {"team":{"id":40},"statistics":[{"type":"Corner Kicks","value":0}]},
+                {"team":{"id":41},"statistics":[{"type":"Corner Kicks","value":7}]}]})
+        return answer({"errors":[],"response":games if kw["params"]["date"]=="2020-02-02" else []})
+    monkeypatch.setenv("SUPABASE_URL","https://db.example.test")
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY","offline")
+    monkeypatch.setenv("API_FOOTBALL_KEYS","offline")
+    monkeypatch.setenv("GITHUB_RUN_NUMBER","0")
+    monkeypatch.setattr(b,"DRY",False)
+    monkeypatch.setattr(b,"MAX_CALLS",100)
+    monkeypatch.setattr(b,"MEASUREMENT_BATCH",2)
+    monkeypatch.setattr(b.requests,"get",guarded_get(get))
+    monkeypatch.setattr(b.requests,"post",lambda *a,**kw:(posts.append(kw),answer({}))[1])
+    monkeypatch.setattr(b.time,"sleep",lambda _:None)
+    b.main()
+    assert stats == [1,2] and not posts
+    monkeypatch.setenv("GITHUB_RUN_NUMBER","1")
+    monkeypatch.setattr(b.requests,"get",guarded_get(get))
+    b.main()
+    assert stats == [1,2,3,4]
+    assert len(posts)==1 and posts[0]["json"][0]["fixture_id"]==4
+    assert "selected_for_measurement=2 deferred=3" in capsys.readouterr().out
