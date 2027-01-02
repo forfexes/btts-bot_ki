@@ -212,11 +212,45 @@ def render(entries, target_date, *, crest_provider, result=None):
                     all(not tip.get(side) or same_club(tip[side], team)
                         for side, team in (("home", home), ("away", away))))
 
+        def may_omit_media_only():
+            """A missing image cannot veto a verified regular pick.
+
+            Native IDs are preferred, but legacy regular-source picks may
+            carry only an exact matchup and a verified fixture kickoff.
+            This changes *media* availability only: price, bookmaker, market,
+            direction, source and kickoff remain protected by the existing
+            regular send gate. Reject contradictory or malformed supplied IDs.
+            """
+            if not all(not tip.get(side) or same_club(tip[side], team)
+                       for side, team in (("home", home), ("away", away))):
+                return False
+            for field in ("fixture_id", "home_id", "away_id"):
+                if tip.get(field) not in (None, "") and not native_id(field):
+                    return False
+            home_id, away_id = native_id("home_id"), native_id("away_id")
+            if home_id and away_id and home_id == away_id:
+                return False
+            if identity:
+                return True
+            # A missing crest must never manufacture a missing game. Require
+            # the original unambiguous, timezone-aware fixture kickoff and
+            # its matching local day for source records without native IDs.
+            try:
+                from netrattler_strict_delivery import _regular_kickoff
+                from zoneinfo import ZoneInfo
+                _, kickoff = _regular_kickoff(tip)
+                return (kickoff.astimezone(ZoneInfo("Europe/Zurich"))
+                        .date().isoformat() == str(target_date)[:10])
+            except (ValueError, TypeError, OverflowError, AttributeError):
+                return False
+
+        media_only_ok = may_omit_media_only()
+
         def verified_team_crest(team, side):
             marker = "names_only_" + side + "_crest"
             if result is not None and tip.get(marker) is True:
-                if not identity:
-                    raise ValueError("Exact original fixture required for names-only crest")
+                if not media_only_ok:
+                    raise ValueError("Verified fixture required for names-only crest")
                 return NAME_ONLY_CREST
             # Old original cards without a marker must never silently become
             # names-only at settlement. Only a new, exact fixture may omit art.
@@ -226,7 +260,7 @@ def render(entries, target_date, *, crest_provider, result=None):
                 if not raw:
                     raise ValueError(f"Real team crest missing: {' '.join(team.split())[:64]} (no placeholders allowed)")
                 crest = _crest(raw)
-                if result is None and identity:
+                if result is None and media_only_ok:
                     # Match the actual production _pair artwork requirements.
                     _asset(crest, (146, 146), contrast=True)
             except ValueError as exc:
@@ -238,7 +272,7 @@ def render(entries, target_date, *, crest_provider, result=None):
                                    "Opaque rectangular tile or blank artwork prohibited",
                                    "Original visible artwork too small",
                                    "Original artwork requires too much enlargement"))
-                if result is not None or not identity or not media_error:
+                if result is not None or not media_only_ok or not media_error:
                     raise
                 tip[marker] = True
                 return NAME_ONLY_CREST

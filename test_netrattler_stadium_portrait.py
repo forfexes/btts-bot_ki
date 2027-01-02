@@ -321,7 +321,7 @@ def test_new_exact_regular_names_only_and_provenance_stays_on_settlement(market,
     assert art.call_count==1 and calls==["QA AWAY"]
     assert gate.verified_bright_regular_payload(closed, market) and original!=closed
 
-@pytest.mark.parametrize("changes", ({"fixture_id":None}, {"home_id":"20"}, {"home":"Other club"}))
+@pytest.mark.parametrize("changes", ({"home_id":"20"}, {"home":"Other club"}))
 def test_names_only_regular_cannot_invent_missing_identity(changes, monkeypatch):
     monkeypatch.setenv("NETRATTLER_BLOCK_OVERPAINTED_MASTERS", "1")
     item={**_sample(), "selection":"YES", "fixture_id":"123", "home_id":"10", "away_id":"20", **changes}
@@ -360,3 +360,42 @@ def test_exact_regular_true_none_crests_keep_both_names(monkeypatch):
     assert {"QA HOME","QA AWAY"} <= {str(x.args[2]) for x in words.call_args_list}
     assert item["names_only_home_crest"] is True and item["names_only_away_crest"] is True
     assert gate.verified_bright_regular_payload(raw,"btts")
+
+
+@pytest.mark.parametrize("market", ("btts", "over25", "1x2"))
+@pytest.mark.parametrize("missing", ("fixture_id", "home_id", "away_id"))
+def test_missing_crest_does_not_veto_verified_regular_quote_without_native_id(market, missing, monkeypatch):
+    """Media absence alone cannot discard a dated, priced regular selection."""
+    from netrattler_strict_delivery import verified_bright_regular_payload
+    monkeypatch.setenv("NETRATTLER_BLOCK_OVERPAINTED_MASTERS", "1")
+    item={**_sample(), "selection":"1" if market == "1x2" else "YES",
+          "fixture_id":"123", "home_id":"10", "away_id":"20",
+          "card_template_version":stadium.regular_card_version(market)}
+    item.pop(missing)
+    with patch("netrattler_one_x_two_card._place", side_effect=AssertionError("Fake crest must not render")):
+        payload=adapter.render([(market,item)], "2026-11-25", crest_provider=lambda _:b"")
+    assert item["names_only_home_crest"] is True
+    assert item["names_only_away_crest"] is True
+    assert verified_bright_regular_payload(payload, market)
+    # Persisted omission receipts preserve the original media layout when graded.
+    closed=adapter.render([(market,item)], "2026-11-25",
+                          crest_provider=lambda _:pytest.fail("No new crest lookup"),
+                          result={"marks":{"0":"won"},"ft":"2-1"})
+    assert verified_bright_regular_payload(closed, market)
+    assert payload != closed
+
+
+@pytest.mark.parametrize("changes", (
+    {"fixture_id": "bogus"},
+    {"home_id": "10", "away_id": "10"},
+    {"home": "WRONG CLUB"},
+    {"commence_time": "2026-11-26T18:00:00Z", "fixture_id": None},
+    {"commence_time": "unknown", "fixture_id": None},
+))
+def test_missing_crest_does_not_erase_bad_fixture_evidence(changes, monkeypatch):
+    monkeypatch.setenv("NETRATTLER_BLOCK_OVERPAINTED_MASTERS", "1")
+    item={**_sample(), "selection":"YES", "fixture_id":"123", "home_id":"10",
+          "away_id":"20", **changes}
+    with pytest.raises(ValueError):
+        adapter.render([("btts",item)], "2026-11-25", crest_provider=lambda _:b"")
+    assert "names_only_home_crest" not in item
