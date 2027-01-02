@@ -124,34 +124,48 @@ def test_strict_send_primes_exact_persistent_badges_and_uses_live_renderer(
     assert cards._TEAM_LEAGUE == {hkey: league, akey: league}
 
 
-def test_strict_send_rejects_wrong_or_opaque_cache_no_placeholder(monkeypatch):
+def test_strict_send_omits_wrong_or_opaque_cache_without_fake_art(monkeypatch):
     from netrattler_strict_delivery import send_regular
     calls = _configure_exact_fixture(monkeypatch, [
         _receipt_row("udleiria", "UD Leiria", _test_cache_asset("chaves")),
         _receipt_row("chaves", "Chaves", "https://media.api-sports.io/football/teams/100.png"),
     ], {})
-    logs = []
-    def no_send(*args, **kwargs):
-        raise AssertionError("must not reach Telegram")
-    monkeypatch.setattr(cards, "_send_photo", no_send)
-    monkeypatch.setattr(cards, "save_card", no_send)
+    delivered, stored = [], []
+    monkeypatch.setattr(cards, "_send_photo", lambda token, chat, caption, png, log:
+                        delivered.append((chat, png)) or 57)
+    monkeypatch.setattr(cards, "save_card", lambda chat, mid, entries, day, log:
+                        stored.append((mid, entries[0][1])))
     row = _regular_fixture("UD Leiria vs Chaves", "Portugal - Liga 2")
-    assert send_regular(cards, "mock-token", "mock-chat", "btts", row, "2099-12-07", logs.append) is None
-    assert len(calls) == 1
-    assert "Real team crest missing: UD Leiria" in logs[0]
+    assert send_regular(cards, "mock-token", "mock-chat", "btts", row, "2099-12-07") == 57
+    assert len(calls) == 1  # mismatched exact-cache crest was never fetched
     assert not cards._LOGO_CACHE
+    assert len(delivered) == len(stored) == 1
+    assert stored[0][0] == 57
+    assert stored[0][1]["names_only_home_crest"] is True
+    assert stored[0][1]["names_only_away_crest"] is True
+    with Image.open(BytesIO(delivered[0][1])) as image:
+        assert image.size == (1122, 1402)
+        image.verify()
 
 
-def test_configured_catalogue_off_also_rejects_existing_cached_urls(monkeypatch):
+def test_catalogue_off_skips_media_not_verified_tips(monkeypatch):
     from netrattler_strict_delivery import send_regular
     home, away = _test_cache_asset("burgos"), _test_cache_asset("cadiz")
     calls = _configure_exact_fixture(monkeypatch, [
         _receipt_row("burgos", "Burgos", home), _receipt_row("cadiz", "Cadiz", away),
     ], {})
     monkeypatch.setenv("ENABLE_FOOTBALL_LOGOS_CC", "false")
+    sent, stored = [], []
+    monkeypatch.setattr(cards, "_send_photo", lambda token, chat, caption, png, log:
+                        sent.append(png) or 58)
+    monkeypatch.setattr(cards, "save_card", lambda chat, mid, entries, day, log:
+                        stored.append(entries[0][1]))
     row = _regular_fixture("Burgos vs Cadiz", "Spain - LaLiga 2")
-    assert send_regular(cards, "mock-token", "mock-chat", "btts", row, "2099-12-07") is None
+    assert send_regular(cards, "mock-token", "mock-chat", "btts", row, "2099-12-07") == 58
     assert len(calls) == 1
+    assert len(sent) == len(stored) == 1
+    assert stored[0]["names_only_home_crest"] is True
+    assert stored[0]["names_only_away_crest"] is True
 
 
 def test_catalogue_checks_every_known_candidate_instead_of_first_opponent(monkeypatch):
