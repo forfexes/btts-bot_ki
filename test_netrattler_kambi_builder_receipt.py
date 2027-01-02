@@ -1057,7 +1057,8 @@ class OfficialEnvelopeRequest(unittest.TestCase):
         fn=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=="_af_request")
         ns=dict(requests=SimpleNamespace(get=transport),log=Mock(),API_FOOTBALL_KEYS=["key1","key2"],
                 APIFOOTBALL_CALL_COUNTER=0,APIFOOTBALL_QUOTA_EXHAUSTED=False,APIFOOTBALL_KEY_OFFSET=0,
-                APIFOOTBALL_DEAD_KEYS=set(),APIFOOTBALL_MAX_CALLS_PER_RUN=cap,_AF_MAX_FREE_SEASON=0,_AF_RECEIPT_SOURCE_STOPPED=False)
+                APIFOOTBALL_DEAD_KEYS=set(),APIFOOTBALL_MAX_CALLS_PER_RUN=cap,_AF_MAX_FREE_SEASON=0,
+                _AF_RECEIPT_SOURCE_STOPPED=False,_AF_RECEIPT_RESERVE_WARNED=False)
         exec(compile(ast.Module(body=[fn],type_ignores=[]),"<actual helper>","exec"),ns)
         return ns["_af_request"],ns
 
@@ -1072,6 +1073,45 @@ class OfficialEnvelopeRequest(unittest.TestCase):
         self.assertEqual(transport.call_count,2)
         self.assertEqual(ns["APIFOOTBALL_CALL_COUNTER"],2)
         self.assertFalse(transport.call_args.kwargs["allow_redirects"])
+
+    def test_generic_stats_cannot_spend_reserved_native_builder_receipts(self):
+        from unittest.mock import Mock
+        payload = {"response": [{"fixture": {"id": 801}}], "results": 1,
+                   "parameters": {"date": "2027-01-02"}, "errors": []}
+        transport = Mock(return_value=Mock(ok=True, status_code=200,
+                                           headers={}, json=lambda: payload))
+        fn, ns = self.helper(transport, cap=100)
+        # 100 calls per run remain the hard maximum. At default configuration
+        # the first 88 serve legacy team/stat lookup; the final 12 are for
+        # exact fixture/player identity needed for actual bookmaker receipts.
+        for _ in range(88):
+            self.assertEqual(fn("/teams", {"search": "Club"}), payload["response"])
+        self.assertEqual(ns["APIFOOTBALL_CALL_COUNTER"], 88)
+        self.assertIsNone(fn("/teams", {"search": "Club"}))
+        self.assertFalse(ns["APIFOOTBALL_QUOTA_EXHAUSTED"])
+        self.assertTrue(ns["_AF_RECEIPT_RESERVE_WARNED"])
+        self.assertEqual(transport.call_count, 88)
+        for _ in range(12):
+            self.assertEqual(fn("/fixtures", {"date": "2027-01-02"},
+                                return_envelope=True), payload)
+        self.assertEqual(transport.call_count, 100)
+        self.assertEqual(ns["APIFOOTBALL_CALL_COUNTER"], 100)
+        self.assertIsNone(fn("/players/squads", {"team": "101"},
+                             return_envelope=True))
+        self.assertEqual(transport.call_count, 100)
+        self.assertTrue(ns["APIFOOTBALL_QUOTA_EXHAUSTED"])
+        self.assertEqual(ns["log"].call_count, 102)  # 100 successes + reservation + hard cap
+
+    def test_small_caps_do_not_starve_existing_fixture_callbacks(self):
+        from unittest.mock import Mock
+        payload = {"response": [{}], "errors": []}
+        transport = Mock(return_value=Mock(ok=True, status_code=200, headers={},
+                                           json=lambda: payload))
+        fn, ns = self.helper(transport, cap=2)
+        self.assertEqual(fn("/teams", {}), [{}])
+        self.assertEqual(fn("/fixtures", {}, return_envelope=True), payload)
+        self.assertEqual(ns["APIFOOTBALL_CALL_COUNTER"], 2)
+        transport.assert_called()
 
     def test_receipt_denial_stops_following_strict_callbacks_but_legacy_unchanged(self):
         from unittest.mock import Mock

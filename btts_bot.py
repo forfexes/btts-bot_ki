@@ -14340,6 +14340,7 @@ APIFOOTBALL_CALL_COUNTER = 0
 APIFOOTBALL_MAX_CALLS_PER_RUN = int(env("APIFOOTBALL_MAX_CALLS", "100"))
 APIFOOTBALL_QUOTA_EXHAUSTED = False
 _AF_RECEIPT_SOURCE_STOPPED = False  # strict receipt callbacks only, per process/run
+_AF_RECEIPT_RESERVE_WARNED = False  # one logged explanation, not per skipped stats request
 _AF_MAX_FREE_SEASON = None  # wird beim ersten Free-Plan-Saisonfehler gesetzt
 # 🆕 Round-Robin Counter für Keys
 APIFOOTBALL_KEY_OFFSET = 0
@@ -14515,7 +14516,7 @@ def _af_request(endpoint, params, timeout=12, *, return_envelope=False, single_a
     Bei Free Plan: 100 Calls/Tag PRO KEY.
     """
     global APIFOOTBALL_CALL_COUNTER, APIFOOTBALL_QUOTA_EXHAUSTED, APIFOOTBALL_KEY_OFFSET, _AF_MAX_FREE_SEASON
-    global _AF_RECEIPT_SOURCE_STOPPED
+    global _AF_RECEIPT_SOURCE_STOPPED, _AF_RECEIPT_RESERVE_WARNED
 
     # Receipt enrichment needs a true transport-attempt budget and the raw
     # successful envelope. Legacy callers retain the existing list behavior.
@@ -14543,9 +14544,30 @@ def _af_request(endpoint, params, timeout=12, *, return_envelope=False, single_a
             APIFOOTBALL_QUOTA_EXHAUSTED = True
         return None
 
+    # A previous production run spent all 100 per-run API-Football calls on
+    # generic team/league enrichment *before* the Kambi pre-match quote
+    # resolver ran. That left 10,848 native builder rows without fixture
+    # receipts despite observed offers. Reserve up to 12 of these SAME 100
+    # requests for strict, source-verified /fixtures and /players/squads
+    # callbacks. Never increase the provider quota or permit guessed IDs.
+    # A tiny test/runtime cap (<=7) has no reserved calls.
+    receipt_reserve = min(12, max(0, APIFOOTBALL_MAX_CALLS_PER_RUN // 8))
+    regular_call_cap = APIFOOTBALL_MAX_CALLS_PER_RUN - receipt_reserve
+    if not single_attempt and APIFOOTBALL_CALL_COUNTER >= regular_call_cap:
+        if not _AF_RECEIPT_RESERVE_WARNED:
+            log(f"   ℹ️ API-Football non-receipt enrichment paused at "
+                f"{APIFOOTBALL_CALL_COUNTER}/{APIFOOTBALL_MAX_CALLS_PER_RUN}; "
+                f"{receipt_reserve} calls protected for exact Builder receipts")
+            _AF_RECEIPT_RESERVE_WARNED = True
+        return None
+
     n = len(API_FOOTBALL_KEYS)
     # Probiere bis zu n Keys (Round-Robin), überspringe tote Keys
     for offset in range(n):
+        # An earlier non-receipt key failed during this same helper call:
+        # never let its retry consume the strict receipt reservation.
+        if not single_attempt and APIFOOTBALL_CALL_COUNTER >= regular_call_cap:
+            return None
         idx = (APIFOOTBALL_KEY_OFFSET + offset) % n
         if idx in APIFOOTBALL_DEAD_KEYS:
             continue
