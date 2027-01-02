@@ -964,16 +964,25 @@ def test_combo_multileg_away_failure_binds_exact_second_fixture(monkeypatch):
     second=dict(first,match="QA Club Three vs QA Club Four",fixture_id=1002,home_id="103",away_id="104")
     combo={"tips":[first,second]}
     logs=[]
-    assert cd.send_combo(cards,"OFFLINE","-1",combo,"QA ticket","2099-03-01",logs.append) is None
-    assert _asset_diag_rows(logs)==[dict(family="combo",asset="away",failure_class="missing_or_size_bytes",
-        home="QA Club Three",away="QA Club Four",fixture_id="1002",club="QA Club Four",club_id="104")]
-    assert len(logs)==2 and "Missing authentic image bytes: away" in logs[-1]
+    # Owner-approved media relaxation: an exact quoted combo still dispatches
+    # with the second fixture's missing artwork omitted, never fabricated.
+    assert cd.send_combo(cards,"OFFLINE","-1",combo,"QA ticket","2099-03-01",logs.append)==123
+    assert _asset_diag_rows(logs)==[]
+    assert logs==["CANDIDATE_ASSET_NAMES_ONLY combo away"]
     assert badge.call_count==4 and not any("PRIVATE-QUOTE" in s for s in logs)
-    photo.assert_not_called();dispatch.assert_not_called()
+    photo.assert_not_called()
+    assert dispatch.call_count==1
+    missing=dispatch.call_args.args[4]["legs"]
+    assert "names_only_away_crest" not in missing[0]
+    assert missing[1]["names_only_away_crest"] is True
+    assert missing[1]["away_crest"] is None
+    assert str(missing[1]["fixture_id"])=="1002"
     badge.side_effect=None;badge.return_value=_asset_diag_png();logs.clear()
     assert cd.send_combo(cards,"OFFLINE","-1",combo,"QA ticket","2099-03-01",logs.append)==123
     assert logs==[]
-    dispatch.assert_called_once()
+    assert dispatch.call_count==2
+    assert all("names_only_away_crest" not in leg
+               for leg in dispatch.call_args.args[4]["legs"])
 
 
 def test_multi_asset_safe_diagnostic_failure_classes_and_redaction():
