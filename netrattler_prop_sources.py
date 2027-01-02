@@ -1253,6 +1253,41 @@ def fetch_footymetrics_player_props(home: str, away: str) -> List[Dict[str, Any]
     return []
 
 
+def _prioritized_kambi_receipt_rows(eligible):
+    """Order bounded lookups by distinct candidate legs per exact requested fixture.
+
+    This is scheduling only: raw observations (including conflicts and brand
+    duplicates) still enter the resolver together. No source IDs are inferred.
+    """
+    from netrattler_kambi_builder_receipt import _id, _stamp
+
+    groups = {}
+    ungrouped = []
+    for key in sorted(eligible):
+        rows = eligible[key]
+        target = rows[0].get("_kambi_target")
+        match = rows[0].get("match")
+        kickoff = _stamp(target.get("kickoff")) if isinstance(target, dict) else None
+        native = target.get("native", {}) if isinstance(target, dict) else {}
+        if (not kickoff or not isinstance(match, str) or " vs " not in match
+                or not isinstance(native, dict)
+                or ("native" in target and (not all(_id(native.get(field))
+                    for field in ("fixture_id", "home_id", "away_id"))
+                    or _id(native["home_id"]) == _id(native["away_id"])))
+                or any(not _id(value) for value in native.values())):
+            # Keep malformed candidates for the existing fail-closed resolver.
+            ungrouped.extend(rows)
+            continue
+        group = (kickoff.isoformat(), match, tuple(sorted((field, _id(value)) for field, value in native.items())))
+        groups.setdefault(group, []).append(rows)
+
+    ordered = []
+    for group in sorted(groups, key=lambda group: (-len(groups[group]), group)):
+        for rows in groups[group]:
+            ordered.extend(rows)
+    return ordered + ungrouped
+
+
 def collect_extra_player_props(
     fixtures: List[Dict[str, str]],
     log: Optional[Callable[[str], Any]] = None,
@@ -1461,7 +1496,7 @@ def collect_extra_player_props(
         if len(eligible) != len(native_candidates):
             _log(f"   Kambi requested-target conflicts blocked={len(native_candidates)-len(eligible)}")
         if eligible:
-            prepare_receipts([r for key in sorted(eligible) for r in eligible[key]])
+            prepare_receipts(_prioritized_kambi_receipt_rows(eligible))
         for key, candidates in eligible.items():
             verified = [r for r in candidates if r.get("quote_id") and r.get("quote_observed") is True]
             if verified:

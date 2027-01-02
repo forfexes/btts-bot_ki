@@ -5,6 +5,8 @@ on:
       - netrattler_kambi_builder_receipt.py
       - test_netrattler_kambi_partial_surname.py
       - test_netrattler_kambi_builder_receipt.py
+      - netrattler_prop_sources.py
+      - test_netrattler_kambi_receipt_priority.py
       - btts_bot.py
       - .github/workflows/netrattler_kambi_partial_surname_qa.yml
 permissions:
@@ -31,3 +33,4 @@ jobs:
       - run: python -m py_compile netrattler_kambi_builder_receipt.py test_netrattler_kambi_partial_surname.py
       - run: python -m unittest -v test_netrattler_kambi_partial_surname test_netrattler_kambi_builder_receipt.ExactOfficialAlias
       - run: python -m unittest -v test_netrattler_kambi_builder_receipt.OfficialEnvelopeRequest
+      - run: python -m unittest -v test_netrattler_kambi_receipt_priority
