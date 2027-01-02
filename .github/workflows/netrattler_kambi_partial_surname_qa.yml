@@ -30,3 +30,4 @@ jobs:
       - run: python -m pip install requests
       - run: python -m py_compile netrattler_kambi_builder_receipt.py test_netrattler_kambi_partial_surname.py
       - run: python -m unittest -v test_netrattler_kambi_partial_surname test_netrattler_kambi_builder_receipt.ExactOfficialAlias
+      - run: python -m unittest -v test_netrattler_kambi_builder_receipt.OfficialEnvelopeRequest
