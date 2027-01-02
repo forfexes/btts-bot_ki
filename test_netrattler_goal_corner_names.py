@@ -149,5 +149,47 @@ class GoalCornerNamesOnlyTests(unittest.TestCase):
                     dispatcher.single_record(cards,fixture(family),family,'2026-12-27',now=NOW,asset_failure_log=log.append)
                 self.assertFalse(any('CANDIDATE_ASSET_NAMES_ONLY' in s for s in log))
 
+    def test_exact_combo_photo_missing_does_not_block_verified_formulas(self):
+        from netrattler_combo_four_card import LAYOUT_V2 as FOUR_LAYOUT
+        from netrattler_combo_scalable_card import LAYOUT_V2 as SCALABLE_LAYOUT
+        for count, layout in ((3, SCALABLE_LAYOUT), (4, FOUR_LAYOUT)):
+            with self.subTest(legs=count):
+                rows=[]
+                for index in range(count):
+                    row=fixture("corner")
+                    row.update(fixture_id=str(201+index),
+                               quote_id="combo-quote-"+str(index),
+                               market="btts", selection="YES")
+                    rows.append(row)
+                cards=Cards()
+                logs=[]
+                ticket=dispatcher.combo_record(cards, {"tips":rows}, "combo-test", "2026-12-27",
+                                               now=NOW, asset_failure_log=logs.append)
+                self.assertTrue(ticket["formula_only"])
+                self.assertTrue(all(leg["names_only_home_crest"] is True
+                                    and leg["home_crest"] is None for leg in ticket["legs"]))
+                self.assertTrue(all(isinstance(leg["away_crest"], Image.Image)
+                                    for leg in ticket["legs"]))
+                self.assertTrue(any("CANDIDATE_ASSET_NAMES_ONLY combo home" in s for s in logs))
+                self.assertFalse(any("DEFERRED" in s for s in logs))
+                production.validate_release_and_data("combo", ticket, now=NOW)
+                receipts=[]
+                self.assertEqual(production.send(cards, "offline", "qa-chat", "combo", ticket,
+                                                 now=NOW, reserve=lambda _:True,
+                                                 confirm=lambda state:receipts.append(state) or True),123)
+                self.assertEqual(len(cards.sent),1)
+                self.assertEqual(receipts[0]["original"]["combo_layout"],layout)
+                with Image.open(io.BytesIO(cards.sent[0])) as image:
+                    self.assertEqual(image.size,(1122,1402))
+                    image.verify()
+                restored=dispatcher.restore_record(cards,receipts[0])
+                self.assertTrue(all(leg["names_only_home_crest"] is True for leg in restored["legs"]))
+
+    def test_combo_media_omission_never_bypasses_bad_native_identity(self):
+        bad=fixture("corner")
+        bad.update(market="btts",selection="YES",home_id="33")
+        with self.assertRaises(ValueError):
+            dispatcher.single_record(Cards(),bad,"combo","2026-12-27",now=NOW)
+
 if __name__=="__main__":
     unittest.main()

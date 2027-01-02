@@ -118,7 +118,7 @@ def _overall_result(states):
 def render_four_combo(record, now, settlement=None):
     from netrattler_five_owner_dynamic_qa import _ticket
 
-    legs, total = _ticket("combo", record, now)
+    legs, total = _ticket("combo", record, now, allow_names_only=True)
     if len(legs) != 4 or record.get("formula_only") is not True:
         raise ValueError("Four-selection formula card requires exactly four observed legs")
     states = grades(record, settlement)
@@ -130,10 +130,12 @@ def render_four_combo(record, now, settlement=None):
     write(draw, "4ER-KOMBI", 561, 305, 920, 70, WHITE, "mm")
     for index, leg in enumerate(legs):
         y = 354 + 183 * index
+        from netrattler_premium_live_bridge import is_names_only
         for key, crest_key, mid in (("home", "home_crest", y + 42),
                                    ("away", "away_crest", y + 111)):
-            icon = _logo(leg[crest_key], 61, 61)
-            image.alpha_composite(icon, (125 - icon.width // 2, mid - icon.height // 2))
+            if not is_names_only(leg, crest_key):
+                icon = _logo(leg[crest_key], 61, 61)
+                image.alpha_composite(icon, (125 - icon.width // 2, mid - icon.height // 2))
             write(draw, leg[key], 180, mid, 495, 46, WHITE)
         write(draw, f'{float(leg["bookmaker_odds"]):.2f}'.replace(".", ","),
                1032, y + 46, 310, 60, GOLD, "rm")

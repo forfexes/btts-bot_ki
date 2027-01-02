@@ -34,7 +34,7 @@ def _slots(count):
 def render_scalable_combo(record, now, settlement=None):
     from netrattler_five_owner_dynamic_qa import _ticket
 
-    legs, total = _ticket("combo", record, now)
+    legs, total = _ticket("combo", record, now, allow_names_only=True)
     count = len(legs)
     slots = _slots(count)
     if record.get("formula_only") is not True:
@@ -55,10 +55,12 @@ def render_scalable_combo(record, now, settlement=None):
         icon_x = x + (24 if compact else 55)
         name_x = x + (56 if compact else 113)
         names_width = (width - 62) if compact else 487
+        from netrattler_premium_live_bridge import is_names_only
         for suffix, offset in (("home", 30 if compact else 50), ("away", 77 if compact else 123)):
-            icon = _logo(leg[f"{suffix}_crest"], crest_size, crest_size)
             mid = y + offset
-            image.alpha_composite(icon, (icon_x - icon.width // 2, mid - icon.height // 2))
+            if not is_names_only(leg, f"{suffix}_crest"):
+                icon = _logo(leg[f"{suffix}_crest"], crest_size, crest_size)
+                image.alpha_composite(icon, (icon_x - icon.width // 2, mid - icon.height // 2))
             write(draw, leg[suffix], name_x, mid, names_width, name_size, WHITE)
 
         odds_text = f'{float(leg["bookmaker_odds"]):.2f}'.replace(".", ",")

@@ -284,7 +284,7 @@ def _checked_asset(loader, label, minimum, family, row, log, *, id_origin=None):
 
 
 def _goal_corner_omit(label, family, row):
-    if family not in ("goal","corner"):
+    if family not in ("goal","corner","combo"):
         return False
     from netrattler_premium_live_bridge import names_only_identity
     if not names_only_identity(row, player=(label == "player")):
@@ -295,10 +295,10 @@ def _goal_corner_omit(label, family, row):
 
 
 def _goal_corner_asset(loader, label, minimum, family, row, log, *, id_origin=None):
-    """Retain the original media gate for all other card families."""
+    """Permit exact-receipt Goal/Corner/Combo cards without missing artwork."""
     # Only emit existing deferred diagnostic if the candidate is actually
     # blocked. A names-only fallback is not itself a delivery failure.
-    if family not in ("goal","corner"):
+    if family not in ("goal","corner","combo"):
         return _checked_asset(loader,label,minimum,family,row,log,id_origin=id_origin)
     from netrattler_premium_live_bridge import names_only_media_error
     messages=[]
@@ -338,7 +338,7 @@ def single_record(cards,tip,family,target_date,*,now=None,asset_failure_log=None
     require_release(family)
     row=dict(tip)
     # Only this actual media-load path may issue omission flags.
-    if family in ("goal","corner"):
+    if family in ("goal","corner","combo"):
         for field in ("home_crest","away_crest","player_photo"):
             row.pop("names_only_"+field,None)
     home,away=_split_match(row.get("match") or (str(row.get("home") or "")+" vs "+str(row.get("away") or "")))
