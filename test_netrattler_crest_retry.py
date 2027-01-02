@@ -144,7 +144,8 @@ def test_strict_send_omits_wrong_or_opaque_cache_without_fake_art(monkeypatch):
     assert stored[0][1]["names_only_home_crest"] is True
     assert stored[0][1]["names_only_away_crest"] is True
     with Image.open(BytesIO(delivered[0][1])) as image:
-        assert image.size == (1122, 1402)
+        from netrattler_stadium_portrait import TIGHT_DIMENSIONS
+        assert image.size == TIGHT_DIMENSIONS
         image.verify()
 
 
