@@ -139,7 +139,8 @@ def render_four_combo(record, now, settlement=None):
             write(draw, leg[key], 180, mid, 495, 46, WHITE)
         write(draw, f'{float(leg["bookmaker_odds"]):.2f}'.replace(".", ","),
                1032, y + 46, 310, 60, GOLD, "rm")
-        write(draw, _selection(leg), 1032, y + 111, 336, 31, BLUE, "rm")
+        write(draw, _selection(leg), 1032, y + 111, 336, 31,
+              WHITE if bright else BLUE, "rm", stroke=3 if bright else 1)
         if states:
             state = states[index]
             write(draw, LABELS[state], 1032, y + 151, 315, 20, COLORS[state], "rm")

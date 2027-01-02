@@ -68,14 +68,16 @@ def render_scalable_combo(record, now, settlement=None):
         if compact:
             # V2 stronger text outlines need enough room for the later grade.
             # Keep the odds and selection at the same position before/after edit.
-            write(draw, _selection(leg), name_x, y + (110 if bright else 124), width - 174, 24, BLUE)
+            write(draw, _selection(leg), name_x, y + (110 if bright else 124), width - 174, 24,
+                  WHITE if bright else BLUE, stroke=3 if bright else 1)
             write(draw, odds_text, right, y + (110 if bright else 123), 106, 34, GOLD, "rm")
             if states:
                 state = states[index]
                 write(draw, LABELS[state], right, y + (140 if bright else 144), 135, 18, COLORS[state], "rm")
         else:
             write(draw, odds_text, right, y + 57, 290, 57, GOLD, "rm")
-            write(draw, _selection(leg), right, y + 126, 343, 31, BLUE, "rm")
+            write(draw, _selection(leg), right, y + 126, 343, 31, WHITE if bright else BLUE,
+                  "rm", stroke=3 if bright else 1)
             if states:
                 state = states[index]
                 write(draw, LABELS[state], right, y + 167, 315, 21, COLORS[state], "rm")

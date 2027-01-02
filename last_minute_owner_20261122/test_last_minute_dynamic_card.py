@@ -1,6 +1,7 @@
 """Offline non-network hardtests for original-only Last Minute Goal artwork."""
 import io
 import unittest
+from tempfile import TemporaryDirectory
 from pathlib import Path
 from PIL import Image,ImageDraw,ImageChops
 
@@ -31,12 +32,24 @@ DATA={
 class LastMinuteOriginalQa(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.stats=make_plate()
+        # Regeneration is QA-only. Never rewrite the hash-pinned release plate.
+        cls.source_before=SOURCE.read_bytes()
+        cls.plate_before=TARGET.read_bytes()
+        tmp=TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.generated_plate=Path(tmp.name)/'generated_clean_plate.png'
+        cls.stats=make_plate(target=cls.generated_plate)
+
+    def test_regeneration_leaves_pinned_artwork_byte_identical(self):
+        self.assertTrue(self.generated_plate.is_file())
+        self.assertNotEqual(self.generated_plate,TARGET)
+        self.assertEqual(SOURCE.read_bytes(),self.source_before)
+        self.assertEqual(TARGET.read_bytes(),self.plate_before)
 
     def test_original_art_kept_and_plate_cleaned_once(self):
         self.assertGreater(self.stats['unchanged_pct'],70)
         self.assertLess(self.stats['unchanged_pct'],95)
-        with Image.open(SOURCE) as source, Image.open(TARGET) as plate:
+        with Image.open(SOURCE) as source, Image.open(self.generated_plate) as plate:
             self.assertEqual(source.size,plate.size)
             self.assertNotEqual(source.getpixel((252,173)),plate.getpixel((252,173)))
             self.assertEqual(source.getpixel((257,53)),plate.getpixel((257,53)))
