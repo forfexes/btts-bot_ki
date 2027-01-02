@@ -11,6 +11,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import re
 import sqlite3
 from urllib.parse import urlparse
 
@@ -28,14 +29,61 @@ MAX_HEARTBEATS = 1008
 def _event_path(url):
     if not isinstance(url, str) or not url.strip():
         return None
-    parts = urlparse(url.strip())
-    if parts.scheme and (parts.scheme != "https" or
-                         parts.hostname not in ("sportscore.com", "www.sportscore.com")):
+    try:
+        parts = urlparse(url.strip())
+        host = parts.hostname
+        port = parts.port
+    except ValueError:
+        return None
+    if (parts.scheme or parts.netloc) and (
+            parts.scheme != "https" or host not in ("sportscore.com", "www.sportscore.com")
+            or parts.username is not None or parts.password is not None or port not in (None, 443)):
         return None
     path = parts.path.strip("/")
     if not path.startswith("football/match/") or len(path) > 250:
         return None
     return path
+
+
+def _source_event_id(path):
+    """Only take the ID from the observed provider match URL, not a team slug."""
+    match = re.fullmatch(r"football/match/[A-Za-z0-9_-]+/([A-Za-z0-9_-]{1,64})", path)
+    return match.group(1) if match else None
+
+
+def _source_live_minute(item):
+    """Explicit widget minute only; never use kickoff elapsed time or infer it."""
+    value = item.get("live_minute")
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,3}", value):
+        value = int(value)
+    if type(value) is not int or not 0 <= value <= 90:
+        return None
+    # A simultaneous explicit clock in status_text may corroborate, but
+    # conflicting minute values must not become a reliable observation.
+    status_text = str(item.get("status_text") or "").strip()
+    clock = re.fullmatch(r"([0-9]{1,3})[’']?", status_text)
+    if clock and int(clock.group(1)) != value:
+        return None
+    if re.fullmatch(r"[0-9]{1,3}[’']?\s*\+\s*[0-9]{1,3}[’']?", status_text):
+        return None  # The relationship of bare live_minute to added time is unverified.
+    phase = " ".join(status_text.casefold().split())
+    if phase in ("ht", "half time", "half-time", "halftime"):
+        return None
+    first = phase in ("1st half", "first half")
+    second = (phase in ("2nd half", "second half")
+              or str(item.get("status") or "").casefold() == "second_half")
+    # Explicit phase only: a bare integer outside a regulation half may be
+    # extended stoppage or stale/conflicting data. With no stoppage encoding
+    # we cannot distinguish them. Keep it unknown, never invent a correction.
+    if first and (second or value > 45):
+        return None
+    if second and not 45 <= value <= 90:
+        return None
+    # Without an explicit second half, 46–90 could be first-half added
+    # time encoded as a bare minute. A matching display clock is not phase evidence.
+    if not second and value > 45:
+        return None
+    return value
 
 
 def _text(value, limit=120):
@@ -55,20 +103,29 @@ def live_rows(payload, now):
     rows = payload.get("matches") if isinstance(payload, dict) else None
     if not isinstance(rows, list):
         raise ValueError("sportscore_matches_missing")
-    found = []
-    seen = set()
+    found = {}  # legacy key: first valid observation per exact path
+    first_by_id = {}
+    conflicted = set()
     for item in rows:
         if not isinstance(item, dict) or str(item.get("status") or "").casefold() not in (
                 "live", "in_play", "second_half"):
             continue
         path = _event_path(item.get("url"))
         home, away = _text(item.get("home")), _text(item.get("away"))
-        if not path or not home or not away or home.casefold() == away.casefold() or path in seen:
+        if not path or not home or not away or home.casefold() == away.casefold():
             continue
-        seen.add(path)
-        found.append({
+        native_id = _source_event_id(path)
+        explicit_id = item.get("id")
+        if type(explicit_id) is int and explicit_id >= 0:
+            explicit_id = str(explicit_id)
+        if (native_id is not None and explicit_id is not None
+                and (type(explicit_id) is not str or explicit_id != native_id)):
+            conflicted.add(native_id)
+        row = {
             "provider": "sportscore",
             "source_event_path": path,
+            "source_event_id": native_id,
+            "source_live_minute": _source_live_minute(item) if native_id is not None else None,
             "observed_at": now,
             "home": home,
             "away": away,
@@ -77,8 +134,24 @@ def live_rows(payload, now):
             "status_text": _text(item.get("status_text"), 40),
             "source_time_text": _text(item.get("time"), 80),
             "league": _text(item.get("competition"), 100),
-        })
-    return found
+        }
+        # Always keep the legacy first row per path, including conflicting
+        # observations. The new ID/minute fields are diagnostic only.
+        found.setdefault(path, row)
+        if native_id is not None:
+            prior = first_by_id.setdefault(native_id, row)
+            if any(row[k] != prior[k] for k in row if k != "source_event_path"):
+                conflicted.add(native_id)
+
+    # Count a verified native event once, not once per display alias. On any
+    # disagreement, retain ALL legacy paths but withhold the new metadata.
+    for row in found.values():
+        native_id = row["source_event_id"]
+        if native_id is not None and (
+                native_id in conflicted or first_by_id[native_id] is not row):
+            row["source_event_id"] = None
+            row["source_live_minute"] = None
+    return list(found.values())
 
 
 def collect(get=requests.get, *, now=None):
@@ -168,6 +241,10 @@ def save(health,fixtures, *, now=None):
             "total_matches":health["total_matches"],
             "live_matches":health["live_matches"],
             "strictly_matchable":health["strictly_matchable"],
+            # Keep raw additional metadata in memory only. Existing publicly
+            # Git-versioned SQLite state and matching/dispatch are unchanged.
+            "with_source_event_id":sum(item.get("source_event_id") is not None for item in fixtures),
+            "with_source_live_minute":sum(item.get("source_live_minute") is not None for item in fixtures),
             "telegram_messages":0,
             "attribution":ATTRIBUTION}
 
